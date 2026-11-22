@@ -84,3 +84,19 @@ async def warm_artist_cache(artist_name: str, language: str, db) -> None:
         logger.debug(f"🎸 Pre-warmed and cached {len(tracks)} tracks for artist '{artist_name}' ({language})")
     except Exception as e:
         logger.debug(f"Artist cache warm failed for {artist_name}: {e}")
+
+
+async def warm_home_feed_cache(db) -> None:
+    """Pre-warm global home feed and trending categories on server startup."""
+    try:
+        from app.services.recommendation_service import get_home_feed, get_trending_tracks
+        logger.info("🔥 Starting background home feed cache pre-warming...")
+        # 1. Warm default home feed (populates L1 RAM + MongoDB recommendation_cache)
+        await get_home_feed(None)
+        # 2. Warm popular category shelves
+        for cat in ["trending", "telugu", "hindi"]:
+            await get_trending_tracks(cat, 10)
+        logger.info("✅ Home feed and trending cache pre-warmed successfully.")
+    except Exception as e:
+        logger.warning(f"Home feed pre-warming notice: {e}")
+

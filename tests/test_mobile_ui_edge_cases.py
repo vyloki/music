@@ -1,0 +1,93 @@
+"""
+Unit tests for Mobile UI Touch Responsiveness, Hover Trap Prevention,
+Audio Gesture Session Unlocking, and Playback State Machine Ground Truth.
+"""
+
+import unittest
+import re
+from pathlib import Path
+from scripts.mobile_ui_edge_tester import MobileUIEdgeTester
+
+
+class TestMobileUIEdgeCases(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.root_dir = Path(__file__).resolve().parent.parent
+        cls.tester = MobileUIEdgeTester(cls.root_dir)
+        cls.index_css = (cls.root_dir / "frontend" / "css" / "index.css").read_text(encoding="utf-8")
+        cls.player_css = (cls.root_dir / "frontend" / "css" / "player.css").read_text(encoding="utf-8")
+        cls.js_player = (cls.root_dir / "frontend" / "js" / "player.js").read_text(encoding="utf-8")
+        cls.js_app = (cls.root_dir / "frontend" / "js" / "app.js").read_text(encoding="utf-8")
+        cls.index_html = (cls.root_dir / "frontend" / "index.html").read_text(encoding="utf-8")
+
+    def test_automated_scanner_zero_critical_issues(self):
+        """Verify the automated edge tester detects 0 critical or warning issues."""
+        issues = self.tester.run_all_checks()
+        critical_or_warnings = [i for i in issues if i.severity in ("CRITICAL", "WARNING")]
+        self.assertEqual(len(critical_or_warnings), 0, f"Unexpected UI edge issues: {critical_or_warnings}")
+
+    def test_hover_trap_safeguards_for_touchscreens(self):
+        """Ensure .track-card-play is not hidden behind un-gated :hover on mobile touchscreens."""
+        self.assertIn("@media (hover: hover) and (pointer: fine)", self.index_css)
+        self.assertIn("@media (hover: none)", self.index_css)
+        
+        # In touchscreens, track-card-play must have opacity: 0.95 or 1 and pointer-events: auto
+        touch_block_idx = self.index_css.find("@media (hover: none)")
+        self.assertNotEqual(touch_block_idx, -1)
+        touch_block = self.index_css[touch_block_idx:touch_block_idx + 600]
+        self.assertIn(".track-card-play", touch_block)
+        self.assertIn("opacity: 0.95", touch_block)
+        self.assertIn("pointer-events: auto", touch_block)
+
+    def test_touch_action_manipulation_applied(self):
+        """Ensure touch-action: manipulation is applied to eliminate the 300ms mobile click delay."""
+        self.assertIn("touch-action: manipulation", self.index_css)
+        self.assertIn("touch-action: manipulation", self.player_css)
+
+    def test_cursor_pointer_on_cards_for_ios_webkit(self):
+        """Verify .track-card and .track-card-art have cursor: pointer for iOS Safari click delivery."""
+        card_start = self.index_css.find(".track-card {")
+        self.assertNotEqual(card_start, -1)
+        card_block = self.index_css[card_start:card_start + 400]
+        self.assertIn("cursor: pointer;", card_block)
+        self.assertIn("touch-action: manipulation;", card_block)
+
+    def test_audio_unlock_primes_native_audio(self):
+        """Verify unlockAudio in player.js actually primes the audio element and removes event listeners."""
+        self.assertIn("const unlockAudio = () => {", self.js_player)
+        unlock_body = self.js_player.split("const unlockAudio = () => {")[1].split("window.addEventListener('click'")[0]
+        self.assertIn("data:audio/wav;base64", unlock_body)
+        self.assertIn("this.audio.play()", unlock_body)
+        self.assertIn("this.audio.pause()", unlock_body)
+        self.assertIn("window.removeEventListener", unlock_body)
+
+    def test_toggle_play_uses_audio_paused_ground_truth(self):
+        """Verify togglePlay inspects this.audio.paused rather than synthetic state to avoid double-tap bugs."""
+        toggle_body = self.js_player.split("togglePlay() {")[1].split("async next()")[0]
+        self.assertIn("const isPaused = this.audio.paused;", toggle_body)
+        self.assertIn("if (isPaused)", toggle_body)
+
+    def test_play_track_pauses_before_src_assignment(self):
+        """Verify play(track) calls audio.pause() prior to audio.src assignment to eliminate WebKit AbortError."""
+        pre_src = self.js_player.split("this.audio.src = streamSrc;")[0][-200:]
+        self.assertIn("this.audio.pause();", pre_src)
+
+    def test_loading_lockout_cleared_on_rejection(self):
+        """Verify _currentLoadingId is reset to null when playback is rejected or fails."""
+        play_body = self.js_player.split("async play(track) {")[1].split("playViaYTBridge(track")[0]
+        self.assertIn("this._currentLoadingId = null;", play_body)
+
+    def test_track_cards_have_aria_role_button(self):
+        """Verify track cards rendered in app.js declare role='button' and keyboard event handlers."""
+        render_block = self.js_app.split("function renderTrackCards")[1].split("function playSingleTrack")[0]
+        self.assertIn('role="button"', render_block)
+        self.assertIn('tabindex="0"', render_block)
+        self.assertIn('onkeydown=', render_block)
+
+    def test_viewport_meta_fit_cover(self):
+        """Verify viewport-fit=cover is configured for safe area insets on mobile notch devices."""
+        self.assertIn('viewport-fit=cover', self.index_html)
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -120,31 +120,35 @@ async def test_playlist_lean_projection(authenticated_client):
 
 ---
 
-## 3. Automated Pre-Flight Test Script
+## 3. Senior QA Automated Verification Orchestrator
 
-Execute this command whenever verifying the full project integrity:
+Wave provides an enterprise-grade automated verification orchestrator at `scripts/qa_orchestrator.py`.
+
+### 3.1 Running the Full Pipeline
+Execute all 5 verification stages using the project virtual environment:
 ```bash
-./venv/bin/python -c "
-import asyncio
-from fastapi.testclient import TestClient
-from app.main import app
-from app.utils.security import hash_password_async, verify_password_async
-from app.utils.cache import TTLCache
-
-# 1. Async security test
-async def verify_security():
-    h = await hash_password_async('WaveTestPass1!')
-    assert await verify_password_async('WaveTestPass1!', h)
-    assert not await verify_password_async('BadPass', h)
-asyncio.run(verify_security())
-
-# 2. Endpoint test
-with TestClient(app) as client:
-    assert client.get('/api/health').status_code == 200
-    assert client.get('/api/search/moods').status_code == 200
-    assert client.get('/api/search/trending').status_code == 200
-
-print('ALL PRE-FLIGHT CHECKS PASSED!')
-"
+./venv/bin/python scripts/qa_orchestrator.py --all
 ```
+
+### 3.2 Running Targeted Stages
+```bash
+# Stage 1: Compilation, global scope collisions, CSS balanced braces
+./venv/bin/python scripts/qa_orchestrator.py --stage compile
+
+# Stage 2: API schema contracts and zero payload bloat
+./venv/bin/python scripts/qa_orchestrator.py --stage api
+
+# Stage 3: Deep adversarial fuzzing, Unicode, and edge cases
+./venv/bin/python scripts/qa_orchestrator.py --stage adversarial
+
+# Stage 4: UI layout, icons, padding & zoom matrix (50% to 200%)
+./venv/bin/python scripts/qa_orchestrator.py --stage ui-zoom
+
+# Stage 5: High-concurrency burst and connection pool stress
+./venv/bin/python scripts/qa_orchestrator.py --stage stress
+```
+
+### 3.3 Living Knowledge Specification
+Before executing tests after code changes, always ensure `PROJECT_KNOWLEDGE_SPEC.md` reflects all recent features, endpoints, and UI controls.
+
 

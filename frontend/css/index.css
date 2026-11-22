@@ -1,6 +1,6 @@
 /* ============================================ */
 /*  Wave — Design System & Responsive Layout    */
-/*  Theme: Obsidian Midnight / Studio-Grade    */
+/*  Theme: Anthropic Claude Editorial Warm Sand */
 /* ============================================ */
 
 /* --- CSS Custom Properties (Design Tokens) --- */
@@ -11,41 +11,50 @@
     --safe-left: env(safe-area-inset-left, 0px);
     --safe-right: env(safe-area-inset-right, 0px);
 
-    /* Primary Palette — Obsidian Midnight */
-    --bg-primary: #08090d;
-    --bg-secondary: #0e1017;
-    --bg-tertiary: #141724;
-    --bg-elevated: #181b28;
-    --bg-hover: rgba(255, 255, 255, 0.05);
-    --bg-active: rgba(255, 255, 255, 0.09);
+    /* Primary Palette — Anthropic Claude Warm Paper / Stone Architecture */
+    --bg-primary: #faf9f5;
+    --bg-secondary: #f0ede5;
+    --bg-tertiary: #e8e4da;
+    --bg-elevated: #ffffff;
+    --bg-card: #ffffff;
+    --bg-pill: #efece6;
+    --bg-pill-hover: #e5e1d7;
+    --bg-pill-active: #141413;
+    --bg-hover: rgba(20, 20, 19, 0.04);
+    --bg-active: rgba(20, 20, 19, 0.08);
 
-    /* Text Colors — High Contrast, Clean Hierarchy */
-    --text-primary: #f8fafc;
-    --text-secondary: #94a3b8;
-    --text-tertiary: #64748b;
-    --text-inverse: #ffffff;
+    /* Text Colors — High Contrast Warm Obsidian, Soft Charcoal, Spaced Metadata */
+    --text-primary: #141413;
+    --text-secondary: #595852;
+    --text-tertiary: #87867f;
+    --text-inverse: #faf9f5;
+    --text-muted: #999891;
 
-    /* Accent Colors — Restrained Indigo */
-    --accent-primary: #6366f1;
-    --accent-dark: #4f46e5;
-    --accent-light: #818cf8;
-    --accent-glow: rgba(99, 102, 241, 0.22);
-    --accent-gradient: linear-gradient(135deg, #6366f1, #4f46e5);
+    /* Accent Colors — Claude Signature Terracotta & Obsidian */
+    --accent-primary: #cc5a36;
+    --accent-dark: #b94926;
+    --accent-light: #d97757;
+    --accent-glow: rgba(204, 90, 54, 0.20);
+    --accent-gradient: linear-gradient(135deg, #cc5a36 0%, #d97757 100%);
+    --accent-obsidian: #141413;
+    --accent-obsidian-hover: #262624;
+    --accent-tint: rgba(204, 90, 54, 0.08);
 
-    /* Semantic Colors — Subdued, Zero Rainbow */
-    --color-success: #10b981;
-    --color-error: #ef4444;
-    --color-warning: #f59e0b;
-    --color-info: #3b82f6;
+    /* Semantic Colors — Subdued Editorial, Zero Rainbow */
+    --color-success: #2d6a4f;
+    --color-error: #c0392b;
+    --color-warning: #d97706;
+    --color-info: #cc5a36;
 
-    /* Borders & Shadows — Hairline Precision */
-    --border-subtle: rgba(255, 255, 255, 0.06);
-    --border-default: rgba(255, 255, 255, 0.10);
-    --border-strong: rgba(255, 255, 255, 0.18);
-    --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.4);
-    --shadow-md: 0 4px 16px rgba(0, 0, 0, 0.5);
-    --shadow-lg: 0 8px 32px rgba(0, 0, 0, 0.65);
-    --shadow-xl: 0 16px 50px rgba(0, 0, 0, 0.8);
+    /* Borders & Shadows — Hairline Precision with Warm Ambient Tone */
+    --border-subtle: #eae7e0;
+    --border-default: #e2dfd7;
+    --border-strong: #c5c2ba;
+    --shadow-sm: 0 1px 2px rgba(20, 20, 19, 0.04);
+    --shadow-md: 0 4px 12px rgba(20, 20, 19, 0.05), 0 1px 3px rgba(20, 20, 19, 0.03);
+    --shadow-lg: 0 12px 28px rgba(20, 20, 19, 0.07), 0 2px 6px rgba(20, 20, 19, 0.04);
+    --shadow-xl: 0 20px 45px rgba(20, 20, 19, 0.10), 0 4px 12px rgba(20, 20, 19, 0.05);
+    --shadow-anthropic: 0 2px 8px rgba(20, 20, 19, 0.06);
 
     /* Spacing */
     --space-xs: 4px;
@@ -55,9 +64,10 @@
     --space-xl: 32px;
     --space-2xl: 48px;
 
-    /* Typography */
-    --font-body: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
-    --font-heading: 'Outfit', 'Inter', sans-serif;
+    /* Typography — Anthropic Editorial Pairing */
+    --font-body: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    --font-heading: 'Plus Jakarta Sans', 'Inter', -apple-system, sans-serif;
+    --font-serif: 'Newsreader', Georgia, 'Times New Roman', serif;
 
     --text-xs: 0.75rem;
     --text-sm: 0.8125rem;
@@ -68,11 +78,11 @@
     --text-2xl: 1.75rem;
     --text-3xl: 2.25rem;
 
-    /* Radius */
+    /* Radius — Pill Architecture */
     --radius-sm: 6px;
     --radius-md: 10px;
-    --radius-lg: 16px;
-    --radius-xl: 24px;
+    --radius-lg: 14px;
+    --radius-xl: 20px;
     --radius-full: 9999px;
 
     /* Layout */
@@ -224,9 +234,9 @@ input {
     display: flex;
     align-items: center;
     gap: var(--space-md);
-    padding: var(--space-sm) var(--space-md);
-    margin: 2px 0;
-    border-radius: var(--radius-md);
+    padding: 10px 18px;
+    margin: 3px 0;
+    border-radius: var(--radius-full);
     cursor: pointer;
     transition: all var(--transition-fast);
     color: var(--text-secondary);
@@ -240,9 +250,14 @@ input {
 }
 
 .nav-item.active {
-    background: var(--bg-active);
-    color: var(--text-primary);
-    font-weight: 600;
+    background: var(--accent-obsidian);
+    color: var(--text-inverse);
+    font-weight: 500;
+    box-shadow: 0 1px 3px rgba(20, 20, 19, 0.12);
+}
+
+.nav-item.active i {
+    color: var(--text-inverse);
 }
 
 .nav-item i {
@@ -413,8 +428,8 @@ input {
     font-family: var(--font-heading);
     font-size: var(--text-3xl);
     font-weight: 800;
-    color: var(--text-primary);
     letter-spacing: -0.03em;
+    color: var(--text-primary);
 }
 
 .page-subtitle {
@@ -423,7 +438,7 @@ input {
     margin-top: 2px;
 }
 
-/* --- Category / Mood Pills --- */
+/* --- Category / Mood Pills (Anthropic Claude Pill Architecture) --- */
 .category-pills {
     display: flex;
     gap: var(--space-sm);
@@ -438,29 +453,38 @@ input {
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    padding: 6px 14px;
-    background: rgba(255, 255, 255, 0.03);
-    border: 1px solid var(--border-subtle);
+    padding: 7px 18px;
+    background: var(--bg-pill);
+    border: 1px solid var(--border-default);
     border-radius: var(--radius-full);
-    font-size: var(--text-xs);
+    font-size: var(--text-sm);
     font-weight: 500;
-    color: var(--text-secondary);
+    color: var(--text-primary);
     white-space: nowrap;
     cursor: pointer;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
     transition: all var(--transition-fast);
     scroll-snap-align: start;
+    box-shadow: none;
 }
 
 .category-pill:hover {
-    background: var(--bg-hover);
+    background: var(--bg-pill-hover);
     color: var(--text-primary);
-    border-color: var(--border-default);
+    border-color: var(--border-strong);
+    transform: translateY(-1px);
+}
+
+.category-pill:active {
+    transform: scale(0.97);
 }
 
 .category-pill.active {
-    background: var(--bg-active);
-    color: var(--text-primary);
-    border-color: var(--border-strong);
+    background: var(--accent-obsidian);
+    color: var(--text-inverse);
+    border-color: var(--accent-obsidian);
+    box-shadow: 0 1px 3px rgba(20, 20, 19, 0.12);
 }
 
 .category-pill i {
@@ -497,12 +521,12 @@ input {
 .btn-text {
     font-size: var(--text-xs);
     font-weight: 600;
-    color: var(--accent-dark);
-    transition: color var(--transition-fast);
+    color: var(--accent-primary);
+    transition: all var(--transition-fast);
 }
 
 .btn-text:hover {
-    color: var(--text-primary);
+    color: var(--accent-dark);
     text-decoration: underline;
 }
 
@@ -521,29 +545,34 @@ input {
     max-width: 175px;
     flex-shrink: 0;
     background: var(--bg-elevated);
-    border-radius: var(--radius-md);
+    border-radius: var(--radius-xl);
     padding: var(--space-md);
     cursor: pointer;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
     transition: all var(--transition-base);
-    border: 1px solid var(--border-subtle);
+    border: 1px solid var(--border-default);
     position: relative;
     scroll-snap-align: start;
+    box-shadow: var(--shadow-sm);
 }
 
 .track-card:hover {
-    transform: translateY(-4px);
+    transform: translateY(-3px);
     box-shadow: var(--shadow-md);
-    border-color: var(--accent-light);
+    border-color: var(--border-strong);
 }
 
 .track-card-art {
     width: 100%;
     aspect-ratio: 1;
-    border-radius: var(--radius-sm);
+    border-radius: var(--radius-md);
     overflow: hidden;
     margin-bottom: var(--space-sm);
     background: var(--bg-secondary);
     position: relative;
+    cursor: pointer;
+    touch-action: manipulation;
 }
 
 .track-card-art img {
@@ -554,7 +583,7 @@ input {
 }
 
 .track-card:hover .track-card-art img {
-    transform: scale(1.06);
+    transform: scale(1.04);
 }
 
 .track-card-play {
@@ -564,20 +593,45 @@ input {
     width: 38px;
     height: 38px;
     border-radius: var(--radius-full);
-    background: var(--accent-gradient);
+    background: var(--accent-obsidian);
     color: var(--text-inverse);
+    border: 1px solid var(--accent-obsidian);
     display: flex;
     align-items: center;
     justify-content: center;
-    opacity: 0;
-    transform: translateY(6px);
+    opacity: 0.95;
+    transform: translateY(0);
     transition: all var(--transition-base);
-    box-shadow: var(--shadow-md);
+    box-shadow: 0 4px 12px rgba(20, 20, 19, 0.16);
+    cursor: pointer;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+    pointer-events: auto;
 }
 
-.track-card:hover .track-card-play {
-    opacity: 1;
-    transform: translateY(0);
+/* Desktop fine-pointer hover styling: hide until hovered */
+@media (hover: hover) and (pointer: fine) {
+    .track-card-play {
+        opacity: 0;
+        transform: translateY(6px);
+    }
+
+    .track-card:hover .track-card-play {
+        opacity: 1;
+        transform: translateY(0);
+    }
+}
+
+/* Touchscreens & mobile: Always keep play button visible & immediately actionable */
+@media (hover: none), (pointer: coarse), (max-width: 768px) {
+    .track-card-play {
+        opacity: 0.95 !important;
+        transform: translateY(0) !important;
+        pointer-events: auto !important;
+    }
+    .track-card:hover .track-card-art img {
+        transform: none;
+    }
 }
 
 .track-card-play i {
@@ -810,17 +864,18 @@ input {
     display: flex;
     align-items: center;
     gap: var(--space-md);
-    background: var(--bg-elevated);
+    background: var(--bg-pill);
     border: 1px solid var(--border-default);
     border-radius: var(--radius-full);
-    padding: var(--space-md) var(--space-lg);
+    padding: 12px var(--space-lg);
     transition: all var(--transition-fast);
     max-width: 600px;
-    box-shadow: var(--shadow-sm);
+    box-shadow: none;
 }
 
 .search-bar:focus-within {
     border-color: var(--accent-primary);
+    background: #ffffff;
     box-shadow: 0 0 0 3px var(--accent-glow);
 }
 
@@ -838,13 +893,24 @@ input {
 }
 
 .search-clear {
-    width: 24px;
-    height: 24px;
+    width: 28px;
+    height: 28px;
     display: flex;
     align-items: center;
     justify-content: center;
     color: var(--text-tertiary);
     border-radius: var(--radius-full);
+    background: transparent;
+    border: none;
+    cursor: pointer;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+    transition: color var(--transition-fast), background var(--transition-fast);
+}
+
+.search-clear:hover {
+    color: var(--text-primary);
+    background: var(--bg-hover);
 }
 
 .search-suggestions {
@@ -883,38 +949,49 @@ input {
     color: var(--text-tertiary);
 }
 
-/* Search Filter Tabs */
+/* Search Filter Tabs (Anthropic Claude Segmented Control) */
 .search-filter-tabs {
-    display: flex;
-    gap: var(--space-sm);
-    padding: var(--space-md) 0;
+    display: inline-flex;
+    gap: 4px;
+    padding: 4px;
+    background: var(--bg-pill);
+    border: 1px solid var(--border-default);
+    border-radius: var(--radius-full);
+    margin: var(--space-md) 0;
     flex-wrap: wrap;
 }
 
 .search-filter-btn {
-    padding: 6px 18px;
+    padding: 7px 20px;
     border-radius: var(--radius-full);
     font-size: var(--text-sm);
-    font-weight: 600;
-    font-family: var(--font-heading);
-    border: 1.5px solid var(--border-subtle);
+    font-weight: 500;
+    font-family: var(--font-body);
+    border: none;
     background: transparent;
     color: var(--text-secondary);
     cursor: pointer;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
     transition: all var(--transition-fast);
-    letter-spacing: 0.02em;
+    letter-spacing: -0.01em;
+    box-shadow: none;
 }
 
 .search-filter-btn:hover {
-    border-color: var(--accent-primary);
     color: var(--text-primary);
-    background: var(--bg-hover);
+    background: rgba(20, 20, 19, 0.05);
+}
+
+.search-filter-btn:active {
+    transform: scale(0.97);
 }
 
 .search-filter-btn.active {
-    background: var(--accent-primary);
-    border-color: var(--accent-primary);
-    color: #fff;
+    background: var(--accent-obsidian);
+    color: var(--text-inverse);
+    font-weight: 500;
+    box-shadow: 0 1px 3px rgba(20, 20, 19, 0.12);
 }
 
 /* Search Section Labels */
@@ -1041,23 +1118,33 @@ input {
 }
 
 .btn-primary-sm {
-    display: flex;
+    display: inline-flex;
     align-items: center;
-    gap: 4px;
+    gap: 6px;
     padding: 6px 14px;
     border-radius: var(--radius-full);
-    background: var(--accent-primary);
-    color: #fff;
+    background: var(--accent-obsidian);
+    color: var(--text-inverse);
     font-size: var(--text-xs);
-    font-weight: 600;
+    font-weight: 500;
     cursor: pointer;
-    border: none;
+    border: 1px solid var(--accent-obsidian);
+    box-shadow: var(--shadow-sm);
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
     transition: all var(--transition-fast);
 }
 
 .btn-primary-sm:hover {
-    background: var(--accent-dark);
-    transform: scale(1.04);
+    transform: translateY(-1px);
+    background: var(--accent-obsidian-hover);
+    border-color: var(--accent-obsidian-hover);
+    box-shadow: 0 4px 10px rgba(20, 20, 19, 0.15);
+    color: var(--text-inverse);
+}
+
+.btn-primary-sm:active {
+    transform: scale(0.97);
 }
 
 .btn-primary-sm i {
@@ -1127,12 +1214,29 @@ input {
     display: flex;
     align-items: center;
     justify-content: center;
-    opacity: 0;
+    opacity: 0.85;
     transition: opacity var(--transition-fast);
+    cursor: pointer;
+    touch-action: manipulation;
 }
 
-.album-card:hover .album-card-art-overlay {
-    opacity: 1;
+@media (hover: hover) and (pointer: fine) {
+    .album-card-art-overlay {
+        opacity: 0;
+    }
+    .album-card:hover .album-card-art-overlay {
+        opacity: 1;
+    }
+}
+
+@media (hover: none), (pointer: coarse), (max-width: 768px) {
+    .album-card-art-overlay {
+        opacity: 0.85 !important;
+    }
+    .album-card {
+        touch-action: manipulation;
+        -webkit-tap-highlight-color: transparent;
+    }
 }
 
 .album-card-art-overlay i {
@@ -1214,8 +1318,8 @@ input {
 }
 
 .track-row.playing {
-    background: var(--bg-active);
-    border-left: 4px solid var(--accent-dark);
+    background: var(--accent-tint);
+    border-left: 3px solid var(--accent-primary);
 }
 
 .track-row-art {
@@ -1427,10 +1531,14 @@ input {
     100% { height: 6px; }
 }
 
-/* --- Library Tabs --- */
+/* --- Library Tabs (Anthropic Claude Segmented Control) --- */
 .library-tabs {
-    display: flex;
-    gap: var(--space-sm);
+    display: inline-flex;
+    gap: 4px;
+    padding: 4px;
+    background: var(--bg-pill);
+    border: 1px solid var(--border-default);
+    border-radius: var(--radius-full);
     margin-bottom: var(--space-xl);
     overflow-x: auto;
     -webkit-overflow-scrolling: touch;
@@ -1440,25 +1548,35 @@ input {
     display: flex;
     align-items: center;
     gap: var(--space-sm);
-    padding: 8px 16px;
+    padding: 8px 20px;
     border-radius: var(--radius-full);
     font-size: var(--text-sm);
-    font-weight: 600;
+    font-weight: 500;
     color: var(--text-secondary);
-    background: var(--bg-elevated);
-    border: 1px solid var(--border-default);
+    background: transparent;
+    border: none;
+    box-shadow: none;
+    cursor: pointer;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
     transition: all var(--transition-fast);
     white-space: nowrap;
 }
 
 .tab:hover {
-    background: var(--bg-hover);
+    background: rgba(20, 20, 19, 0.05);
+    color: var(--text-primary);
+}
+
+.tab:active {
+    transform: scale(0.97);
 }
 
 .tab.active {
-    background: var(--accent-gradient);
+    background: var(--accent-obsidian);
     color: var(--text-inverse);
-    border-color: transparent;
+    font-weight: 500;
+    box-shadow: 0 1px 3px rgba(20, 20, 19, 0.12);
 }
 
 .tab i {
@@ -1649,12 +1767,13 @@ input {
     align-items: center;
 }
 
-/* --- Modals --- */
+/* --- Modals (Anthropic Claude Refined Card) --- */
 .modal-overlay {
     position: fixed;
     inset: 0;
-    background: rgba(44, 36, 24, 0.4);
-    backdrop-filter: blur(4px);
+    background: rgba(20, 20, 19, 0.45);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -1664,14 +1783,14 @@ input {
 }
 
 .modal-card {
-    background: var(--bg-elevated);
-    border-radius: var(--radius-lg);
+    background: var(--bg-primary);
+    border-radius: var(--radius-xl);
     padding: var(--space-xl);
     width: 100%;
-    max-width: 420px;
+    max-width: 440px;
     box-shadow: var(--shadow-xl);
     border: 1px solid var(--border-default);
-    animation: slideUp 0.3s ease;
+    animation: slideUp 0.3s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .modal-header {
@@ -1719,37 +1838,76 @@ input {
     border-color: var(--accent-primary);
 }
 
-/* --- Buttons --- */
+/* --- Buttons (Anthropic Claude Pill Architecture) --- */
 .btn {
     display: inline-flex;
     align-items: center;
     justify-content: center;
     gap: var(--space-sm);
-    padding: 10px 20px;
-    border-radius: var(--radius-md);
+    padding: 10px 22px;
+    border-radius: var(--radius-full);
     font-size: var(--text-sm);
-    font-weight: 600;
+    font-weight: 500;
+    font-family: var(--font-body);
+    letter-spacing: -0.01em;
+    cursor: pointer;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
     transition: all var(--transition-fast);
+    border: none;
+    outline: none;
+    text-decoration: none;
+    user-select: none;
+}
+
+.btn:active {
+    transform: scale(0.97);
+}
+
+.btn:focus-visible {
+    outline: 2px solid var(--accent-primary);
+    outline-offset: 2px;
 }
 
 .btn-primary {
-    background: var(--accent-gradient);
+    background: var(--accent-obsidian);
     color: var(--text-inverse);
-    box-shadow: var(--shadow-sm);
+    border: 1px solid var(--accent-obsidian);
+    box-shadow: 0 1px 2px rgba(20, 20, 19, 0.08);
 }
 
 .btn-primary:hover {
-    box-shadow: var(--shadow-md);
+    background: var(--accent-obsidian-hover);
+    border-color: var(--accent-obsidian-hover);
+    box-shadow: 0 4px 12px rgba(20, 20, 19, 0.12);
+    transform: translateY(-1px);
+    color: var(--text-inverse);
+}
+
+.btn-secondary {
+    background: var(--bg-pill);
+    color: var(--text-primary);
+    border: 1px solid var(--border-default);
+    box-shadow: var(--shadow-sm);
+}
+
+.btn-secondary:hover {
+    background: var(--bg-pill-hover);
+    border-color: var(--border-strong);
+    color: var(--text-primary);
     transform: translateY(-1px);
 }
 
 .btn-ghost {
+    background: transparent;
     color: var(--text-secondary);
+    border: 1px solid transparent;
 }
 
 .btn-ghost:hover {
     background: var(--bg-hover);
     color: var(--text-primary);
+    transform: translateY(-1px);
 }
 
 .btn-full {
@@ -1757,13 +1915,18 @@ input {
 }
 
 .btn-icon {
-    width: 36px;
-    height: 36px;
-    display: flex;
+    width: 38px;
+    height: 38px;
+    display: inline-flex;
     align-items: center;
     justify-content: center;
     border-radius: var(--radius-full);
     color: var(--text-secondary);
+    background: transparent;
+    border: none;
+    cursor: pointer;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
     transition: all var(--transition-fast);
     flex-shrink: 0;
 }
@@ -1771,22 +1934,54 @@ input {
 .btn-icon:hover {
     background: var(--bg-hover);
     color: var(--text-primary);
+    transform: translateY(-1px);
+}
+
+.btn-icon:active {
+    transform: scale(0.93);
 }
 
 .btn-icon.active {
-    color: var(--accent-dark);
+    color: var(--accent-primary);
+    filter: drop-shadow(0 0 6px var(--accent-glow));
 }
 
 .btn-sm {
-    width: 28px;
-    height: 28px;
+    padding: 6px 14px;
+    font-size: var(--text-xs);
+    border-radius: var(--radius-full);
 }
 
-/* --- Auth Modal --- */
+.btn-icon.btn-sm {
+    width: 30px;
+    height: 30px;
+    min-width: 30px;
+    padding: 0;
+}
+
+.btn-lg {
+    padding: 13px 28px;
+    font-size: var(--text-md);
+    border-radius: var(--radius-full);
+}
+
+.btn-like.liked {
+    color: var(--color-error);
+}
+
+.btn-like.liked i,
+.btn-like.liked svg {
+    color: var(--color-error);
+    fill: var(--color-error);
+}
+
+/* --- Auth Modal (Anthropic Claude Refined Aesthetic) --- */
 .auth-overlay {
     position: fixed;
     inset: 0;
-    background: var(--bg-primary);
+    background: rgba(20, 20, 19, 0.45);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -1796,8 +1991,13 @@ input {
 
 .auth-modal {
     width: 100%;
-    max-width: 380px;
-    padding: var(--space-xl);
+    max-width: 400px;
+    padding: var(--space-2xl) var(--space-xl);
+    background: var(--bg-primary);
+    border: 1px solid var(--border-default);
+    border-radius: var(--radius-xl);
+    box-shadow: var(--shadow-xl);
+    animation: slideUp 0.3s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .auth-brand {
@@ -1809,7 +2009,7 @@ input {
     width: 56px;
     height: 56px;
     margin: 0 auto var(--space-md);
-    color: var(--accent-dark);
+    color: var(--accent-primary);
 }
 
 .auth-logo svg {
@@ -1851,7 +2051,7 @@ input {
 
 .form-group input {
     padding: var(--space-md);
-    background: var(--bg-elevated);
+    background: #ffffff;
     border: 1px solid var(--border-default);
     border-radius: var(--radius-md);
     font-size: var(--text-base);
@@ -2097,14 +2297,14 @@ input {
 }
 
 .extract-mode-card:hover {
-    border-color: var(--accent-light);
+    border-color: var(--border-strong);
     background: var(--bg-hover);
 }
 
 .extract-mode-card.active {
     border-color: var(--accent-primary);
-    background: var(--bg-active);
-    box-shadow: 0 0 0 1px var(--accent-primary);
+    background: var(--accent-tint);
+    box-shadow: 0 0 0 1px var(--accent-primary), 0 4px 14px rgba(204, 90, 54, 0.12);
 }
 
 .extract-mode-content {
@@ -2125,7 +2325,7 @@ input {
 .extract-mode-title i {
     width: 16px;
     height: 16px;
-    color: var(--accent-dark);
+    color: var(--accent-primary);
 }
 
 .extract-mode-desc {
@@ -2137,19 +2337,26 @@ input {
 .btn-extract-submit {
     width: 100%;
     justify-content: center;
-    padding: 14px;
+    padding: 13px 24px;
     font-size: var(--text-md);
-    font-weight: 600;
-    border-radius: var(--radius-md);
-    background: var(--accent-gradient);
+    font-weight: 500;
+    border-radius: var(--radius-full);
+    border: 1px solid var(--accent-obsidian);
+    background: var(--accent-obsidian);
     color: var(--text-inverse);
-    box-shadow: 0 4px 14px var(--accent-glow);
+    box-shadow: 0 1px 3px rgba(20, 20, 19, 0.12);
     cursor: pointer;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+    transition: all var(--transition-fast);
 }
 
 .btn-extract-submit:hover {
     transform: translateY(-1px);
-    box-shadow: 0 6px 20px var(--accent-glow);
+    background: var(--accent-obsidian-hover);
+    border-color: var(--accent-obsidian-hover);
+    box-shadow: 0 4px 14px rgba(20, 20, 19, 0.2);
+    color: var(--text-inverse);
 }
 
 .btn-extract-submit:active {
@@ -2346,9 +2553,9 @@ input {
         left: 0;
         right: 0;
         height: calc(var(--mobile-nav-height) + var(--safe-bottom));
-        background: rgba(14, 16, 23, 0.96);
-        backdrop-filter: blur(20px);
-        -webkit-backdrop-filter: blur(20px);
+        background: rgba(250, 249, 245, 0.95);
+        backdrop-filter: blur(24px);
+        -webkit-backdrop-filter: blur(24px);
         border-right: none;
         border-top: 1px solid var(--border-subtle);
         display: flex;
@@ -2357,7 +2564,7 @@ input {
         justify-content: space-around;
         padding: 0 0 var(--safe-bottom) 0;
         z-index: 100;
-        box-shadow: 0 -4px 20px rgba(0, 0, 0, 0.5);
+        box-shadow: 0 -4px 20px rgba(20, 20, 19, 0.05);
     }
 
     .sidebar-brand,
@@ -2390,6 +2597,17 @@ input {
         justify-content: center;
     }
 
+    .nav-item.active {
+        background: transparent;
+        color: var(--accent-primary);
+        font-weight: 600;
+        box-shadow: none;
+    }
+
+    .nav-item.active i {
+        color: var(--accent-primary);
+    }
+
     .nav-item i {
         width: 20px;
         height: 20px;
@@ -2413,6 +2631,27 @@ input {
         min-width: 140px;
         max-width: 155px;
         padding: var(--space-sm);
+        touch-action: manipulation;
+        -webkit-tap-highlight-color: transparent;
+    }
+
+    .track-card-play {
+        width: 34px;
+        height: 34px;
+        bottom: 6px;
+        right: 6px;
+        opacity: 0.95;
+        transform: none;
+        pointer-events: auto;
+    }
+
+    .track-row,
+    .playlist-card,
+    .artist-card,
+    .category-pill,
+    .search-filter-btn {
+        touch-action: manipulation;
+        -webkit-tap-highlight-color: transparent;
     }
 
     .track-row {
@@ -2575,6 +2814,20 @@ input {
         min-width: 125px;
         max-width: 135px;
         padding: 6px;
+        touch-action: manipulation;
+        -webkit-tap-highlight-color: transparent;
+    }
+
+    .track-card-play {
+        width: 30px;
+        height: 30px;
+        bottom: 4px;
+        right: 4px;
+    }
+
+    .track-card-play i {
+        width: 14px;
+        height: 14px;
     }
 
     .track-row {

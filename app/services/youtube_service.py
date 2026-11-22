@@ -579,18 +579,8 @@ def _extract_track_from_entry(entry: dict, query: str = "") -> Optional[dict]:
 
     meta = _parse_track_metadata(raw_title, uploader, query)
 
-    # Get thumbnail
-    thumbnail = ""
-    thumbnails = entry.get("thumbnails", [])
-    if thumbnails and isinstance(thumbnails, list):
-        # Grab the highest resolution or last thumbnail
-        for t in reversed(thumbnails):
-            if isinstance(t, dict) and t.get("url"):
-                thumbnail = t["url"]
-                break
-
-    if not thumbnail:
-        thumbnail = f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg"
+    # Canonical high-performance YouTube thumbnail (exact 48 bytes, 0 tracking tokens)
+    thumbnail = f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg"
 
     duration = int(entry.get("duration") or 0)
     track_type = _classify_track_type(raw_title, duration)
@@ -598,8 +588,8 @@ def _extract_track_from_entry(entry: dict, query: str = "") -> Optional[dict]:
 
     return {
         "video_id": video_id,
-        "title": raw_title,
-        "track_name": meta["title"],
+        "title": meta["title"] or raw_title,
+        "track_name": meta["title"] or raw_title,
         "movie": meta["movie"],
         "language": meta["language"],
         "artist": meta["artist"],
@@ -607,12 +597,8 @@ def _extract_track_from_entry(entry: dict, query: str = "") -> Optional[dict]:
         "album": entry.get("album") or meta["movie"] or "",
         "duration": duration,
         "thumbnail": thumbnail,
-        "view_count": entry.get("view_count") or 0,
-        "webpage_url": f"https://www.youtube.com/watch?v={video_id}",
-        "source": "youtube",
-        "track_type": track_type,
-        "is_official": official,
         "channel": uploader,
+        "track_type": track_type,
     }
 
 
@@ -972,7 +958,11 @@ async def get_language_versions(
         async with sem:
             query = f"{base_query} {lang} song"
             try:
-                results = await search_youtube(query, max_results=5)
+                # Fast timeout of 3.5s and max_results=3 for snappy resolution
+                results = await asyncio.wait_for(
+                    search_youtube(query, max_results=3),
+                    timeout=3.5,
+                )
                 for r in results:
                     vid = r.get("video_id", "")
                     # Skip the current playing song's own video
@@ -982,6 +972,8 @@ async def get_language_versions(
                         if not detected_lang or detected_lang.lower() == lang.lower():
                             r["language"] = lang  # Force the language we searched for
                             return r
+            except asyncio.TimeoutError:
+                logger.debug(f"Language version search timed out (3.5s) for {lang}")
             except Exception as e:
                 logger.debug(f"Language version search failed for {lang}: {e}")
             return None

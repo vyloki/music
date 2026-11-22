@@ -218,15 +218,38 @@ const Player = {
         this.bindAudioEvents();
         this.setupMediaSession();
 
-        // Unlock audio playback on first user touch / click
+        // Unlock audio playback on first user touch / click / pointer interaction
         const unlockAudio = () => {
-            window.removeEventListener('click', unlockAudio);
-            window.removeEventListener('touchstart', unlockAudio);
-            window.removeEventListener('keydown', unlockAudio);
+            if (this._unlocked) return;
+            this._unlocked = true;
+
+            try {
+                if (this.audio && !this.audio.src) {
+                    // Use a silent 1-sample WAV data URI to prime WebKit / iOS audio session synchronously
+                    this.audio.src = 'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
+                    const p = this.audio.play();
+                    if (p !== undefined) {
+                        p.then(() => {
+                            this.audio.pause();
+                            this.audio.removeAttribute('src');
+                        }).catch(() => {});
+                    }
+                }
+            } catch (e) {
+                console.debug('Audio unlock suppressed:', e);
+            }
+
+            window.removeEventListener('click', unlockAudio, true);
+            window.removeEventListener('touchstart', unlockAudio, true);
+            window.removeEventListener('touchend', unlockAudio, true);
+            window.removeEventListener('pointerdown', unlockAudio, true);
+            window.removeEventListener('keydown', unlockAudio, true);
         };
-        window.addEventListener('click', unlockAudio, { passive: true, once: true });
-        window.addEventListener('touchstart', unlockAudio, { passive: true, once: true });
-        window.addEventListener('keydown', unlockAudio, { passive: true, once: true });
+        window.addEventListener('click', unlockAudio, { capture: true, passive: true });
+        window.addEventListener('touchstart', unlockAudio, { capture: true, passive: true });
+        window.addEventListener('touchend', unlockAudio, { capture: true, passive: true });
+        window.addEventListener('pointerdown', unlockAudio, { capture: true, passive: true });
+        window.addEventListener('keydown', unlockAudio, { capture: true, passive: true });
 
         // Background audio recovery + Wake Lock
         // When user switches back to the app, resume audio if it was playing
@@ -639,7 +662,12 @@ const Player = {
     },
 
     async play(track) {
-        if (!track || !track.video_id) return;
+        if (!track) return;
+        const trackId = track.id || track.video_id;
+        if (!trackId) return;
+        track.video_id = track.video_id || trackId;
+        track.id = trackId;
+        track.thumbnail = track.thumbnail || `https://i.ytimg.com/vi/${trackId}/hqdefault.jpg`;
 
         const prevTrackId = this.currentTrack?.video_id;
         this.currentTrack = track;
@@ -658,9 +686,9 @@ const Player = {
             this.saveToLocalHistory(track);
         }
 
-        // Prevent double execution on rapid touches or synchronous duplicate events
+        // Prevent duplicate immediate rapid touches while allowing deliberate taps
         const now = Date.now();
-        if (this._currentLoadingId === track.video_id && (this.isPlaying || (now - (this._lastPlayAttemptTime || 0) < 600))) {
+        if (this._currentLoadingId === track.video_id && this.isPlaying && (now - (this._lastPlayAttemptTime || 0) < 500)) {
             return;
         }
         this._currentLoadingId = track.video_id;
@@ -677,7 +705,10 @@ const Player = {
             streamSrc = `${apiBase}/api/stream/${track.video_id}`;
         }
 
-        // Directly set src WITHOUT calling .load() to prevent AbortError in WebKit
+        // Safely pause prior playback before assigning new src to eliminate WebKit AbortError
+        try {
+            this.audio.pause();
+        } catch (e) {}
         this.audio.src = streamSrc;
 
         const onPlaybackStarted = () => {
@@ -689,30 +720,38 @@ const Player = {
             this._currentLoadingId = null;
         };
 
-        try {
-            const playPromise = this.audio.play();
-            if (playPromise !== undefined) {
-                await playPromise;
-            }
-            onPlaybackStarted();
-        } catch (error) {
-            if (error.name === 'AbortError' || error.name === 'NotAllowedError') {
-                // In iOS WebKit, play can be queued while buffer initializes: retry on canplay
-                const retryPlay = () => {
-                    this.audio.removeEventListener('canplay', retryPlay);
-                    this.audio.removeEventListener('loadeddata', retryPlay);
-                    this.audio.play().then(onPlaybackStarted).catch(() => {});
-                };
-                this.audio.addEventListener('canplay', retryPlay, { once: true });
-                this.audio.addEventListener('loadeddata', retryPlay, { once: true });
-                return;
-            }
-            console.warn('Native audio stream error on cloud, seamlessly switching to client YouTube Audio Engine:', error);
+        const onPlaybackFailed = (error) => {
+            this._currentLoadingId = null;
+            console.warn('Native audio stream error, falling back to YouTube Audio Engine:', error);
             if (!track.isLocal && track.video_id && !track.video_id.startsWith('ext_')) {
                 this.playViaYTBridge(track, prevTrackId);
             } else {
-                showToast('Unable to stream audio for this track', 'error');
+                this.isPlaying = false;
+                this.onPlayState(false);
+                if (typeof showToast === 'function') {
+                    showToast('Unable to stream audio for this track', 'error');
+                }
             }
+        };
+
+        try {
+            const playPromise = this.audio.play();
+            if (playPromise !== undefined) {
+                playPromise.then(onPlaybackStarted).catch((err) => {
+                    if (err && (err.name === 'NotAllowedError' || err.name === 'AbortError')) {
+                        console.info('Playback pending user gesture or buffer ready:', err.message);
+                        this.isPlaying = false;
+                        this.onPlayState(false);
+                        this._currentLoadingId = null;
+                        return;
+                    }
+                    onPlaybackFailed(err);
+                });
+            } else {
+                onPlaybackStarted();
+            }
+        } catch (error) {
+            onPlaybackFailed(error);
         }
     },
 
@@ -754,9 +793,11 @@ const Player = {
         // Update Media Session
         this.updateMediaSession(track);
 
-        // Refresh recently played on Home
-        if (typeof loadHomeRecentlyPlayed === 'function') {
-            loadHomeRecentlyPlayed(true);
+        // Refresh recently played on Home optimistically (instant 0ms UI, zero network refetch)
+        if (typeof addRecentlyPlayedOptimistic === 'function') {
+            addRecentlyPlayedOptimistic(track);
+        } else if (typeof loadHomeRecentlyPlayed === 'function') {
+            loadHomeRecentlyPlayed(false);
         }
 
         // Auto-refresh lyrics if overlay is open
@@ -769,7 +810,7 @@ const Player = {
         // Record session tracking
         this.playedSessionIds.add(track.video_id);
 
-        // Fetch language versions in background (non-blocking)
+        // Fetch language versions in background (non-blocking, debounced & cached)
         if (!track.isLocal) {
             this.fetchLanguageVersions(track);
         }
@@ -788,63 +829,85 @@ const Player = {
         const playerBar = document.getElementById('player-lang-switcher');
         if (!playerBar) return;
 
+        this._langVersionCache = this._langVersionCache || new Map();
+
         const meta = typeof getTrackMetadata === 'function' ? getTrackMetadata(track) : null;
         const currentLang = track.language || meta?.language || 'Telugu';
 
-        try {
-            const trackName = encodeURIComponent(track.track_name || track.title || meta?.title || '');
-            const movie = encodeURIComponent(track.movie || meta?.movie || '');
-            const data = await API.get(
-                `/api/songs/${track.video_id}/languages?track_name=${trackName}&movie=${movie}`
-            );
+        // 1. Instant client-side cache check (< 0.1ms)
+        if (this._langVersionCache.has(track.video_id)) {
+            const cached = this._langVersionCache.get(track.video_id);
+            this.currentLanguageVersions = cached;
+            this.renderLangSwitcher(cached, currentLang, track);
+            return;
+        }
 
-            // Abort updating UI if user has already changed track in the meantime
+        // Cancel previous pending fetch if user skipped song rapidly
+        if (this._langFetchTimer) {
+            clearTimeout(this._langFetchTimer);
+            this._langFetchTimer = null;
+        }
+
+        // Debounce network request by 2 seconds to avoid firing 5 YouTube searches on track skips
+        this._langFetchTimer = setTimeout(async () => {
             if (this.currentTrack?.video_id !== track.video_id) return;
 
-            // Construct complete list of versions including current playing track
-            const versionsMap = new Map();
+            try {
+                const trackName = encodeURIComponent(track.track_name || track.title || meta?.title || '');
+                const movie = encodeURIComponent(track.movie || meta?.movie || '');
+                const data = await API.get(
+                    `/api/songs/${track.video_id}/languages?track_name=${trackName}&movie=${movie}`
+                );
 
-            // 1. Add current track first
-            versionsMap.set(currentLang.toLowerCase(), {
-                language: currentLang,
-                video_id: track.video_id,
-                title: track.track_name || track.title || meta?.title || '',
-                artist: track.artist || meta?.artist || '',
-                thumbnail: track.thumbnail || track.album_art || '',
-                duration: track.duration || 0,
-                movie: track.movie || meta?.movie || '',
-                subtitle: track.subtitle || meta?.subtitle || '',
-            });
+                // Abort updating UI if user has already changed track in the meantime
+                if (this.currentTrack?.video_id !== track.video_id) return;
 
-            // 2. Add alternative versions returned by API
-            if (data && Array.isArray(data.versions)) {
-                for (const v of data.versions) {
-                    if (v && v.language && v.video_id) {
-                        const langKey = v.language.toLowerCase();
-                        if (!versionsMap.has(langKey)) {
-                            versionsMap.set(langKey, {
-                                language: v.language,
-                                video_id: v.video_id,
-                                title: v.title || track.track_name || track.title || '',
-                                artist: v.artist || track.artist || '',
-                                thumbnail: v.thumbnail || track.thumbnail || track.album_art || '',
-                                duration: v.duration || track.duration || 0,
-                                movie: v.movie || track.movie || '',
-                                subtitle: v.subtitle || '',
-                            });
+                // Construct complete list of versions including current playing track
+                const versionsMap = new Map();
+
+                // 1. Add current track first
+                versionsMap.set(currentLang.toLowerCase(), {
+                    language: currentLang,
+                    video_id: track.video_id,
+                    title: track.track_name || track.title || meta?.title || '',
+                    artist: track.artist || meta?.artist || '',
+                    thumbnail: track.thumbnail || track.album_art || '',
+                    duration: track.duration || 0,
+                    movie: track.movie || meta?.movie || '',
+                    subtitle: track.subtitle || meta?.subtitle || '',
+                });
+
+                // 2. Add alternative versions returned by API
+                if (data && Array.isArray(data.versions)) {
+                    for (const v of data.versions) {
+                        if (v && v.language && v.video_id) {
+                            const langKey = v.language.toLowerCase();
+                            if (!versionsMap.has(langKey)) {
+                                versionsMap.set(langKey, {
+                                    language: v.language,
+                                    video_id: v.video_id,
+                                    title: v.title || track.track_name || track.title || '',
+                                    artist: v.artist || track.artist || '',
+                                    thumbnail: v.thumbnail || track.thumbnail || track.album_art || '',
+                                    duration: v.duration || track.duration || 0,
+                                    movie: v.movie || track.movie || '',
+                                    subtitle: v.subtitle || '',
+                                });
+                            }
                         }
                     }
                 }
+
+                const allVersions = Array.from(versionsMap.values());
+                this._langVersionCache.set(track.video_id, allVersions);
+                this.currentLanguageVersions = allVersions;
+                this.renderLangSwitcher(allVersions, currentLang, track);
+
+            } catch (e) {
+                console.debug('Language versions fetch failed:', e);
+                playerBar.classList.add('hidden');
             }
-
-            const allVersions = Array.from(versionsMap.values());
-            this.currentLanguageVersions = allVersions;
-            this.renderLangSwitcher(allVersions, currentLang, track);
-
-        } catch (e) {
-            console.debug('Language versions fetch failed:', e);
-            playerBar.classList.add('hidden');
-        }
+        }, 2000);
     },
 
     renderLangSwitcher(versions, currentLanguage, currentTrack) {
@@ -961,17 +1024,39 @@ const Player = {
 
         if (!this.audio.src) {
             if (this.queue.length > 0) {
-                this.play(this.queue[0]);
+                this.play(this.queue[this.queueIndex || 0]);
+            } else if (this.currentTrack) {
+                this.play(this.currentTrack);
+            } else if (typeof AppState !== 'undefined' && AppState.searchResults && AppState.searchResults.length > 0) {
+                this.play(AppState.searchResults[0]);
+            } else if (typeof AppState !== 'undefined' && AppState.recentlyPlayed && AppState.recentlyPlayed.length > 0) {
+                this.play(AppState.recentlyPlayed[0]);
             }
             return;
         }
 
-        if (this.isPlaying) {
-            this.audio.pause();
+        // Native audio paused state is the single source of truth
+        const isPaused = this.audio.paused;
+        if (isPaused) {
+            const playPromise = this.audio.play();
+            if (playPromise !== undefined) {
+                playPromise.then(() => {
+                    this.isPlaying = true;
+                    this.onPlayState(true);
+                }).catch((err) => {
+                    console.warn('Audio play error, falling back to YTBridge:', err);
+                    if (this.currentTrack) {
+                        this.playViaYTBridge(this.currentTrack);
+                    }
+                });
+            } else {
+                this.isPlaying = true;
+                this.onPlayState(true);
+            }
         } else {
-            this.audio.play().catch(() => {
-                if (this.currentTrack) this.playViaYTBridge(this.currentTrack);
-            });
+            this.audio.pause();
+            this.isPlaying = false;
+            this.onPlayState(false);
         }
     },
 
@@ -1180,11 +1265,20 @@ const Player = {
     // ============================================
 
     setQueue(tracks, startIndex = 0) {
-        this.queue = [...tracks];
+        this.queue = (tracks || []).map(t => {
+            if (!t) return t;
+            const tid = t.id || t.video_id;
+            return {
+                ...t,
+                video_id: t.video_id || tid,
+                id: t.id || tid,
+                thumbnail: t.thumbnail || (tid ? `https://i.ytimg.com/vi/${tid}/hqdefault.jpg` : ''),
+            };
+        });
         this.queueIndex = startIndex;
         this.renderQueue();
-        if (tracks[startIndex]) {
-            this.checkAndPrefetchRadio(tracks[startIndex]);
+        if (this.queue[startIndex]) {
+            this.checkAndPrefetchRadio(this.queue[startIndex]);
         }
     },
 

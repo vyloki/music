@@ -115,8 +115,8 @@ FEATURED_ARTISTS = [
 
 @router.get("/featured", response_model=List[dict])
 async def get_featured_artists():
-    """Get curated list of popular artists."""
-    return FEATURED_ARTISTS
+    """Get curated list of popular artists (strictly name and image rendered on Home)."""
+    return [{"name": a["name"], "image": a["image"]} for a in FEATURED_ARTISTS]
 
 
 @router.get("/{artist_name}")

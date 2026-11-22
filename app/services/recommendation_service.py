@@ -22,7 +22,8 @@ from app.services.youtube_service import (
     MIN_SONG_DURATION,
     IDEAL_SONG_DURATION_MAX,
 )
-from app.utils.cache import home_feed_cache
+from app.utils.cache import home_feed_cache, trending_l1_cache
+from app.utils.serializers import to_lean_feed, to_lean_tracks
 import logging
 import asyncio
 import re
@@ -389,8 +390,18 @@ async def get_personalized_home_feed(user_id: Optional[str] = None) -> dict:
         mood_query = f"VEVO {preferred_lang} {time_ctx.get('keyword', 'hit')} official song"
         for_you_query = f"VEVO {top_artist} official music video" if top_artist else f"VEVO {preferred_lang} official music video"
 
-    mood_task = search_youtube(mood_query, max_results=12, filter_mode="song")
-    for_you_task = search_youtube(for_you_query, max_results=12, filter_mode="song")
+    async def _safe_search(query: str, max_results: int = 12) -> List[dict]:
+        try:
+            return await asyncio.wait_for(
+                search_youtube(query, max_results=max_results, filter_mode="song"),
+                timeout=4.5
+            )
+        except Exception as e:
+            logger.debug(f"Home feed section search timeout/error for '{query}': {e}")
+            return []
+
+    mood_task = _safe_search(mood_query, 12)
+    for_you_task = _safe_search(for_you_query, 12)
     trending_task = get_trending_tracks("trending", 10)
     telugu_task = get_trending_tracks("telugu", 10)
     hindi_task = get_trending_tracks("hindi", 10)
@@ -410,7 +421,13 @@ async def get_personalized_home_feed(user_id: Optional[str] = None) -> dict:
     english_tracks = [t for t in results[5] if is_valid_single_song(t, strict_official=True)] if isinstance(results[5], list) else []
     lofi_tracks = [t for t in results[6] if is_valid_single_song(t, strict_official=True)] if isinstance(results[6], list) else []
 
-    feed_data = {
+    # Fallback to regional hits if personalized mood/for_you query timed out
+    if not mood_tracks:
+        mood_tracks = telugu_tracks[:6] or trending_tracks[:6]
+    if not for_you_tracks:
+        for_you_tracks = trending_tracks[:6] or telugu_tracks[:6]
+
+    feed_data = to_lean_feed({
         "time_context": time_ctx,
         "mood_mix": mood_tracks,
         "for_you": for_you_tracks,
@@ -421,8 +438,8 @@ async def get_personalized_home_feed(user_id: Optional[str] = None) -> dict:
         "lofi": lofi_tracks,
         "categories": CATEGORIES,
         "preferred_language": preferred_lang,
-    }
-    home_feed_cache.set(cache_key, feed_data, ttl=600.0)
+    })
+    home_feed_cache.set(cache_key, feed_data, ttl=1800.0)
     return feed_data
 
 
@@ -431,61 +448,104 @@ async def get_personalized_home_feed(user_id: Optional[str] = None) -> dict:
 # =====================================================================
 
 async def get_trending_tracks(category: str = "trending", limit: int = 15) -> List[dict]:
-    """Get trending tracks for a given category with MongoDB caching and strict official validation."""
-    db = database.db
+    """Get trending tracks for a given category with dual L1 RAM and MongoDB caching."""
     cache_key = f"feed:{category}:{limit}"
 
+    # 1. Fast in-memory L1 check (< 0.01ms)
+    l1_cached = trending_l1_cache.get(cache_key)
+    if l1_cached is not None:
+        return l1_cached
+
+    db = database.db
+
+    # 2. Fast MongoDB cache check (24 hour TTL)
     if db is not None:
         try:
             cached = await db.recommendation_cache.find_one({
                 "_id": cache_key,
-                "cached_at": {"$gt": datetime.now(timezone.utc) - timedelta(hours=6)}
+                "cached_at": {"$gt": datetime.now(timezone.utc) - timedelta(hours=24)}
             })
             if cached and cached.get("tracks"):
-                # Strict validation of cached documents to prevent multi-hour compilations from slipping through
                 valid_cached = [t for t in cached["tracks"] if is_valid_single_song(t, strict_official=True)]
                 if len(valid_cached) >= min(limit, 5):
-                    return valid_cached[:limit]
+                    res = valid_cached[:limit]
+                    trending_l1_cache.set(cache_key, res, ttl=3600.0)
+                    return res
         except Exception:
             pass
 
     cat_info = next((c for c in CATEGORIES if c["id"] == category), CATEGORIES[0])
     query = cat_info["query"]
-    raw_tracks = await search_youtube(query, max_results=max(limit * 2, 20), filter_mode="song")
-    tracks = [t for t in raw_tracks if is_valid_single_song(t, strict_official=True)][:limit]
+    try:
+        raw_tracks = await asyncio.wait_for(
+            search_youtube(query, max_results=max(limit * 2, 20), filter_mode="song"),
+            timeout=5.0
+        )
+    except Exception as e:
+        logger.debug(f"Trending tracks search timeout/error for '{category}': {e}")
+        raw_tracks = []
 
-    if db is not None and tracks:
-        try:
-            await db.recommendation_cache.update_one(
-                {"_id": cache_key},
-                {
-                    "$set": {
-                        "category": category,
-                        "tracks": tracks,
-                        "cached_at": datetime.now(timezone.utc),
-                    }
-                },
-                upsert=True
-            )
-        except Exception:
-            pass
+    tracks = to_lean_tracks([t for t in raw_tracks if is_valid_single_song(t, strict_official=True)][:limit])
+
+    if tracks:
+        trending_l1_cache.set(cache_key, tracks, ttl=3600.0)
+        if db is not None:
+            try:
+                await db.recommendation_cache.update_one(
+                    {"_id": cache_key},
+                    {
+                        "$set": {
+                            "category": category,
+                            "tracks": tracks,
+                            "cached_at": datetime.now(timezone.utc),
+                        }
+                    },
+                    upsert=True
+                )
+            except Exception:
+                pass
 
     return tracks
 
 
 async def get_home_feed(user_id: Optional[str] = None) -> Dict[str, Any]:
     """
-    Fetch sections for the home feed with Stale-While-Revalidate (SWR) caching.
-    Check home_feed_cache.get(cache_key); if present, return it immediately.
+    Fetch sections for the home feed with dual-layer caching (L1 RAM + L2 MongoDB).
     """
     cache_key = f"home_feed:{user_id or 'anon'}"
+    # 1. Fast L1 RAM cache check (< 0.1ms)
     cached = home_feed_cache.get(cache_key)
     if cached is not None:
         return cached
 
+    db = database.db
+    # 2. Check persistent MongoDB cache (< 15ms)
+    doc_key = f"feed_doc_{user_id or 'anon'}"
+    if db is not None:
+        try:
+            cached_doc = await db.recommendation_cache.find_one({
+                "_id": doc_key,
+                "cached_at": {"$gt": datetime.now(timezone.utc) - timedelta(hours=12)}
+            })
+            if cached_doc and cached_doc.get("feed_data"):
+                feed_data = to_lean_feed(cached_doc["feed_data"])
+                home_feed_cache.set(cache_key, feed_data, ttl=1800.0)
+                return feed_data
+        except Exception:
+            pass
+
     feed_data = await get_personalized_home_feed(user_id)
     if feed_data:
-        home_feed_cache.set(cache_key, feed_data, ttl=600.0)
+        home_feed_cache.set(cache_key, feed_data, ttl=1800.0)
+        if db is not None:
+            try:
+                await db.recommendation_cache.update_one(
+                    {"_id": doc_key},
+                    {"$set": {"feed_data": feed_data, "cached_at": datetime.now(timezone.utc)}},
+                    upsert=True
+                )
+            except Exception:
+                pass
     return feed_data
 
 

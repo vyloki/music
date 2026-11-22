@@ -14,6 +14,7 @@ from app.services.recommendation_service import (
     CATEGORIES,
 )
 from app.utils.security import get_optional_user
+from app.utils.serializers import to_lean_categories
 import logging
 
 logger = logging.getLogger(__name__)
@@ -23,7 +24,7 @@ router = APIRouter(prefix="/api/recommendations", tags=["Recommendations"])
 @router.get("/categories", summary="Get music categories")
 async def list_categories():
     """Get browse categories."""
-    return {"categories": CATEGORIES}
+    return {"categories": to_lean_categories(CATEGORIES)}
 
 
 @router.get("/trending", summary="Get trending tracks")

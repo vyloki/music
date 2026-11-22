@@ -300,6 +300,7 @@ async function initHomeFeed() {
     try {
         const feed = await API.get('/api/recommendations/feed');
         if (feed) {
+            AppState.homeFeed = feed;
             if (feed.time_context) {
                 const tc = feed.time_context;
                 const greetingEl = document.getElementById('greeting-time');
@@ -647,6 +648,44 @@ async function loadCategoryTracks(categoryId) {
 let homeRecentlyPlayedInFlight = null;
 let homeRecentlyPlayedCache = null;
 let homeRecentlyPlayedCacheTime = 0;
+
+function addRecentlyPlayedOptimistic(track) {
+    if (!track || !track.video_id) return;
+    const meta = typeof getTrackMetadata === 'function' ? getTrackMetadata(track) : null;
+    const trackObj = {
+        video_id: track.video_id,
+        title: (meta?.title) || track.track_name || track.title || 'Unknown',
+        track_name: (meta?.title) || track.track_name || track.title || 'Unknown',
+        artist: (meta?.artist) || track.artist || 'Unknown',
+        thumbnail: track.thumbnail || track.album_art || '',
+        album_art: track.thumbnail || track.album_art || '',
+        duration: track.duration || 0,
+        movie: (meta?.movie) || track.movie || '',
+        language: (meta?.language) || track.language || '',
+        subtitle: (meta?.subtitle) || track.subtitle || '',
+    };
+
+    let existing = homeRecentlyPlayedCache || [];
+    if (!existing || existing.length === 0) {
+        try {
+            const raw = localStorage.getItem('wave_recently_played');
+            if (raw) existing = JSON.parse(raw);
+        } catch (e) {}
+    }
+
+    const updated = [trackObj, ...existing.filter(t => t && t.video_id !== track.video_id)].slice(0, 15);
+    homeRecentlyPlayedCache = updated;
+    homeRecentlyPlayedCacheTime = Date.now();
+
+    try {
+        localStorage.setItem('wave_recently_played', JSON.stringify(updated));
+    } catch (e) {}
+
+    const container = document.getElementById('recent-scroll');
+    if (container) {
+        renderTrackCards(updated, 'recent-scroll');
+    }
+}
 
 async function loadHomeRecentlyPlayed(forceRefresh = false) {
     const container = document.getElementById('recent-scroll');
@@ -1555,35 +1594,31 @@ function renderTrackCards(tracks, containerId) {
     AppState.knownTracks = AppState.knownTracks || {};
 
     container.innerHTML = validTracks.map((track, i) => {
-        const meta = getTrackMetadata(track);
-        const name = escapeHtml(meta.title);
-        const sub = escapeHtml(meta.subtitle || meta.movie || meta.artist || '');
-        const art = track.album_art || track.thumbnail || '';
-        
-        AppState.knownTracks[track.video_id] = {
-            ...track,
-            track_name: meta.title,
-            movie: meta.movie,
-            language: meta.language,
-            subtitle: meta.subtitle
-        };
+        const trackId = track.id || track.video_id;
+        const name = escapeHtml(track.title || track.track_name || 'Song');
+        const sub = escapeHtml(track.subtitle || track.artist || track.movie || '');
+        const art = track.thumbnail || track.album_art || (trackId && !trackId.startsWith('ext_') ? `https://i.ytimg.com/vi/${trackId}/hqdefault.jpg` : '');
 
-        const isWaveOrUnknown = !meta.movie || meta.movie === 'Wave Music' || meta.movie === 'Unknown Artist';
-        const subHtml = !isWaveOrUnknown
-            ? `<div class="track-card-artist" onclick="event.stopPropagation(); searchForCategory('${escapeHtml(meta.movie)}')">${sub}</div>`
-            : `<div class="track-card-artist" style="cursor: default; pointer-events: none;">${sub}</div>`;
+        // Normalize in-memory track object so Player always has video_id and thumbnail
+        track.video_id = track.video_id || trackId;
+        track.id = trackId;
+        track.title = track.title || name;
+        track.subtitle = track.subtitle || sub;
+        track.thumbnail = track.thumbnail || art;
+
+        AppState.knownTracks[trackId] = track;
 
         return `
-            <div class="track-card" onclick="playSingleTrack('${track.video_id}')" title="${name}">
+            <div class="track-card" role="button" tabindex="0" onclick="playSingleTrack('${trackId}')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();playSingleTrack('${trackId}');}" title="${name}">
                 <div class="track-card-art">
-                    <img src="${art}" alt="" loading="lazy" onerror="this.style.display='none'">
-                    <div class="track-card-play" onclick="event.stopPropagation(); playSingleTrack('${track.video_id}')" title="Play ${name}">
+                    <img src="${art}" alt="" loading="lazy" onerror="this.src='https://i.ytimg.com/vi/${trackId}/hqdefault.jpg'">
+                    <div class="track-card-play" role="button" tabindex="0" aria-label="Play ${name}" onclick="event.stopPropagation(); playSingleTrack('${trackId}')" title="Play ${name}">
                         <i data-lucide="play"></i>
                     </div>
                 </div>
                 <div class="track-card-info">
                     <div class="track-card-title">${name}</div>
-                    ${subHtml}
+                    <div class="track-card-artist" style="cursor: default; pointer-events: none;">${sub}</div>
                 </div>
             </div>
         `;
@@ -1598,20 +1633,35 @@ function renderTrackCards(tracks, containerId) {
 // ============================================
 
 function playSingleTrack(videoId, trackData = null) {
+    const feedTracks = AppState.homeFeed ? [
+        ...(AppState.homeFeed.trending || []),
+        ...(AppState.homeFeed.for_you || []),
+        ...(AppState.homeFeed.mood_mix || []),
+        ...(AppState.homeFeed.telugu || []),
+        ...(AppState.homeFeed.hindi || []),
+        ...(AppState.homeFeed.english || []),
+    ] : [];
+
     const allKnown = [
         ...(AppState.searchResults || []),
         ...(AppState.currentArtist?.tracks || []),
         ...(AppState.recentlyPlayed || []),
+        ...feedTracks,
     ];
-    let track = trackData || AppState.knownTracks?.[videoId] || allKnown.find(t => t.video_id === videoId);
+    let track = trackData || AppState.knownTracks?.[videoId] || allKnown.find(t => (t.video_id === videoId || t.id === videoId));
     if (!track) {
         track = {
             video_id: videoId,
+            id: videoId,
             title: 'Playing...',
             artist: '',
             duration: 0,
             thumbnail: `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
         };
+    } else {
+        track.video_id = track.video_id || track.id || videoId;
+        track.id = track.id || track.video_id;
+        track.thumbnail = track.thumbnail || `https://i.ytimg.com/vi/${track.video_id}/hqdefault.jpg`;
     }
 
     const player = window.Player || (typeof Player !== 'undefined' ? Player : null);

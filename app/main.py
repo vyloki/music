@@ -12,7 +12,7 @@ from fastapi.responses import FileResponse
 from bson.errors import InvalidId
 from app.config import settings
 from app.database import database
-from app.tasks import shutdown_background_tasks
+from app.tasks import shutdown_background_tasks, run_background, warm_home_feed_cache
 from app.services.http_client import close_http_clients
 from app.utils.cache import health_cache
 import logging
@@ -59,6 +59,8 @@ async def lifespan(app: FastAPI):
     # Connect to MongoDB
     try:
         await database.connect()
+        # Pre-warm home feed in background (non-blocking)
+        await run_background(warm_home_feed_cache, database.db)
     except Exception as e:
         logger.warning(
             f"⚠️ MongoDB connection failed on startup: {e}\n"

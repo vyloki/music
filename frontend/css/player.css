@@ -12,7 +12,7 @@
     flex-direction: column;
     z-index: 60;
     position: relative;
-    box-shadow: 0 -4px 24px rgba(0, 0, 0, 0.5);
+    box-shadow: 0 -4px 20px rgba(0, 0, 0, 0.05);
 }
 
 /* --- Progress Bar --- */
@@ -41,7 +41,7 @@
 
 .progress-fill {
     height: 100%;
-    background: var(--accent-gradient);
+    background: var(--accent-primary);
     border-radius: 0 var(--radius-full) var(--radius-full) 0;
     width: 0%;
     position: relative;
@@ -272,20 +272,30 @@
 .btn-play {
     width: 44px;
     height: 44px;
-    background: var(--text-primary);
-    color: var(--bg-primary);
+    background: var(--accent-obsidian);
+    color: var(--text-inverse);
     border-radius: var(--radius-full);
+    border: 1px solid var(--accent-obsidian);
     transition: all var(--transition-fast);
-    box-shadow: var(--shadow-sm);
+    box-shadow: 0 2px 8px rgba(20, 20, 19, 0.14);
     display: flex;
     align-items: center;
     justify-content: center;
+    cursor: pointer;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
 }
 
 .btn-play:hover {
-    transform: scale(1.06);
-    background: var(--accent-dark);
+    background: var(--accent-obsidian-hover);
+    border-color: var(--accent-obsidian-hover);
+    transform: scale(1.05);
+    box-shadow: 0 4px 14px rgba(20, 20, 19, 0.22);
     color: var(--text-inverse);
+}
+
+.btn-play:active {
+    transform: scale(0.96);
 }
 
 .btn-play i,
@@ -296,12 +306,14 @@
 
 #btn-shuffle.active,
 #btn-repeat.active {
-    color: var(--accent-dark);
+    color: var(--accent-primary);
+    filter: drop-shadow(0 0 6px var(--accent-glow));
 }
 
 #btn-repeat.repeat-one {
     position: relative;
-    color: var(--accent-dark);
+    color: var(--accent-primary);
+    filter: drop-shadow(0 0 6px var(--accent-glow));
 }
 
 #btn-repeat.repeat-one::after {
@@ -311,7 +323,7 @@
     right: 2px;
     width: 12px;
     height: 12px;
-    background: var(--accent-dark);
+    background: var(--accent-primary);
     color: var(--text-inverse);
     border-radius: var(--radius-full);
     font-size: 8px;
@@ -397,7 +409,7 @@
     flex-direction: column;
     animation: slideUp 0.3s cubic-bezier(0.4, 0, 0.2, 1);
     overflow: hidden;
-    box-shadow: 0 -2px 10px rgba(0, 0, 0, 0.4);
+    box-shadow: 0 -2px 14px rgba(0, 0, 0, 0.06);
 }
 
 .lyrics-overlay.hidden {
@@ -598,11 +610,15 @@
     color: var(--text-secondary);
 }
 
-.lyrics-lang-bar .lang-pill:hover,
+.lyrics-lang-bar .lang-pill:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+}
+
 .lyrics-lang-bar .lang-pill.active {
-    background: var(--accent-gradient);
+    background: var(--accent-obsidian);
     color: var(--text-inverse) !important;
-    border-color: transparent;
+    border-color: var(--accent-obsidian);
     box-shadow: var(--shadow-sm);
 }
 
@@ -714,11 +730,11 @@
         right: 8px;
         height: 58px;
         border-radius: var(--radius-lg);
-        background: rgba(24, 27, 40, 0.96);
-        backdrop-filter: blur(20px);
-        -webkit-backdrop-filter: blur(20px);
+        background: rgba(255, 255, 255, 0.96);
+        backdrop-filter: blur(24px);
+        -webkit-backdrop-filter: blur(24px);
         border: 1px solid var(--border-default);
-        box-shadow: var(--shadow-lg);
+        box-shadow: 0 8px 30px rgba(0, 0, 0, 0.08), 0 0 20px var(--accent-glow);
         z-index: 95;
         margin-bottom: 0;
     }
@@ -881,7 +897,11 @@
         width: 38px;
         height: 38px;
         min-width: 38px;
-        box-shadow: var(--shadow-sm);
+        background: var(--accent-obsidian);
+        color: var(--text-inverse);
+        border-radius: var(--radius-full);
+        border: 1px solid var(--accent-obsidian);
+        box-shadow: 0 2px 8px rgba(20, 20, 19, 0.16);
         touch-action: manipulation;
         -webkit-tap-highlight-color: transparent;
     }
@@ -924,7 +944,7 @@
         transform: translateX(-50%);
         width: 140%;
         height: 52%;
-        background: radial-gradient(circle at 50% 35%, var(--accent-glow) 0%, rgba(245, 240, 232, 0.4) 45%, transparent 70%);
+        background: radial-gradient(circle at 50% 35%, var(--accent-glow) 0%, rgba(240, 237, 229, 0.8) 45%, transparent 70%);
         filter: blur(48px);
         pointer-events: none;
         z-index: 1;
@@ -1099,9 +1119,9 @@
         flex-direction: column;
         gap: 6px;
         padding: 10px 16px calc(14px + env(safe-area-inset-bottom, 0px)) 16px;
-        background: var(--bg-elevated);
-        backdrop-filter: blur(20px);
-        -webkit-backdrop-filter: blur(20px);
+        background: rgba(255, 255, 255, 0.96);
+        backdrop-filter: blur(24px);
+        -webkit-backdrop-filter: blur(24px);
         border-top: 1px solid var(--border-subtle);
         box-shadow: 0 -4px 20px rgba(0, 0, 0, 0.05);
         z-index: 25;
@@ -1134,7 +1154,7 @@
 
     .lyrics-progress-fill {
         height: 100%;
-        background: var(--accent-dark);
+        background: var(--accent-primary);
         border-radius: var(--radius-full);
         width: 0%;
         transition: width 0.1s linear;
@@ -1240,13 +1260,13 @@
         height: 52px;
         min-width: 52px;
         border-radius: var(--radius-full);
-        background: var(--text-primary);
-        color: var(--bg-primary);
+        background: var(--accent-obsidian);
+        color: var(--text-inverse);
         display: flex;
         align-items: center;
         justify-content: center;
-        box-shadow: var(--shadow-md);
-        border: none;
+        box-shadow: 0 4px 16px rgba(20, 20, 19, 0.2);
+        border: 1px solid var(--accent-obsidian);
         cursor: pointer;
         transition: all var(--transition-fast);
         touch-action: manipulation;
@@ -1254,8 +1274,7 @@
     }
 
     .btn-lyrics-play:active {
-        transform: scale(1.08);
-        background: var(--accent-dark);
+        transform: scale(0.96);
     }
 
     .btn-lyrics-play i,

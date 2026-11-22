@@ -68,8 +68,10 @@ class TTLCache:
 
 # Shared global cache singletons
 search_l1_cache = TTLCache(maxsize=500, default_ttl=300.0)
-home_feed_cache = TTLCache(maxsize=100, default_ttl=600.0)
+home_feed_cache = TTLCache(maxsize=100, default_ttl=1800.0)
 lyrics_l1_cache = TTLCache(maxsize=1000, default_ttl=3600.0)
 health_cache = TTLCache(maxsize=10, default_ttl=5.0)
 artist_l1_cache = TTLCache(maxsize=200, default_ttl=600.0)
+songs_lang_l1_cache = TTLCache(maxsize=1000, default_ttl=86400.0 * 7)
+trending_l1_cache = TTLCache(maxsize=100, default_ttl=3600.0)
 

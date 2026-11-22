@@ -29,9 +29,15 @@ These directives must be strictly followed when building, updating, refactoring,
 
 ## 3. Professional Quality Assurance & Testing Directives
 - **Virtual Environment Execution**: All Python commands, tests, and server processes must strictly run with `./venv/bin/python`.
-- **Test Before Delivering**: Before completing any task, execute end-to-end verification verifying that:
-  1. All modified Python files compile cleanly (`python -m py_compile`).
-  2. The full application and all routers import without error.
-  3. Pre-flight endpoint checks (`/api/health`, `/api/search/moods`, `/api/search/trending`) return `200 OK`.
+- **Living Blueprint Maintenance**: Any modification, addition, or removal of code, routes, UI components, or data models must immediately be reflected in `PROJECT_KNOWLEDGE_SPEC.md` in the exact same turn.
+- **Automated Test Orchestrator Gatekeeper**: Before completing any task, execute the full QA orchestrator:
+  ```bash
+  ./venv/bin/python scripts/qa_orchestrator.py --all
+  ```
+  Ensure all 5 stages (Compilation & Scope, API Lean Contracts, Deep Adversarial, UI Zoom Matrix, Concurrency Stress) pass with 100% zero defects.
+- **Senior QA Reporting & Approval Protocol**:
+  - For UI issues: Provide step-by-step on-screen reproduction instructions (device viewport, zoom level, user actions) so the user can verify before fixing.
+  - For Backend issues: Provide clear root cause explanation, impact analysis, and solution diff.
+  - Never apply speculative layout changes without user confirmation.
 - **Zero-Flake & Isolated Testing**: Never mutate production databases or leave test artifacts uncleaned.
 

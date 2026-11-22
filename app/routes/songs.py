@@ -3,10 +3,11 @@ Wave - Songs Routes
 Per-song utilities: language version discovery.
 """
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Query, Depends
 from app.services.youtube_service import get_language_versions, get_video_info
 from app.database import get_db
-from fastapi import Depends
+from app.utils.cache import songs_lang_l1_cache
+from datetime import datetime, timezone, timedelta
 import logging
 
 logger = logging.getLogger(__name__)
@@ -23,20 +24,26 @@ async def get_song_languages(
     """
     Discover language versions of a song (Telugu, Tamil, Hindi, Malayalam, Kannada).
     Returns the best matching YouTube video for each language.
-    Results are cached in MongoDB to avoid repeated YouTube searches.
+    Results are dual-cached (in-memory L1 TTLCache + 30-day MongoDB Atlas cache).
     """
     cache_key = f"langver_{video_id}"
 
-    # Check cache (1 hour expiry)
+    # 1. Fast in-memory L1 cache check (< 0.1ms)
+    l1_cached = songs_lang_l1_cache.get(cache_key)
+    if l1_cached is not None:
+        logger.debug(f"⚡ Language versions L1 cache hit: {video_id}")
+        return {"video_id": video_id, "versions": l1_cached}
+
+    # 2. Check MongoDB cache (30-day longevity for music release metadata)
     if db is not None:
         try:
-            from datetime import datetime, timezone, timedelta
             cached = await db.song_cache.find_one({
                 "_id": cache_key,
-                "cached_at": {"$gt": datetime.now(timezone.utc) - timedelta(hours=1)}
+                "cached_at": {"$gt": datetime.now(timezone.utc) - timedelta(days=30)}
             })
             if cached and cached.get("versions"):
-                logger.debug(f"📦 Language versions cache hit: {video_id}")
+                logger.debug(f"📦 Language versions MongoDB cache hit: {video_id}")
+                songs_lang_l1_cache.set(cache_key, cached["versions"])
                 return {"video_id": video_id, "versions": cached["versions"]}
         except Exception:
             pass
@@ -70,16 +77,17 @@ async def get_song_languages(
         current_video_id=video_id,
     )
 
-    # Cache result for 1 hour (next request will hit cache)
-    if db is not None and versions:
-        try:
-            from datetime import datetime, timezone
-            await db.song_cache.update_one(
-                {"_id": cache_key},
-                {"$set": {"versions": versions, "cached_at": datetime.now(timezone.utc)}},
-                upsert=True,
-            )
-        except Exception:
-            pass
+    # Cache result in L1 and MongoDB (30-day longevity)
+    if versions:
+        songs_lang_l1_cache.set(cache_key, versions)
+        if db is not None:
+            try:
+                await db.song_cache.update_one(
+                    {"_id": cache_key},
+                    {"$set": {"versions": versions, "cached_at": datetime.now(timezone.utc)}},
+                    upsert=True,
+                )
+            except Exception:
+                pass
 
     return {"video_id": video_id, "versions": versions}

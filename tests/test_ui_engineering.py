@@ -16,14 +16,14 @@ class TestUIEngineering(unittest.TestCase):
         self.manifest_json = (self.root_dir / "frontend" / "manifest.json").read_text(encoding="utf-8")
 
     def test_design_tokens_palette(self):
-        """Verify the Obsidian Dark palette is applied in CSS custom properties."""
-        self.assertIn("--bg-primary: #08090d;", self.index_css)
-        self.assertIn("--bg-secondary: #0e1017;", self.index_css)
-        self.assertIn("--bg-tertiary: #141724;", self.index_css)
-        self.assertIn("--bg-elevated: #181b28;", self.index_css)
-        self.assertIn("--text-primary: #f8fafc;", self.index_css)
-        self.assertIn("--text-secondary: #94a3b8;", self.index_css)
-        self.assertIn("--accent-primary: #6366f1;", self.index_css)
+        """Verify the Anthropic Claude palette is applied in CSS custom properties."""
+        self.assertIn("--bg-primary: #faf9f5;", self.index_css)
+        self.assertIn("--bg-secondary: #f0ede5;", self.index_css)
+        self.assertIn("--bg-tertiary: #e8e4da;", self.index_css)
+        self.assertIn("--bg-elevated: #ffffff;", self.index_css)
+        self.assertIn("--text-primary: #141413;", self.index_css)
+        self.assertIn("--text-secondary: #595852;", self.index_css)
+        self.assertIn("--accent-primary: #cc5a36;", self.index_css)
 
     def test_no_warm_sand_artifacts(self):
         """Verify old washed-out warm sand tokens are completely absent from index.css."""
@@ -34,10 +34,10 @@ class TestUIEngineering(unittest.TestCase):
         self.assertNotIn("#c4a882", self.index_css)
 
     def test_theme_color_in_meta_and_manifest(self):
-        """Verify theme color matches the deep dark theme in index.html and manifest.json."""
-        self.assertIn('<meta name="theme-color" content="#08090d">', self.index_html)
-        self.assertIn('"background_color": "#08090d"', self.manifest_json)
-        self.assertIn('"theme_color": "#08090d"', self.manifest_json)
+        """Verify theme color matches the Anthropic Claude theme in index.html and manifest.json."""
+        self.assertIn('<meta name="theme-color" content="#faf9f5">', self.index_html)
+        self.assertIn('"background_color": "#faf9f5"', self.manifest_json)
+        self.assertIn('"theme_color": "#faf9f5"', self.manifest_json)
 
     def test_safe_area_variables(self):
         """Verify iOS / Android safe-area-inset environment variables are declared."""
