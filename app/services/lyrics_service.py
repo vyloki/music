@@ -237,8 +237,9 @@ def calculate_auto_sync_offset(
     if video_dur > 0 and lrc_dur > 0:
         delta = round(video_dur - lrc_dur, 1)
         # If the YouTube video is 1.5s to 35s longer than the studio track,
-        # official music channels place this padding at the beginning (intro scene/bumper)
-        if 1.5 <= delta <= 35.0:
+        # but ONLY if vocals do not start immediately (< 3.0s). If vocals start in the first 3 seconds,
+        # any duration discrepancy is trailing credits/outro at the END of the video, NOT an intro delay.
+        if 1.5 <= delta <= 35.0 and first_line_time >= 4.0:
             logger.info(f"⏱️ Auto-Sync: Detected {delta}s intro scene/duration delta (video={video_dur}s vs studio={lrc_dur}s)")
             return delta
 

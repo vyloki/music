@@ -14,6 +14,7 @@ import json
 
 from app.database import database
 from app.services.http_client import get_http_client
+from app.utils.serializers import clean_spotify_title
 
 logger = logging.getLogger(__name__)
 
@@ -520,8 +521,10 @@ def _parse_track_metadata(raw_title: str, uploader: str, query: str = "") -> dic
     else:
         subtitle = f"{artist} • {language}" if language else artist
 
+    clean_title = clean_spotify_title(title or raw_title)
+
     return {
-        "title": title or raw_title,
+        "title": clean_title,
         "movie": movie,
         "language": language,
         "artist": artist,

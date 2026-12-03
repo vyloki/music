@@ -18,6 +18,48 @@ DEFAULT_ARTIST_AVATAR = (
 )
 
 
+def clean_spotify_title(raw_title: str) -> str:
+    """Clean video noise tags and delimiters to yield crisp Spotify-style track names."""
+    if not raw_title:
+        return "Song"
+    t = raw_title.strip()
+
+    # 1. Strip brackets and parentheses containing non-title info
+    t = re.sub(r'\(from\s+[\"\'\“\‘](.*?)[\"\'\”\’]\)', '', t, flags=re.IGNORECASE)
+    t = re.sub(r'\[from\s+[\"\'\“\‘](.*?)[\"\'\”\’]\]', '', t, flags=re.IGNORECASE)
+    t = re.sub(r'\((?:official|video|lyric|lyrical|audio|full|4k|hd|remastered|remix|acoustic|live|version|visualizer|teaser|trailer|telugu|tamil|hindi|english|punjabi|kannada|malayalam).*?\)', '', t, flags=re.IGNORECASE)
+    t = re.sub(r'\[(?:official|video|lyric|lyrical|audio|full|4k|hd|remastered|remix|acoustic|live|version|visualizer|teaser|trailer|telugu|tamil|hindi|english|punjabi|kannada|malayalam).*?\]', '', t, flags=re.IGNORECASE)
+
+    # 2. Split on major separators like |, ||, •, ~, //
+    for sep in ['||', '|', '•', '~', '//']:
+        if sep in t:
+            parts = [p.strip() for p in t.split(sep) if p.strip()]
+            if parts:
+                t = parts[0]
+            break
+
+    # 3. Check for 'Artist - Title' or 'Title - Movie'
+    if ' - ' in t:
+        subparts = [p.strip() for p in t.split(' - ') if p.strip()]
+        if len(subparts) >= 2:
+            t = subparts[0]
+
+    # 4. Remove common phrase noise
+    noise_phrases = [
+        r'\bfull\s*video\s*song\b', r'\bvideo\s*song\b', r'\blyrical\s*video\b',
+        r'\blyric\s*video\b', r'\bofficial\s*video\b', r'\bofficial\s*song\b',
+        r'\bofficial\s*audio\b', r'\bfull\s*song\b', r'\bfull\s*video\b',
+        r'\bmusic\s*video\b', r'4k\s*ultra\s*hd', r'\b4k\b', r'\b8k\b', r'\bhd\b',
+        r'\bwith\s*lyrics\b', r'\blyrics\b'
+    ]
+    for np in noise_phrases:
+        t = re.sub(np, '', t, flags=re.IGNORECASE)
+
+    t = re.sub(r'^[\s|\-:]+|[\s|\-:]+$', '', t).strip()
+    t = re.sub(r'\s{2,}', ' ', t).strip()
+    return t or raw_title
+
+
 def to_lean_track(raw: Optional[Dict[str, Any]]) -> Optional[Dict[str, str]]:
     """
     Project a track into strictly what the Home card renders:
@@ -32,7 +74,8 @@ def to_lean_track(raw: Optional[Dict[str, Any]]) -> Optional[Dict[str, str]]:
     if not track_id:
         return None
 
-    title = str(raw.get("title") or raw.get("track_name") or "Song").strip()
+    raw_t = str(raw.get("title") or raw.get("track_name") or "Song").strip()
+    title = clean_spotify_title(raw_t)
 
     # Subtitle: use provided subtitle or synthesize a clean "Movie • Language" / "Artist" label
     subtitle = str(raw.get("subtitle") or "").strip()

@@ -1,10 +1,10 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="dark" data-astryx-theme="neutral">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <meta name="description" content="Wave — Your Personal Music Streaming App. Search, play, and discover music from around the world.">
-    <meta name="theme-color" content="#faf9f5">
+    <meta name="theme-color" content="#000000">
     <meta name="mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="default">
@@ -25,10 +25,16 @@
     <link rel="apple-touch-icon" href="/static/icons/icon-192.png">
     <link rel="icon" type="image/png" href="/static/icons/icon-192.png">
 
-    <!-- Stylesheets -->
-    <link rel="stylesheet" href="/static/css/index.css?v=13.0">
-    <link rel="stylesheet" href="/static/css/player.css?v=13.0">
-    <link rel="stylesheet" href="/static/css/animations.css?v=13.0">
+    <!-- Astryx Design System (Fonts, Reset, Core Base, Theme Neutral) -->
+    <link rel="stylesheet" href="/static/css/astryx/fonts.css?v=14.0">
+    <link rel="stylesheet" href="/static/css/astryx/reset.css?v=14.0">
+    <link rel="stylesheet" href="/static/css/astryx/astryx.css?v=14.0">
+    <link rel="stylesheet" href="/static/css/astryx/theme-neutral.css?v=14.0">
+
+    <!-- Wave App Stylesheets -->
+    <link rel="stylesheet" href="/static/css/index.css?v=14.0">
+    <link rel="stylesheet" href="/static/css/player.css?v=14.0">
+    <link rel="stylesheet" href="/static/css/animations.css?v=14.0">
 </head>
 <body>
     <!-- ============================== -->
@@ -141,8 +147,74 @@
     <!-- ============================== -->
     <div id="app" class="app-layout">
 
+        <!-- Spotify Top Navigation Bar -->
+        <header id="top-nav" class="top-nav-bar">
+            <div class="top-nav-left">
+                <button class="nav-circle-btn" id="btn-history-back" title="Go back">
+                    <i data-lucide="chevron-left"></i>
+                </button>
+                <button class="nav-circle-btn" id="btn-history-forward" title="Go forward">
+                    <i data-lucide="chevron-right"></i>
+                </button>
+            </div>
+
+            <div class="top-nav-center">
+                <button class="nav-circle-btn home-btn active" id="top-nav-home" title="Home">
+                    <i data-lucide="home"></i>
+                </button>
+                <div class="top-search-box" id="top-search-box">
+                    <i data-lucide="search" class="top-search-icon"></i>
+                    <input type="text" id="top-search-input" placeholder="What do you want to play?" autocomplete="off">
+                    <button class="top-search-clear hidden" id="top-search-clear" title="Clear search">
+                        <i data-lucide="x"></i>
+                    </button>
+                    <div class="top-search-divider"></div>
+                    <button class="top-search-browse-btn" id="top-search-browse" title="Browse categories">
+                        <i data-lucide="folder"></i>
+                    </button>
+                </div>
+            </div>
+
+            <div class="top-nav-right">
+                <button class="nav-circle-btn" id="btn-top-notifications" title="Notifications">
+                    <i data-lucide="bell"></i>
+                </button>
+                <button class="nav-circle-btn" id="btn-top-friends" title="Friend Activity">
+                    <i data-lucide="users"></i>
+                </button>
+                <div class="user-avatar-circle" id="top-user-avatar" title="Profile">
+                    <span id="top-user-initial">V</span>
+                </div>
+            </div>
+        </header>
+
         <!-- Sidebar Navigation (Desktop Left / Mobile Bottom Nav) -->
         <nav id="sidebar" class="sidebar">
+            <div class="sidebar-header-row">
+                <div class="library-title-group" id="btn-toggle-library" title="Your Library">
+                    <i data-lucide="library" class="sidebar-lib-icon"></i>
+                    <span class="sidebar-lib-heading">Your Library</span>
+                </div>
+                <button class="btn-create-pill" id="btn-create-playlist-pill" title="Create Playlist">
+                    <i data-lucide="plus"></i>
+                    <span>Create</span>
+                </button>
+            </div>
+
+            <!-- Spotify Library Quick Start Cards (Screenshots 1-3) -->
+            <div class="library-card-box" id="library-onboarding-cards">
+                <div class="sidebar-info-card">
+                    <h4>Create your first playlist</h4>
+                    <p>It's easy, we'll help you</p>
+                    <button class="btn-white-pill" id="btn-create-playlist-card">Create playlist</button>
+                </div>
+                <div class="sidebar-info-card">
+                    <h4>Let's find some podcasts to follow</h4>
+                    <p>We'll keep you updated on new episodes</p>
+                    <button class="btn-white-pill" id="btn-browse-podcasts-card">Browse podcasts</button>
+                </div>
+            </div>
+
             <div class="sidebar-brand">
                 <div class="brand-icon">
                     <svg viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg">
@@ -207,6 +279,46 @@
         <main id="main-content" class="main-content">
             <!-- ===== HOME PAGE ===== -->
             <section id="page-home" class="page active">
+                <!-- Spotify Hero Banner (Screenshots 1 & 2) -->
+                <div class="spotify-hero-banner" id="spotify-hero-banner">
+                    <div class="hero-left-art" id="hero-left-art">
+                        <div class="spotify-brand-badge">Wave</div>
+                        <img id="hero-artist-img" src="https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=800&auto=format&fit=crop&q=80" alt="Featured Track">
+                    </div>
+                    <div class="hero-right-ad">
+                        <span class="ad-tag">Advertisement</span>
+                        <h2 class="ad-title">Listen to the most trending tracks</h2>
+                        <div class="ad-actions">
+                            <button class="btn-pill-red" id="btn-hero-listen" onclick="loadCategoryTracks('trending')">Listen now</button>
+                            <button class="btn-icon-ghost" id="btn-hero-more" title="More options"><i data-lucide="more-horizontal"></i></button>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Spotify Category Filter Pills (Screenshots 1-3) -->
+                <div class="spotify-filter-pills" id="spotify-filter-pills">
+                    <button class="spotify-pill-btn active" data-filter="all">All</button>
+                    <button class="spotify-pill-btn" data-filter="music">Music</button>
+                    <button class="spotify-pill-btn" data-filter="podcasts">Podcasts</button>
+                    <button class="spotify-pill-btn" data-filter="audiobooks">Audiobooks</button>
+                </div>
+
+                <!-- Getting Started Card (Screenshot 1) -->
+                <div class="getting-started-banner" id="getting-started-banner">
+                    <div class="getting-started-content">
+                        <div class="getting-started-step">1. Start playing</div>
+                        <p>Search, browse, and play your favorite artists and creators.</p>
+                        <div class="getting-started-actions">
+                            <button class="btn-green-pill" onclick="navigateTo('search')">Search</button>
+                            <button class="btn-link-tips" onclick="navigateTo('search')">Show more tips</button>
+                        </div>
+                    </div>
+                    <div class="getting-started-visual">
+                        <div class="mini-art mini-art-1"><span>Serotonin</span></div>
+                        <div class="mini-art mini-art-2"><span>lofi beats</span></div>
+                    </div>
+                </div>
+
                 <div class="page-header">
                     <div>
                         <h1 class="page-title">Good <span id="greeting-time">day</span></h1>
@@ -645,6 +757,114 @@
             </section>
         </main>
 
+        <!-- Right Drawer: Now Playing View (Screenshot 4) -->
+        <aside id="now-playing-drawer" class="now-playing-drawer">
+            <div class="drawer-header">
+                <h3 id="drawer-title" class="drawer-title">Now Playing</h3>
+                <button class="btn-icon btn-drawer-close" id="btn-close-drawer" title="Close Panel">
+                    <i data-lucide="x"></i>
+                </button>
+            </div>
+            <div class="drawer-body">
+                <div class="drawer-art-frame">
+                    <img id="drawer-art-img" src="" alt="Album Artwork" class="hidden">
+                    <div id="drawer-art-placeholder" class="drawer-art-placeholder">
+                        <i data-lucide="music"></i>
+                    </div>
+                </div>
+                <div class="drawer-track-row">
+                    <div class="drawer-track-meta">
+                        <h2 id="drawer-track-name" class="drawer-track-name">Select a song</h2>
+                        <span id="drawer-track-artist" class="drawer-track-artist">Wave Music</span>
+                    </div>
+                    <button class="btn-icon btn-drawer-add" id="btn-drawer-add" title="Add to Liked">
+                        <i data-lucide="plus-circle"></i>
+                    </button>
+                </div>
+                <!-- Lyrics Preview Card (Screenshot 4) -->
+                <div class="drawer-lyrics-card" id="drawer-lyrics-card">
+                    <div class="drawer-lyrics-header">
+                        <span>Lyrics</span>
+                        <button class="btn-text btn-expand-lyrics" id="btn-drawer-expand-lyrics">Show all</button>
+                    </div>
+                    <div class="drawer-lyrics-snippet" id="drawer-lyrics-snippet">
+                        Play a song with synced lyrics to preview lines here...
+                    </div>
+                </div>
+            </div>
+        </aside>
+
+        <!-- Right Drawer: Connect to a Device (Spotify Connect & Google Cast) -->
+        <aside id="connect-drawer" class="connect-drawer hidden" aria-label="Connect to a device">
+            <div class="drawer-header">
+                <h3 class="drawer-title">Connect</h3>
+                <div class="connect-header-actions">
+                    <button type="button" class="btn-icon btn-drawer-close" id="btn-refresh-devices" title="Scan for devices">
+                        <i data-lucide="refresh-cw"></i>
+                    </button>
+                    <button type="button" class="btn-icon btn-drawer-close" id="btn-close-connect" title="Close Connect">
+                        <i data-lucide="x"></i>
+                    </button>
+                </div>
+            </div>
+            <div class="connect-body">
+                <button type="button" class="connect-device-card active" id="connect-local-device">
+                    <span class="connect-device-icon">
+                        <i data-lucide="laptop"></i>
+                    </span>
+                    <span class="connect-device-meta">
+                        <span class="connect-device-name" id="connect-local-name">This computer</span>
+                        <span class="connect-device-sub" id="connect-local-sub">This device</span>
+                    </span>
+                </button>
+
+                <div class="connect-section-header">
+                    <span class="connect-section-title">Select another device</span>
+                    <span class="connect-scan-status" id="connect-scan-status"></span>
+                </div>
+
+                <div class="connect-devices-list" id="connect-devices-list"></div>
+
+                <div class="connect-empty-state hidden" id="connect-empty-state">
+                    <p>No Chromecast or Wave TV screens detected yet on your network.</p>
+                </div>
+
+                <div class="connect-native-actions">
+                    <button type="button" class="connect-action-btn hidden" id="btn-google-cast-native">
+                        <i data-lucide="cast"></i>
+                        <span>Cast via Google Chrome</span>
+                    </button>
+                    <button type="button" class="connect-action-btn" id="btn-open-tv-receiver">
+                        <i data-lucide="tv"></i>
+                        <span>Open TV / App Receiver (/tv)</span>
+                    </button>
+                </div>
+
+                <form class="connect-pair-form" id="connect-pair-form">
+                    <input type="text"
+                           id="connect-pair-code-input"
+                           class="connect-pair-input"
+                           placeholder="Enter 4-digit TV code"
+                           maxlength="8"
+                           inputmode="numeric"
+                           autocomplete="off">
+                    <button type="submit" class="connect-pair-submit" id="btn-pair-code-submit">Pair</button>
+                </form>
+
+                <div class="connect-footer-links">
+                    <button type="button" class="connect-footer-link" id="btn-connect-help">
+                        <span>Don't see your device?</span>
+                        <i data-lucide="help-circle"></i>
+                    </button>
+                    <div class="connect-help-box hidden" id="connect-help-box">
+                        <p>1. Make sure your TV and phone/computer are on the same Wi-Fi network.</p>
+                        <p>2. For Chromecast / Google TV, use Google Chrome and click "Cast via Google Chrome".</p>
+                        <p>3. For any Smart TV, tablet, or other app, open <strong>/tv</strong> on that device and select it here or enter its 4-digit code.</p>
+                    </div>
+                </div>
+            </div>
+        </aside>
+
         <!-- ============================== -->
         <!--      BOTTOM PLAYER BAR         -->
         <!-- ============================== -->
@@ -720,6 +940,9 @@
                     <button class="btn-icon" id="btn-queue" title="Queue">
                         <i data-lucide="list-music"></i>
                     </button>
+                    <button class="btn-icon" id="btn-device" title="Connect to a device">
+                        <i data-lucide="laptop"></i>
+                    </button>
                     <div class="volume-control">
                         <button class="btn-icon" id="btn-volume" title="Volume">
                             <i data-lucide="volume-2" id="icon-volume"></i>
@@ -728,7 +951,16 @@
                             <input type="range" id="volume-slider" class="volume-slider" min="0" max="100" value="80">
                         </div>
                     </div>
+                    <button class="btn-icon" id="btn-fullscreen" title="Full screen">
+                        <i data-lucide="maximize-2"></i>
+                    </button>
                 </div>
+            </div>
+
+            <!-- Spotify Connected Device Pill / Bar -->
+            <div id="device-indicator-bar" class="device-indicator-bar hidden" role="button" tabindex="0" title="Switch playback device">
+                <i data-lucide="tv"></i>
+                <span id="device-indicator-text">Playing on Wave Player</span>
             </div>
         </footer>
     </div>
@@ -873,6 +1105,10 @@
                         <i data-lucide="repeat"></i>
                         <span id="lyrics-sheet-repeat-text">Repeat: Off</span>
                     </button>
+                    <button class="lyrics-sheet-item" id="lyrics-sheet-connect">
+                        <i data-lucide="tv"></i>
+                        <span>Connect to a Device / TV</span>
+                    </button>
                     <button class="lyrics-sheet-item" id="lyrics-sheet-artist">
                         <i data-lucide="user"></i>
                         <span>Go to Artist Profile</span>
@@ -900,14 +1136,15 @@
             caches.keys().then((keys) => keys.forEach((k) => caches.delete(k)));
         }
     </script>
-    <script src="/static/js/app.js?v=13.0"></script>
-    <script src="/static/js/auth.js?v=13.0"></script>
-    <script src="/static/js/player.js?v=13.0"></script>
-    <script src="/static/js/library.js?v=13.0"></script>
-    <script src="/static/js/extract.js?v=13.0"></script>
-    <script src="/static/js/lyrics.js?v=13.0"></script>
-    <script src="/static/js/local_import.js?v=13.0"></script>
-    <script src="/static/js/visualizer.js?v=13.0"></script>
+    <script src="/static/js/app.js?v=14.0"></script>
+    <script src="/static/js/auth.js?v=14.0"></script>
+    <script src="/static/js/player.js?v=14.0"></script>
+    <script src="/static/js/library.js?v=14.0"></script>
+    <script src="/static/js/extract.js?v=14.0"></script>
+    <script src="/static/js/lyrics.js?v=14.0"></script>
+    <script src="/static/js/local_import.js?v=14.0"></script>
+    <script src="/static/js/visualizer.js?v=14.0"></script>
+    <script src="/static/js/cast.js?v=14.0"></script>
 
     <script>
         document.addEventListener('DOMContentLoaded', () => {

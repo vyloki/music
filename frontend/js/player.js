@@ -619,13 +619,17 @@ const Player = {
                 }
             }
 
-            const curTime = (this.activeEngine === 'yt' && YTBridge.player?.getCurrentTime)
-                ? YTBridge.player.getCurrentTime()
-                : (this.audio?.currentTime || 0);
+            const curTime = (this.activeEngine === 'cast' && typeof CastManager !== 'undefined')
+                ? (CastManager.remoteState.position || 0)
+                : ((this.activeEngine === 'yt' && YTBridge.player?.getCurrentTime)
+                    ? YTBridge.player.getCurrentTime()
+                    : (this.audio?.currentTime || 0));
 
-            const dur = (this.activeEngine === 'yt' && YTBridge.player?.getDuration)
-                ? YTBridge.player.getDuration()
-                : (this.audio?.duration || this.currentTrack?.duration || 0);
+            const dur = (this.activeEngine === 'cast' && typeof CastManager !== 'undefined')
+                ? (CastManager.remoteState.duration || this.currentTrack?.duration || 0)
+                : ((this.activeEngine === 'yt' && YTBridge.player?.getDuration)
+                    ? YTBridge.player.getDuration()
+                    : (this.audio?.duration || this.currentTrack?.duration || 0));
 
             if (dur > 0) {
                 const percent = (curTime / dur) * 100;
@@ -644,8 +648,8 @@ const Player = {
                 }
             }
 
-            // Real-time sub-millisecond lyrics sync
-            if (typeof Lyrics !== 'undefined' && !document.getElementById('lyrics-overlay')?.classList.contains('hidden')) {
+            // Real-time sub-millisecond lyrics sync (Overlay + Right Drawer)
+            if (typeof Lyrics !== 'undefined') {
                 Lyrics.syncToTime(curTime);
             }
 
@@ -673,6 +677,18 @@ const Player = {
         this.currentTrack = track;
         this.updateTrackUI(track);
         this.updateMediaSession(track);
+
+        // If actively casting to a TV / Wave Connect device, delegate playback directly
+        if (typeof CastManager !== 'undefined' && CastManager.isCasting() && !track.isLocal) {
+            if (this.activeEngine === 'yt') {
+                YTBridge.stop();
+            }
+            try { this.audio.pause(); } catch (e) {}
+            this.activeEngine = 'cast';
+            this._currentLoadingId = null;
+            await CastManager.playTrack(track, 0);
+            return;
+        }
 
         // Reset previous playing engine
         if (this.activeEngine === 'yt') {
@@ -1009,6 +1025,11 @@ const Player = {
 
 
     togglePlay() {
+        if (this.activeEngine === 'cast' && typeof CastManager !== 'undefined' && CastManager.isCasting()) {
+            CastManager.togglePlay();
+            return;
+        }
+
         if (this.activeEngine === 'yt') {
             if (this.isPlaying) {
                 YTBridge.pause();
@@ -1105,7 +1126,12 @@ const Player = {
     },
 
     previous() {
-        if (this.activeEngine === 'yt') {
+        if (this.activeEngine === 'cast' && typeof CastManager !== 'undefined' && CastManager.isCasting()) {
+            if ((CastManager.remoteState.position || 0) > 3) {
+                CastManager.seekToSeconds(0);
+                return;
+            }
+        } else if (this.activeEngine === 'yt') {
             const cur = YTBridge.player?.getCurrentTime ? YTBridge.player.getCurrentTime() : 0;
             if (cur > 3) {
                 YTBridge.seekTo(0);
@@ -1123,6 +1149,13 @@ const Player = {
     },
 
     seekTo(percent) {
+        if (this.activeEngine === 'cast' && typeof CastManager !== 'undefined' && CastManager.isCasting()) {
+            const dur = CastManager.remoteState.duration || this.currentTrack?.duration || 0;
+            if (dur > 0) {
+                CastManager.seekToSeconds(percent * dur);
+            }
+            return;
+        }
         if (this.activeEngine === 'yt') {
             const dur = YTBridge.player?.getDuration ? YTBridge.player.getDuration() : (this.currentTrack?.duration || 0);
             if (dur > 0) {
@@ -1136,6 +1169,10 @@ const Player = {
     },
 
     seekToSeconds(seconds) {
+        if (this.activeEngine === 'cast' && typeof CastManager !== 'undefined' && CastManager.isCasting()) {
+            CastManager.seekToSeconds(seconds);
+            return;
+        }
         if (this.activeEngine === 'yt') {
             YTBridge.seekTo(seconds);
             return;
@@ -1146,6 +1183,12 @@ const Player = {
     },
 
     seekRelative(seconds) {
+        if (this.activeEngine === 'cast' && typeof CastManager !== 'undefined' && CastManager.isCasting()) {
+            const cur = CastManager.remoteState.position || 0;
+            const dur = CastManager.remoteState.duration || this.currentTrack?.duration || 0;
+            CastManager.seekToSeconds(Math.max(0, Math.min(dur || (cur + seconds), cur + seconds)));
+            return;
+        }
         if (this.activeEngine === 'yt') {
             const cur = YTBridge.player?.getCurrentTime ? YTBridge.player.getCurrentTime() : 0;
             const dur = YTBridge.player?.getDuration ? YTBridge.player.getDuration() : (this.currentTrack?.duration || 0);
@@ -1420,6 +1463,9 @@ const Player = {
         this.volume = Math.max(0, Math.min(100, value));
         this.audio.volume = this.volume / 100;
         YTBridge.setVolume(this.volume);
+        if (this.activeEngine === 'cast' && typeof CastManager !== 'undefined' && CastManager.isCasting()) {
+            CastManager.setVolume(this.volume);
+        }
         localStorage.setItem('wave_volume', this.volume);
         this.updateVolumeIcon();
     },
@@ -1717,6 +1763,49 @@ const Player = {
             this.elements.artContainer?.classList.remove('has-art');
         }
 
+        // Asynchronously resolve official 600x600 album artwork to replace YouTube thumbnail
+        const cleanTitle = meta.title || track.track_name || track.title || '';
+        const artistQuery = meta.artist || track.artist || '';
+        const movieQuery = meta.movie || track.movie || '';
+        if (cleanTitle && (!art || art.includes('ytimg.com'))) {
+            API.get(`/api/search/artwork?title=${encodeURIComponent(cleanTitle)}&artist=${encodeURIComponent(artistQuery)}&movie=${encodeURIComponent(movieQuery)}`)
+                .then(res => {
+                    if (res && res.artwork_url) {
+                        const officialArt = res.artwork_url;
+                        track.thumbnail = officialArt;
+                        if (this.elements.artImg) this.elements.artImg.src = officialArt;
+                        const dArt = document.getElementById('drawer-art-img');
+                        const dPlaceholder = document.getElementById('drawer-art-placeholder');
+                        if (dArt) {
+                            dArt.src = officialArt;
+                            dArt.classList.remove('hidden');
+                        }
+                        if (dPlaceholder) {
+                            dPlaceholder.classList.add('hidden');
+                        }
+                        if (this.elements.lyricsArtImg) this.elements.lyricsArtImg.src = officialArt;
+                        this.updateMediaSession(track);
+                    }
+                })
+                .catch(() => {});
+        }
+
+        // Update Spotify Now Playing Right Drawer (Screenshot 4)
+        const drawerName = document.getElementById('drawer-track-name');
+        const drawerArtist = document.getElementById('drawer-track-artist');
+        const drawerArt = document.getElementById('drawer-art-img');
+        const drawerArtPlaceholder = document.getElementById('drawer-art-placeholder');
+        const drawerTitle = document.getElementById('drawer-title');
+
+        if (drawerName) drawerName.textContent = name;
+        if (drawerArtist) drawerArtist.textContent = meta.artist || sub;
+        if (drawerTitle) drawerTitle.textContent = name;
+        if (drawerArt && art) {
+            drawerArt.src = art;
+            drawerArt.classList.remove('hidden');
+            if (drawerArtPlaceholder) drawerArtPlaceholder.classList.add('hidden');
+        }
+
         if (this.elements.lyricsArtImg) {
             if (art) {
                 this.elements.lyricsArtImg.src = art;
@@ -1762,7 +1851,9 @@ const Player = {
         // Using togglePlay() can invert the state if the OS and our state get out of sync.
         try {
             navigator.mediaSession.setActionHandler('play', () => {
-                if (this.activeEngine === 'yt') {
+                if (this.activeEngine === 'cast' && typeof CastManager !== 'undefined' && CastManager.isCasting()) {
+                    CastManager.resume();
+                } else if (this.activeEngine === 'yt') {
                     YTBridge.resume();
                     this.isPlaying = true;
                     this.onPlayState(true);
@@ -1774,7 +1865,9 @@ const Player = {
 
         try {
             navigator.mediaSession.setActionHandler('pause', () => {
-                if (this.activeEngine === 'yt') {
+                if (this.activeEngine === 'cast' && typeof CastManager !== 'undefined' && CastManager.isCasting()) {
+                    CastManager.pause();
+                } else if (this.activeEngine === 'yt') {
                     YTBridge.pause();
                     this.isPlaying = false;
                     this.onPlayState(false);

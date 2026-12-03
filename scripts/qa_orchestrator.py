@@ -110,9 +110,33 @@ class QAOrchestrator:
                     )
                 )
 
-        # 1.2 JavaScript Global Scope Cleanliness & Collision Detection
+        # 1.2 JavaScript Syntax Compilation & Global Scope Cleanliness
         js_files = list((FRONTEND_DIR / "js").glob("*.js"))
         for js_file in js_files:
+            # 1.2.1 Node.js Native Syntax & Identifier Compilation Check
+            try:
+                proc = subprocess.run(
+                    ["node", "-c", str(js_file)],
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                )
+                if proc.returncode != 0:
+                    passed = False
+                    self.issues.append(
+                        QAIssue(
+                            issue_id="SYN-JS-000",
+                            title=f"JavaScript syntax/compilation error in {js_file.name}",
+                            severity="CRITICAL",
+                            domain="Compilation",
+                            details=proc.stderr.strip() or proc.stdout.strip(),
+                            solution_proposal=f"Fix JavaScript syntax error in frontend/js/{js_file.name}",
+                            file_path=f"frontend/js/{js_file.name}",
+                        )
+                    )
+            except Exception as e:
+                pass
+
             content = js_file.read_text(encoding="utf-8")
 
             # Scope collision check: const safeCreateIcons outside app.js

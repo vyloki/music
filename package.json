@@ -4,15 +4,20 @@
   "description": "Wave Music Streaming Application",
   "private": true,
   "scripts": {
-    "build": "echo 'Frontend ready'",
+    "build": "node scripts/sync_astryx_assets.mjs",
+    "postinstall": "node scripts/sync_astryx_assets.mjs",
     "cap:sync": "cap sync",
     "cap:open": "cap open ios"
   },
   "dependencies": {
+    "@astryxdesign/core": "^0.7.17",
+    "@astryxdesign/theme-neutral": "^0.7.17",
     "@capacitor/core": "^7.0.1",
-    "@capacitor/ios": "^7.0.1"
+    "@capacitor/ios": "^7.0.1",
+    "@stylexjs/stylex": "^0.19.2"
   },
   "devDependencies": {
+    "@astryxdesign/cli": "^0.7.17",
     "@capacitor/cli": "^7.0.1"
   }
 }

@@ -267,8 +267,18 @@ function navigateTo(page, updateHash = true, extra = {}) {
     }
 
     if (page === 'search') {
+        const topInput = document.getElementById('top-search-input');
+        const mainInput = document.getElementById('search-input');
+        const q = (topInput?.value || mainInput?.value || extra.query || '').trim();
+        if (!q && (!AppState.searchResults || AppState.searchResults.length === 0)) {
+            renderSearchBrowseCategories();
+        }
         setTimeout(() => {
-            document.getElementById('search-input')?.focus();
+            if (window.innerWidth <= 768) {
+                mainInput?.focus();
+            } else {
+                topInput?.focus();
+            }
         }, 100);
     } else if (page === 'library') {
         if (typeof Library !== 'undefined') {
@@ -873,10 +883,15 @@ async function performSearch(query, updateHash = true) {
                 resultsContainer.innerHTML = `
                     <div class="empty-state">
                         <i data-lucide="search-x"></i>
-                        <p>No results found for "${escapeHtml(trimmed)}"</p>
+                        <p>No direct match for "${escapeHtml(trimmed)}"</p>
+                    </div>
+                    <div class="browse-all-section" style="margin-top: 24px;">
+                        <h2 class="browse-all-title">Explore genres & moods</h2>
+                        <div class="browse-grid" id="search-fallback-grid"></div>
                     </div>
                 `;
                 safeCreateIcons({ nodes: [resultsContainer] });
+                renderBrowseGridInto('search-fallback-grid');
             }
         } catch (error) {
             if (error.name === 'AbortError') {
@@ -929,10 +944,44 @@ function classifyTrack(track) {
 // Movie Name & Language Metadata Parser (Frontend Dual-Layer)
 // ============================================
 
+function cleanSpotifyTitle(rawTitle) {
+    if (!rawTitle) return 'Song';
+    let t = String(rawTitle).trim();
+    t = t.replace(/\(from\s+["'“‘](.*?)["'”’]\)/gi, '');
+    t = t.replace(/\[from\s+["'“‘](.*?)["'”’]\]/gi, '');
+    t = t.replace(/\((?:official|video|lyric|lyrical|audio|full|4k|hd|remastered|remix|acoustic|live|version|visualizer|teaser|trailer|telugu|tamil|hindi|english|punjabi|kannada|malayalam).*?\)/gi, '');
+    t = t.replace(/\[(?:official|video|lyric|lyrical|audio|full|4k|hd|remastered|remix|acoustic|live|version|visualizer|teaser|trailer|telugu|tamil|hindi|english|punjabi|kannada|malayalam).*?\]/gi, '');
+    for (const sep of ['||', '|', '•', '~', '//']) {
+        if (t.includes(sep)) {
+            const parts = t.split(sep).map(p => p.trim()).filter(Boolean);
+            if (parts.length > 0) t = parts[0];
+            break;
+        }
+    }
+    if (t.includes(' - ')) {
+        const subparts = t.split(' - ').map(p => p.trim()).filter(Boolean);
+        if (subparts.length >= 2) t = subparts[0];
+    }
+    const noise = [
+        /\bfull\s*video\s*song\b/gi, /\bvideo\s*song\b/gi, /\blyrical\s*video\b/gi,
+        /\blyric\s*video\b/gi, /\bofficial\s*video\b/gi, /\bofficial\s*song\b/gi,
+        /\bofficial\s*audio\b/gi, /\bfull\s*song\b/gi, /\bfull\s*video\b/gi,
+        /\bmusic\s*video\b/gi, /4k\s*ultra\s*hd/gi, /\b4k\b/gi, /\b8k\b/gi, /\bhd\b/gi,
+        /\bwith\s*lyrics\b/gi, /\blyrics\b/gi
+    ];
+    noise.forEach(p => t = t.replace(p, ''));
+    t = t.replace(/^[\s|\-:]+|[\s|\-:]+$/g, '');
+    t = t.replace(/\s{2,}/g, ' ');
+    return t.trim() || rawTitle;
+}
+
 function getTrackMetadata(track) {
+    const rawTitle = track.track_name || track.title || 'Unknown';
+    const cleanName = cleanSpotifyTitle(rawTitle);
+
     if (track.movie && track.language) {
         return {
-            title: track.track_name || track.title || 'Unknown',
+            title: cleanName,
             movie: track.movie,
             language: track.language,
             artist: track.artist || 'Unknown',
@@ -940,7 +989,6 @@ function getTrackMetadata(track) {
         };
     }
 
-    const rawTitle = track.title || track.track_name || 'Unknown';
     const uploader = track.artist || '';
     const query = AppState.lastSearchQuery || '';
 
@@ -1087,7 +1135,7 @@ function getTrackMetadata(track) {
     }
 
     return {
-        title: title || rawTitle,
+        title: cleanSpotifyTitle(title || rawTitle),
         movie: movie,
         language: language,
         artist: artist,
@@ -1991,6 +2039,11 @@ document.addEventListener('DOMContentLoaded', () => {
     // Sidebar Resize
     // ============================================
     initSidebarResize();
+
+    // ============================================
+    // Spotify Desktop/Web UI & Navigation Handlers
+    // ============================================
+    initSpotifyUI();
 });
 
 
@@ -2003,14 +2056,27 @@ function initSidebarResize() {
     const root = document.documentElement;
     if (!handle) return;
 
-    // Restore saved width
-    const saved = localStorage.getItem('wave_sidebar_width');
-    if (saved) {
-        const w = parseInt(saved, 10);
-        if (w >= 160 && w <= 360) {
-            root.style.setProperty('--sidebar-width', w + 'px');
+    const syncSidebarResponsiveWidth = () => {
+        if (window.innerWidth < 1025) {
+            root.style.removeProperty('--sidebar-width');
+            return;
         }
-    }
+        const sidebar = document.getElementById('sidebar');
+        if (sidebar?.classList.contains('collapsed')) {
+            root.style.setProperty('--sidebar-width', '76px');
+            return;
+        }
+        const saved = localStorage.getItem('wave_sidebar_width');
+        if (saved) {
+            const w = parseInt(saved, 10);
+            if (w >= 160 && w <= 360) {
+                root.style.setProperty('--sidebar-width', w + 'px');
+            }
+        }
+    };
+
+    syncSidebarResponsiveWidth();
+    window.addEventListener('resize', syncSidebarResponsiveWidth);
 
     let isDragging = false;
 
@@ -2061,5 +2127,239 @@ function initSidebarResize() {
 
         const currentWidth = getComputedStyle(root).getPropertyValue('--sidebar-width').trim();
         localStorage.setItem('wave_sidebar_width', parseInt(currentWidth, 10));
+    });
+}
+
+function renderBrowseGridInto(containerId) {
+    const el = document.getElementById(containerId);
+    if (!el) return;
+    const genres = [
+        { name: 'Podcasts', color: '#006450', query: 'popular podcasts english hindi' },
+        { name: 'Telugu Hits', color: '#b02897', query: 'trending telugu songs' },
+        { name: 'Bollywood Top', color: '#e13300', query: 'bollywood top hits' },
+        { name: 'Global Pop', color: '#1e3264', query: 'global pop hits' },
+        { name: 'Tamil Hits', color: '#8d67ab', query: 'trending tamil songs' },
+        { name: 'Punjabi Beats', color: '#d84000', query: 'punjabi hits' },
+        { name: 'Chill & Lo-Fi', color: '#477d95', query: 'chill lofi beats' },
+        { name: 'Acoustic & Soul', color: '#e91429', query: 'acoustic melodies' },
+    ];
+    el.innerHTML = genres.map(g => `
+        <div class="browse-card" style="background-color: ${g.color};" onclick="searchFromCategory('${escapeHtml(g.query)}')">
+            <span class="browse-card-title">${escapeHtml(g.name)}</span>
+        </div>
+    `).join('');
+}
+
+function searchFromCategory(query) {
+    const topInput = document.getElementById('top-search-input');
+    const mainInput = document.getElementById('search-input');
+    if (topInput) topInput.value = query;
+    if (mainInput) mainInput.value = query;
+    document.getElementById('top-search-clear')?.classList.remove('hidden');
+    navigateTo('search', true, { query });
+    performSearch(query);
+}
+
+function renderSearchBrowseCategories() {
+    const resultsContainer = document.getElementById('search-results');
+    const filterTabsEl = document.getElementById('search-filter-tabs');
+    const loadingEl = document.getElementById('search-loading');
+    if (!resultsContainer) return;
+
+    filterTabsEl?.classList.add('hidden');
+    loadingEl?.classList.add('hidden');
+
+    resultsContainer.innerHTML = `
+        <div class="browse-all-section">
+            <h2 class="browse-all-title">Browse all</h2>
+            <div class="browse-grid" id="search-browse-all-grid"></div>
+        </div>
+    `;
+    renderBrowseGridInto('search-browse-all-grid');
+}
+
+function initSpotifyUI() {
+    // 1. History navigation
+    document.getElementById('btn-history-back')?.addEventListener('click', () => {
+        window.history.back();
+    });
+    document.getElementById('btn-history-forward')?.addEventListener('click', () => {
+        window.history.forward();
+    });
+
+    // 2. Top Nav Home Button
+    document.getElementById('top-nav-home')?.addEventListener('click', () => {
+        navigateTo('home');
+    });
+
+    // 3. Top Search Pill & Synchronization with Search Page
+    const topSearchInput = document.getElementById('top-search-input');
+    const mainSearchInput = document.getElementById('search-input');
+    const topSearchClear = document.getElementById('top-search-clear');
+
+    if (topSearchInput) {
+        topSearchInput.addEventListener('input', (e) => {
+            const query = e.target.value;
+            topSearchClear?.classList.toggle('hidden', !query);
+            if (AppState.currentPage !== 'search') {
+                navigateTo('search', false);
+            }
+            if (mainSearchInput) {
+                mainSearchInput.value = query;
+                document.getElementById('search-clear')?.classList.toggle('hidden', !query);
+            }
+            clearTimeout(searchDebounceTimer);
+            if (!query || query.trim().length === 0) {
+                renderSearchBrowseCategories();
+                return;
+            }
+            searchDebounceTimer = setTimeout(() => {
+                performSearch(query);
+            }, 300);
+        });
+
+        topSearchInput.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') {
+                e.preventDefault();
+                clearTimeout(searchDebounceTimer);
+                if (AppState.currentPage !== 'search') {
+                    navigateTo('search', false);
+                }
+                if (mainSearchInput) {
+                    mainSearchInput.value = topSearchInput.value;
+                }
+                performSearch(topSearchInput.value);
+            }
+        });
+    }
+
+    topSearchClear?.addEventListener('click', () => {
+        if (topSearchInput) topSearchInput.value = '';
+        topSearchClear.classList.add('hidden');
+        if (mainSearchInput) mainSearchInput.value = '';
+        document.getElementById('search-clear')?.classList.add('hidden');
+        renderSearchBrowseCategories();
+    });
+
+    document.getElementById('top-search-browse')?.addEventListener('click', () => {
+        navigateTo('search');
+        if (topSearchInput) topSearchInput.value = '';
+        topSearchClear?.classList.add('hidden');
+        renderSearchBrowseCategories();
+    });
+
+    // 4. Sidebar Library Cards & Pill
+    document.getElementById('btn-create-playlist-pill')?.addEventListener('click', () => {
+        document.getElementById('btn-create-playlist')?.click();
+    });
+
+    document.getElementById('btn-create-playlist-card')?.addEventListener('click', () => {
+        document.getElementById('btn-create-playlist')?.click();
+    });
+
+    document.getElementById('btn-browse-podcasts-card')?.addEventListener('click', () => {
+        searchFromCategory('popular podcasts');
+    });
+
+    // 5. Sidebar Toggle / Collapse (Desktop & Tablet)
+    document.getElementById('btn-toggle-library')?.addEventListener('click', () => {
+        if (window.innerWidth < 769) return;
+        const sidebar = document.getElementById('sidebar');
+        const root = document.documentElement;
+        if (sidebar) {
+            const collapsed = sidebar.classList.toggle('collapsed');
+            if (window.innerWidth >= 1025) {
+                if (collapsed) {
+                    root.style.setProperty('--sidebar-width', '76px');
+                } else {
+                    const saved = parseInt(localStorage.getItem('wave_sidebar_width') || '240', 10);
+                    const width = (saved >= 160 && saved <= 360) ? saved : 240;
+                    root.style.setProperty('--sidebar-width', width + 'px');
+                }
+            }
+        }
+    });
+
+    // 6. Right Drawer Close, Expand Lyrics & Like Track
+    const drawer = document.getElementById('now-playing-drawer');
+    if (drawer && window.innerWidth <= 1200) {
+        drawer.classList.add('hidden');
+    }
+
+    document.getElementById('btn-close-drawer')?.addEventListener('click', () => {
+        document.getElementById('now-playing-drawer')?.classList.add('hidden');
+    });
+
+    document.getElementById('btn-drawer-expand-lyrics')?.addEventListener('click', () => {
+        if (typeof Player !== 'undefined' && Player.openLyrics) {
+            Player.openLyrics();
+        }
+    });
+
+    document.getElementById('btn-drawer-add')?.addEventListener('click', () => {
+        if (typeof Player !== 'undefined' && Player.currentTrack && typeof Library !== 'undefined') {
+            Library.toggleLike(Player.currentTrack);
+        } else {
+            showToast('Play a song first to like it', 'info');
+        }
+    });
+
+    // 6b. Top Navigation Utility Actions & Hero More
+    document.getElementById('btn-top-notifications')?.addEventListener('click', () => {
+        const trackTitle = (typeof Player !== 'undefined' && Player.currentTrack)
+            ? `Now playing: ${Player.currentTrack.title}`
+            : 'All audio streams & libraries are ready';
+        showToast(trackTitle, 'info');
+    });
+
+    document.getElementById('btn-top-friends')?.addEventListener('click', () => {
+        if (window.innerWidth <= 768) {
+            navigateTo('queue');
+            return;
+        }
+        document.getElementById('connect-drawer')?.classList.add('hidden');
+        document.getElementById('now-playing-drawer')?.classList.toggle('hidden');
+    });
+
+    document.getElementById('top-user-avatar')?.addEventListener('click', () => {
+        if (AppState.isAuthenticated && AppState.user) {
+            const name = AppState.user.display_name || AppState.user.username || 'User';
+            showToast(`Signed in as ${name}`, 'info');
+        } else if (typeof Auth !== 'undefined') {
+            Auth.showAuthModal();
+        }
+    });
+
+    document.getElementById('btn-hero-more')?.addEventListener('click', () => {
+        navigateTo('search');
+        renderSearchBrowseCategories();
+    });
+
+    // 7. Device Selector (handled by CastManager in cast.js) & Fullscreen
+
+    document.getElementById('btn-fullscreen')?.addEventListener('click', () => {
+        if (!document.fullscreenElement) {
+            document.documentElement.requestFullscreen().catch(() => {});
+        } else {
+            document.exitFullscreen().catch(() => {});
+        }
+    });
+
+    // 8. Spotify Filter Pills
+    document.querySelectorAll('#spotify-filter-pills .spotify-pill-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+            document.querySelectorAll('#spotify-filter-pills .spotify-pill-btn').forEach(b => b.classList.remove('active'));
+            btn.classList.add('active');
+            const filter = btn.dataset.filter;
+            if (filter === 'music') {
+                loadCategoryTracks('trending');
+            } else if (filter === 'podcasts') {
+                searchFromCategory('popular podcasts');
+            } else if (filter === 'audiobooks') {
+                searchFromCategory('audiobooks audio stories');
+            } else {
+                navigateTo('home');
+            }
+        });
     });
 }

@@ -1,6 +1,6 @@
 /* ============================================ */
 /*  Wave — Design System & Responsive Layout    */
-/*  Theme: Anthropic Claude Editorial Warm Sand */
+/*  Theme: Spotify Dark & Vibrant Green         */
 /* ============================================ */
 
 /* --- CSS Custom Properties (Design Tokens) --- */
@@ -11,50 +11,51 @@
     --safe-left: env(safe-area-inset-left, 0px);
     --safe-right: env(safe-area-inset-right, 0px);
 
-    /* Primary Palette — Anthropic Claude Warm Paper / Stone Architecture */
-    --bg-primary: #faf9f5;
-    --bg-secondary: #f0ede5;
-    --bg-tertiary: #e8e4da;
-    --bg-elevated: #ffffff;
-    --bg-card: #ffffff;
-    --bg-pill: #efece6;
-    --bg-pill-hover: #e5e1d7;
-    --bg-pill-active: #141413;
-    --bg-hover: rgba(20, 20, 19, 0.04);
-    --bg-active: rgba(20, 20, 19, 0.08);
+    /* Primary Palette — Spotify Dark Onyx Architecture */
+    --bg-primary: #121212;
+    --bg-secondary: #000000;
+    --bg-tertiary: #181818;
+    --bg-elevated: #242424;
+    --bg-card: #181818;
+    --bg-card-hover: #282828;
+    --bg-pill: #2a2a2a;
+    --bg-pill-hover: #333333;
+    --bg-pill-active: #ffffff;
+    --bg-hover: rgba(255, 255, 255, 0.08);
+    --bg-active: rgba(255, 255, 255, 0.14);
 
-    /* Text Colors — High Contrast Warm Obsidian, Soft Charcoal, Spaced Metadata */
-    --text-primary: #141413;
-    --text-secondary: #595852;
-    --text-tertiary: #87867f;
-    --text-inverse: #faf9f5;
-    --text-muted: #999891;
+    /* Text Colors — High Contrast Pure White, Soft Grey, Muted Secondary */
+    --text-primary: #ffffff;
+    --text-secondary: #b3b3b3;
+    --text-tertiary: #727272;
+    --text-inverse: #000000;
+    --text-muted: #6a6a6a;
 
-    /* Accent Colors — Claude Signature Terracotta & Obsidian */
-    --accent-primary: #cc5a36;
-    --accent-dark: #b94926;
-    --accent-light: #d97757;
-    --accent-glow: rgba(204, 90, 54, 0.20);
-    --accent-gradient: linear-gradient(135deg, #cc5a36 0%, #d97757 100%);
-    --accent-obsidian: #141413;
-    --accent-obsidian-hover: #262624;
-    --accent-tint: rgba(204, 90, 54, 0.08);
+    /* Accent Colors — Signature Spotify Green + Astryx Neutral High-Contrast */
+    --accent-primary: #1ed760;
+    --accent-dark: #169c46;
+    --accent-light: #1fdf64;
+    --accent-glow: rgba(30, 215, 96, 0.28);
+    --accent-gradient: linear-gradient(135deg, #1ed760 0%, #1fdf64 100%);
+    --accent-obsidian: #ffffff;
+    --accent-obsidian-hover: #e6e6e6;
+    --accent-tint: rgba(30, 215, 96, 0.12);
 
-    /* Semantic Colors — Subdued Editorial, Zero Rainbow */
-    --color-success: #2d6a4f;
-    --color-error: #c0392b;
-    --color-warning: #d97706;
-    --color-info: #cc5a36;
+    /* Semantic Colors */
+    --color-success: #1ed760;
+    --color-error: #e91429;
+    --color-warning: #ffa42b;
+    --color-info: #1ed760;
 
-    /* Borders & Shadows — Hairline Precision with Warm Ambient Tone */
-    --border-subtle: #eae7e0;
-    --border-default: #e2dfd7;
-    --border-strong: #c5c2ba;
-    --shadow-sm: 0 1px 2px rgba(20, 20, 19, 0.04);
-    --shadow-md: 0 4px 12px rgba(20, 20, 19, 0.05), 0 1px 3px rgba(20, 20, 19, 0.03);
-    --shadow-lg: 0 12px 28px rgba(20, 20, 19, 0.07), 0 2px 6px rgba(20, 20, 19, 0.04);
-    --shadow-xl: 0 20px 45px rgba(20, 20, 19, 0.10), 0 4px 12px rgba(20, 20, 19, 0.05);
-    --shadow-anthropic: 0 2px 8px rgba(20, 20, 19, 0.06);
+    /* Borders & Shadows — Astryx Neutral Dark Tokens + Wave Elevation */
+    --border-subtle: var(--color-border, #222222);
+    --border-default: var(--color-border-emphasized, #282828);
+    --border-strong: #3e3e3e;
+    --shadow-sm: var(--shadow-low, 0 2px 4px rgba(0, 0, 0, 0.5));
+    --shadow-md: var(--shadow-med, 0 4px 12px rgba(0, 0, 0, 0.6));
+    --shadow-lg: var(--shadow-high, 0 8px 24px rgba(0, 0, 0, 0.7));
+    --shadow-xl: 0 16px 40px rgba(0, 0, 0, 0.85);
+    --shadow-anthropic: 0 4px 16px rgba(0, 0, 0, 0.6);
 
     /* Spacing */
     --space-xs: 4px;
@@ -64,32 +65,33 @@
     --space-xl: 32px;
     --space-2xl: 48px;
 
-    /* Typography — Anthropic Editorial Pairing */
-    --font-body: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-    --font-heading: 'Plus Jakarta Sans', 'Inter', -apple-system, sans-serif;
-    --font-serif: 'Newsreader', Georgia, 'Times New Roman', serif;
+    /* Typography — Astryx Neutral Figtree + Inter Pairing */
+    --font-body: var(--font-family-body, 'Figtree', 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif);
+    --font-heading: var(--font-family-heading, 'Figtree', 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif);
+    --font-serif: 'Newsreader', Georgia, serif;
 
     --text-xs: 0.75rem;
     --text-sm: 0.8125rem;
-    --text-base: 0.9375rem;
-    --text-md: 1rem;
-    --text-lg: 1.125rem;
-    --text-xl: 1.35rem;
-    --text-2xl: 1.75rem;
-    --text-3xl: 2.25rem;
+    --text-base: 0.875rem;
+    --text-md: 0.9375rem;
+    --text-lg: 1rem;
+    --text-xl: 1.25rem;
+    --text-2xl: 1.5rem;
+    --text-3xl: 2rem;
 
-    /* Radius — Pill Architecture */
-    --radius-sm: 6px;
-    --radius-md: 10px;
-    --radius-lg: 14px;
-    --radius-xl: 20px;
+    /* Radius — Astryx & Spotify Corner Tokens */
+    --radius-sm: 4px;
+    --radius-md: var(--radius-element, 8px);
+    --radius-lg: var(--radius-container, 12px);
+    --radius-xl: var(--radius-page, 16px);
     --radius-full: 9999px;
 
     /* Layout */
-    --sidebar-width: 200px;
-    --sidebar-min-width: 160px;
-    --sidebar-max-width: 360px;
-    --player-height: 88px;
+    --sidebar-width: 280px;
+    --sidebar-min-width: 72px;
+    --sidebar-max-width: 420px;
+    --right-drawer-width: 340px;
+    --player-height: 90px;
     --mobile-nav-height: 60px;
 
     /* Transitions */
@@ -172,30 +174,304 @@ input {
     background: var(--border-strong);
 }
 
-/* --- App Layout (Desktop) --- */
+/* --- App Layout (Desktop - Spotify 3-Column + Top Nav) --- */
 .app-layout {
     display: grid;
-    grid-template-columns: var(--sidebar-width) 1fr;
-    grid-template-rows: 1fr var(--player-height);
+    grid-template-columns: var(--sidebar-width) 1fr auto;
+    grid-template-rows: 56px 1fr var(--player-height);
     height: 100vh;
     height: 100dvh;
     width: 100vw;
     overflow: hidden;
     position: relative;
+    background: #000000;
+    gap: 8px;
+    padding: 8px 8px 0 8px;
 }
 
-/* --- Sidebar (LEFT PANEL - Desktop) --- */
+/* --- Spotify Top Navigation Bar --- */
+.top-nav-bar {
+    grid-column: 1 / -1;
+    grid-row: 1;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    height: 100%;
+    padding: 0 8px;
+    background: #000000;
+    z-index: 50;
+    gap: 12px;
+}
+
+.top-nav-left, .top-nav-right {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.nav-circle-btn {
+    width: 44px;
+    height: 44px;
+    min-width: 44px;
+    min-height: 44px;
+    border-radius: var(--radius-full);
+    background: #141414;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    color: var(--text-secondary);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    touch-action: manipulation;
+    transition: all var(--transition-fast);
+    flex-shrink: 0;
+}
+
+.nav-circle-btn:hover {
+    background: #1f1f1f;
+    color: var(--text-primary);
+    transform: scale(1.04);
+}
+
+.nav-circle-btn i, .nav-circle-btn svg {
+    width: 18px;
+    height: 18px;
+}
+
+.top-nav-center {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex: 1;
+    max-width: 540px;
+    margin: 0 auto;
+}
+
+.home-btn {
+    background: #1f1f1f;
+    color: #ffffff;
+    border: none;
+    width: 44px;
+    height: 44px;
+}
+
+.home-btn:hover, .home-btn.active {
+    background: #2a2a2a;
+    color: #ffffff;
+    transform: scale(1.04);
+}
+
+.top-search-box {
+    display: flex;
+    align-items: center;
+    background: #1f1f1f;
+    border-radius: var(--radius-full);
+    height: 44px;
+    padding: 0 14px;
+    flex: 1;
+    border: 1px solid transparent;
+    transition: all var(--transition-fast);
+}
+
+.top-search-box:hover {
+    background: #2a2a2a;
+    border-color: rgba(255, 255, 255, 0.1);
+}
+
+.top-search-box:focus-within {
+    border-color: #ffffff;
+    background: #242424;
+}
+
+.top-search-icon {
+    width: 18px;
+    height: 18px;
+    color: var(--text-secondary);
+    margin-right: 10px;
+    flex-shrink: 0;
+}
+
+.top-search-box input {
+    background: transparent;
+    border: none;
+    outline: none;
+    color: #ffffff;
+    font-size: 14px;
+    width: 100%;
+}
+
+.top-search-box input::placeholder {
+    color: #727272;
+}
+
+.top-search-clear {
+    background: transparent;
+    border: none;
+    color: var(--text-secondary);
+    cursor: pointer;
+    padding: 4px;
+    display: flex;
+    align-items: center;
+}
+
+.top-search-divider {
+    width: 1px;
+    height: 20px;
+    background: #3e3e3e;
+    margin: 0 10px;
+}
+
+.top-search-browse-btn {
+    background: transparent;
+    border: none;
+    color: var(--text-secondary);
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    padding: 4px;
+    transition: color var(--transition-fast);
+}
+
+.top-search-browse-btn:hover {
+    color: #ffffff;
+}
+
+.user-avatar-circle {
+    width: 44px;
+    height: 44px;
+    min-width: 44px;
+    min-height: 44px;
+    border-radius: var(--radius-full);
+    background: #4c6ef5;
+    color: #ffffff;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-weight: 700;
+    font-size: 14px;
+    cursor: pointer;
+    touch-action: manipulation;
+    flex-shrink: 0;
+    transition: transform var(--transition-fast);
+}
+
+.user-avatar-circle:hover {
+    transform: scale(1.06);
+}
+
+/* --- Sidebar (LEFT PANEL - Spotify "Your Library") --- */
 .sidebar {
     grid-column: 1;
-    grid-row: 1;
-    background: var(--bg-elevated);
-    border-right: 1px solid var(--border-subtle);
+    grid-row: 2;
+    background: #121212;
+    border-radius: var(--radius-md);
+    border: none;
     display: flex;
     flex-direction: column;
-    padding: var(--space-lg) 0;
+    padding: 14px 10px;
     overflow-y: auto;
     overflow-x: hidden;
     z-index: 10;
+}
+
+.sidebar-header-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 4px 8px 12px 8px;
+}
+
+.library-title-group {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    color: var(--text-secondary);
+    cursor: pointer;
+    transition: color var(--transition-fast);
+}
+
+.library-title-group:hover {
+    color: #ffffff;
+}
+
+.sidebar-lib-icon {
+    width: 22px;
+    height: 22px;
+}
+
+.sidebar-lib-heading {
+    font-weight: 700;
+    font-size: 15px;
+    letter-spacing: -0.01em;
+}
+
+.btn-create-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    background: transparent;
+    color: var(--text-secondary);
+    border: none;
+    padding: 6px 12px;
+    border-radius: var(--radius-full);
+    font-weight: 600;
+    font-size: 13px;
+    cursor: pointer;
+    transition: all var(--transition-fast);
+}
+
+.btn-create-pill:hover {
+    background: var(--bg-hover);
+    color: #ffffff;
+}
+
+.library-card-box {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 4px 4px 14px 4px;
+}
+
+.sidebar-info-card {
+    background: #242424;
+    border-radius: var(--radius-md);
+    padding: 16px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.sidebar-info-card h4 {
+    font-size: 14px;
+    font-weight: 700;
+    color: #ffffff;
+    margin: 0;
+}
+
+.sidebar-info-card p {
+    font-size: 12px;
+    color: var(--text-secondary);
+    margin: 0;
+    line-height: 1.4;
+}
+
+.btn-white-pill {
+    align-self: flex-start;
+    background: #ffffff;
+    color: #000000;
+    font-weight: 700;
+    font-size: 13px;
+    padding: 6px 16px;
+    border-radius: var(--radius-full);
+    border: none;
+    cursor: pointer;
+    margin-top: 6px;
+    transition: transform var(--transition-fast), background var(--transition-fast);
+}
+
+.btn-white-pill:hover {
+    transform: scale(1.04);
+    background: #f0f0f0;
 }
 
 .sidebar-brand {
@@ -400,15 +676,712 @@ input {
     position: relative;
 }
 
+.sidebar.collapsed {
+    padding: 14px 8px;
+}
+
+.sidebar.collapsed .sidebar-header-row {
+    justify-content: center;
+    padding: 4px 0 12px 0;
+}
+
+.sidebar.collapsed .sidebar-lib-heading,
+.sidebar.collapsed .btn-create-pill,
+.sidebar.collapsed .library-card-box,
+.sidebar.collapsed .sidebar-heading,
+.sidebar.collapsed .user-info,
+.sidebar.collapsed #btn-logout {
+    display: none;
+}
+
+.sidebar.collapsed .playlist-nav li {
+    justify-content: center;
+    padding: 10px 6px;
+}
+
+.sidebar.collapsed .playlist-nav li span {
+    display: none;
+}
+
 /* --- Main Content Area --- */
 .main-content {
     grid-column: 2;
-    grid-row: 1;
+    grid-row: 2;
     overflow-y: auto;
     overflow-x: hidden;
     padding: var(--space-xl) var(--space-2xl);
     background: var(--bg-primary);
+    border-radius: var(--radius-md);
     -webkit-overflow-scrolling: touch;
+}
+
+/* --- Spotify Hero Banner (Screenshots 1 & 2) --- */
+.spotify-hero-banner {
+    display: grid;
+    grid-template-columns: 1.2fr 1fr;
+    gap: 16px;
+    margin-bottom: 24px;
+    border-radius: var(--radius-md);
+    overflow: hidden;
+    background: linear-gradient(135deg, #3d0c0c 0%, #1a0505 100%);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+}
+
+.hero-left-art {
+    position: relative;
+    height: 220px;
+    overflow: hidden;
+    background: #000000;
+}
+
+.hero-left-art img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    object-position: center;
+}
+
+.spotify-brand-badge {
+    position: absolute;
+    top: 12px;
+    left: 12px;
+    background: rgba(0, 0, 0, 0.75);
+    color: #1ed760;
+    padding: 4px 10px;
+    border-radius: var(--radius-full);
+    font-size: 11px;
+    font-weight: 700;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    backdrop-filter: blur(8px);
+}
+
+.spotify-brand-badge i, .spotify-brand-badge svg {
+    width: 14px;
+    height: 14px;
+}
+
+.hero-right-ad {
+    padding: 24px;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+}
+
+.ad-tag {
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: rgba(255, 255, 255, 0.6);
+    font-weight: 600;
+    margin-bottom: 8px;
+}
+
+.ad-title {
+    font-size: 26px;
+    font-weight: 800;
+    color: #ffffff;
+    margin-bottom: 18px;
+    line-height: 1.2;
+}
+
+.ad-actions {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+}
+
+.btn-pill-red {
+    background: #e91429;
+    color: #ffffff;
+    font-weight: 700;
+    font-size: 13px;
+    padding: 10px 24px;
+    border-radius: var(--radius-full);
+    border: none;
+    cursor: pointer;
+    transition: transform var(--transition-fast), background var(--transition-fast);
+}
+
+.btn-pill-red:hover {
+    background: #ff1a30;
+    transform: scale(1.04);
+}
+
+.btn-icon-ghost {
+    background: transparent;
+    border: 1px solid rgba(255, 255, 255, 0.2);
+    color: #ffffff;
+    width: 36px;
+    height: 36px;
+    border-radius: var(--radius-full);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+}
+
+/* --- Spotify Filter Pills (Screenshots 1-3) --- */
+.spotify-filter-pills {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 24px;
+    overflow-x: auto;
+    padding-bottom: 4px;
+}
+
+.spotify-pill-btn {
+    padding: 8px 16px;
+    border-radius: var(--radius-full);
+    background: #2a2a2a;
+    color: #ffffff;
+    font-size: 13px;
+    font-weight: 500;
+    border: none;
+    cursor: pointer;
+    transition: all var(--transition-fast);
+    white-space: nowrap;
+}
+
+.spotify-pill-btn:hover {
+    background: #383838;
+}
+
+.spotify-pill-btn.active {
+    background: #ffffff;
+    color: #000000;
+    font-weight: 700;
+}
+
+/* --- Getting Started Banner (Screenshot 1) --- */
+.getting-started-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    background: linear-gradient(135deg, #a67c00 0%, #735300 100%);
+    border-radius: var(--radius-md);
+    padding: 24px 28px;
+    margin-bottom: 28px;
+    color: #ffffff;
+}
+
+.getting-started-step {
+    font-size: 24px;
+    font-weight: 800;
+    margin-bottom: 6px;
+}
+
+.getting-started-content p {
+    font-size: 13px;
+    color: rgba(255, 255, 255, 0.9);
+    margin-bottom: 16px;
+}
+
+.getting-started-actions {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+}
+
+.btn-green-pill {
+    background: #1ed760;
+    color: #000000;
+    font-weight: 700;
+    font-size: 13px;
+    padding: 8px 20px;
+    border-radius: var(--radius-full);
+    border: none;
+    cursor: pointer;
+    transition: transform var(--transition-fast), background var(--transition-fast);
+}
+
+.btn-green-pill:hover {
+    background: #1fdf64;
+    transform: scale(1.04);
+}
+
+.btn-link-tips {
+    background: transparent;
+    border: none;
+    color: #ffffff;
+    font-weight: 700;
+    font-size: 13px;
+    cursor: pointer;
+    text-decoration: underline;
+}
+
+.getting-started-visual {
+    display: flex;
+    gap: 8px;
+}
+
+.mini-art {
+    width: 68px;
+    height: 68px;
+    border-radius: var(--radius-sm);
+    display: flex;
+    align-items: flex-end;
+    padding: 6px;
+    font-size: 10px;
+    font-weight: 700;
+    color: #ffffff;
+    box-shadow: 0 4px 12px rgba(0,0,0,0.3);
+}
+
+.mini-art-1 {
+    background: linear-gradient(135deg, #ff7e5f, #feb47b);
+}
+
+.mini-art-2 {
+    background: linear-gradient(135deg, #6a11cb, #2575fc);
+}
+
+/* --- Right Drawer (Now Playing View - Screenshot 4) --- */
+.now-playing-drawer {
+    grid-column: 3;
+    grid-row: 2;
+    background: #121212;
+    border-radius: var(--radius-md);
+    overflow-y: auto;
+    overflow-x: hidden;
+    width: 320px;
+    display: flex;
+    flex-direction: column;
+    padding: 16px;
+    z-index: 10;
+}
+
+.now-playing-drawer.hidden {
+    display: none !important;
+}
+
+.drawer-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 14px;
+}
+
+.drawer-title {
+    font-size: 15px;
+    font-weight: 700;
+    color: #ffffff;
+}
+
+.btn-drawer-close {
+    width: 32px;
+    height: 32px;
+    border-radius: var(--radius-full);
+    background: transparent;
+    color: var(--text-secondary);
+    border: none;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.btn-drawer-close:hover {
+    color: #ffffff;
+    background: #1f1f1f;
+}
+
+.drawer-art-frame {
+    width: 100%;
+    aspect-ratio: 1;
+    border-radius: var(--radius-md);
+    overflow: hidden;
+    background: #181818;
+    margin-bottom: 14px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.drawer-art-frame img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+}
+
+.drawer-art-placeholder {
+    color: #3e3e3e;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.drawer-art-placeholder i, .drawer-art-placeholder svg {
+    width: 48px;
+    height: 48px;
+}
+
+.drawer-track-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 18px;
+}
+
+.drawer-track-name {
+    font-size: 18px;
+    font-weight: 700;
+    color: #ffffff;
+    line-height: 1.2;
+    margin-bottom: 4px;
+}
+
+.drawer-track-artist {
+    font-size: 13px;
+    color: var(--text-secondary);
+}
+
+.btn-drawer-add {
+    width: 36px;
+    height: 36px;
+    color: var(--text-secondary);
+    background: transparent;
+    border: none;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.btn-drawer-add:hover {
+    color: #ffffff;
+}
+
+.drawer-lyrics-card {
+    background: #0d3844;
+    border-radius: var(--radius-md);
+    padding: 16px;
+    color: #ffffff;
+}
+
+.drawer-lyrics-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 12px;
+    font-weight: 700;
+    font-size: 14px;
+}
+
+.btn-expand-lyrics {
+    font-size: 12px;
+    color: rgba(255, 255, 255, 0.8);
+    background: transparent;
+    border: none;
+    cursor: pointer;
+}
+
+.drawer-lyrics-snippet {
+    font-size: 15px;
+    font-weight: 600;
+    line-height: 1.6;
+    color: rgba(255, 255, 255, 0.9);
+}
+
+/* --- Spotify Connected Device Pill / Bar --- */
+.device-indicator-bar {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+    background: #1ed760;
+    color: #000000;
+    padding: 4px 16px;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+    border-radius: 4px 4px 0 0;
+    align-self: flex-end;
+    margin-right: 16px;
+    cursor: pointer;
+}
+
+.device-indicator-bar.hidden {
+    display: none !important;
+}
+
+.device-indicator-bar i, .device-indicator-bar svg {
+    width: 14px;
+    height: 14px;
+}
+
+/* --- Connect to a Device Drawer (Spotify Connect & Google Cast) --- */
+.connect-drawer {
+    grid-column: 3;
+    grid-row: 2;
+    background: #121212;
+    border-radius: var(--radius-md);
+    overflow-y: auto;
+    overflow-x: hidden;
+    width: 320px;
+    display: flex;
+    flex-direction: column;
+    padding: 16px;
+    z-index: 12;
+}
+
+.connect-drawer.hidden {
+    display: none !important;
+}
+
+.connect-header-actions {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+}
+
+.connect-body {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    flex: 1;
+}
+
+.connect-device-card {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    width: 100%;
+    min-height: 54px;
+    padding: 12px 14px;
+    border-radius: var(--radius-md);
+    background: #1f1f1f;
+    border: 1px solid transparent;
+    color: #ffffff;
+    cursor: pointer;
+    text-align: left;
+    transition: background var(--transition-fast), border-color var(--transition-fast);
+    touch-action: manipulation;
+}
+
+.connect-device-card:hover {
+    background: #282828;
+}
+
+.connect-device-card.active {
+    background: #242424;
+    border-color: rgba(30, 215, 96, 0.35);
+    color: #1ed760;
+}
+
+.connect-device-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    flex-shrink: 0;
+}
+
+.connect-device-icon i,
+.connect-device-icon svg {
+    width: 22px;
+    height: 22px;
+}
+
+.connect-device-meta {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    gap: 2px;
+}
+
+.connect-device-name {
+    font-size: 14px;
+    font-weight: 700;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.connect-device-sub {
+    font-size: 12px;
+    color: var(--text-secondary);
+}
+
+.connect-device-card.active .connect-device-sub {
+    color: #1ed760;
+}
+
+.connect-section-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 4px 2px 0;
+}
+
+.connect-section-title {
+    font-size: 13px;
+    font-weight: 700;
+    color: #ffffff;
+}
+
+.connect-scan-status {
+    font-size: 11px;
+    color: var(--text-tertiary);
+}
+
+.connect-devices-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.connect-empty-state {
+    font-size: 12px;
+    color: var(--text-secondary);
+    line-height: 1.5;
+    padding: 10px 4px;
+}
+
+.connect-empty-state.hidden {
+    display: none !important;
+}
+
+.connect-native-actions {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.connect-action-btn {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    min-height: 44px;
+    padding: 10px 14px;
+    border-radius: var(--radius-md);
+    background: #1a1a1a;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    color: #ffffff;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    text-align: left;
+    transition: background var(--transition-fast);
+    touch-action: manipulation;
+}
+
+.connect-action-btn:hover {
+    background: #262626;
+}
+
+.connect-action-btn.hidden {
+    display: none !important;
+}
+
+.connect-action-btn i,
+.connect-action-btn svg {
+    width: 18px;
+    height: 18px;
+    color: #1ed760;
+    flex-shrink: 0;
+}
+
+.connect-pair-form {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+}
+
+.connect-pair-input {
+    flex: 1;
+    min-width: 0;
+    min-height: 44px;
+    background: #181818;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: var(--radius-md);
+    color: #ffffff;
+    padding: 0 12px;
+    font-size: 13px;
+}
+
+.connect-pair-input:focus {
+    outline: none;
+    border-color: #1ed760;
+}
+
+.connect-pair-submit {
+    min-height: 44px;
+    min-width: 64px;
+    padding: 0 14px;
+    border-radius: var(--radius-md);
+    background: #ffffff;
+    color: #000000;
+    border: none;
+    font-size: 13px;
+    font-weight: 700;
+    cursor: pointer;
+    touch-action: manipulation;
+}
+
+.connect-pair-submit:hover {
+    background: #1ed760;
+}
+
+.connect-footer-links {
+    margin-top: auto;
+    padding-top: 12px;
+    border-top: 1px solid rgba(255, 255, 255, 0.08);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.connect-footer-link {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    width: 100%;
+    min-height: 44px;
+    padding: 8px 4px;
+    background: transparent;
+    border: none;
+    color: var(--text-secondary);
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    touch-action: manipulation;
+}
+
+.connect-footer-link:hover {
+    color: #ffffff;
+}
+
+.connect-footer-link i,
+.connect-footer-link svg {
+    width: 16px;
+    height: 16px;
+}
+
+.connect-help-box {
+    font-size: 12px;
+    color: var(--text-secondary);
+    line-height: 1.5;
+    background: #181818;
+    border-radius: var(--radius-sm);
+    padding: 10px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.connect-help-box.hidden {
+    display: none !important;
+}
+
+#btn-device.active,
+#btn-device.connected {
+    color: #1ed760;
 }
 
 .page {
@@ -590,30 +1563,35 @@ input {
     position: absolute;
     bottom: var(--space-sm);
     right: var(--space-sm);
-    width: 38px;
-    height: 38px;
+    width: 48px;
+    height: 48px;
     border-radius: var(--radius-full);
-    background: var(--accent-obsidian);
-    color: var(--text-inverse);
-    border: 1px solid var(--accent-obsidian);
+    background: #1ed760;
+    color: #000000;
+    border: none;
     display: flex;
     align-items: center;
     justify-content: center;
     opacity: 0.95;
     transform: translateY(0);
     transition: all var(--transition-base);
-    box-shadow: 0 4px 12px rgba(20, 20, 19, 0.16);
+    box-shadow: 0 8px 16px rgba(0, 0, 0, 0.4);
     cursor: pointer;
     touch-action: manipulation;
     -webkit-tap-highlight-color: transparent;
     pointer-events: auto;
 }
 
+.track-card-play:hover {
+    background: #1fdf64 !important;
+    transform: scale(1.08) !important;
+}
+
 /* Desktop fine-pointer hover styling: hide until hovered */
 @media (hover: hover) and (pointer: fine) {
     .track-card-play {
         opacity: 0;
-        transform: translateY(6px);
+        transform: translateY(8px);
     }
 
     .track-card:hover .track-card-play {
@@ -634,9 +1612,12 @@ input {
     }
 }
 
-.track-card-play i {
-    width: 18px;
-    height: 18px;
+.track-card-play i, .track-card-play svg {
+    width: 22px;
+    height: 22px;
+    fill: #000000;
+    color: #000000;
+    margin-left: 2px;
 }
 
 .track-card-title {
@@ -875,7 +1856,7 @@ input {
 
 .search-bar:focus-within {
     border-color: var(--accent-primary);
-    background: #ffffff;
+    background: var(--bg-elevated);
     box-shadow: 0 0 0 3px var(--accent-glow);
 }
 
@@ -1915,8 +2896,10 @@ input {
 }
 
 .btn-icon {
-    width: 38px;
-    height: 38px;
+    width: 44px;
+    height: 44px;
+    min-width: 44px;
+    min-height: 44px;
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -2050,13 +3033,18 @@ input {
 }
 
 .form-group input {
-    padding: var(--space-md);
-    background: #ffffff;
+    padding: 12px var(--space-md);
+    min-height: 44px;
+    background: var(--bg-elevated);
     border: 1px solid var(--border-default);
     border-radius: var(--radius-md);
     font-size: var(--text-base);
     color: var(--text-primary);
     transition: all var(--transition-fast);
+}
+
+.form-group input::placeholder {
+    color: var(--text-tertiary);
 }
 
 .form-group input:focus {
@@ -2533,8 +3521,8 @@ input {
 @media (max-width: 768px) {
     :root {
         --sidebar-width: 0px;
-        --player-height: 58px;
-        --mobile-nav-height: 58px;
+        --player-height: 60px;
+        --mobile-nav-height: 60px;
     }
 
     .app-layout {
@@ -2544,35 +3532,102 @@ input {
         height: 100dvh;
         width: 100vw;
         overflow: hidden;
+        padding: 0;
+        gap: 0;
+        background: var(--bg-primary);
     }
 
-    /* Transform Sidebar into Bottom Navigation Bar with iOS/Android Safe Area */
+    /* Mobile Top Navigation Bar — compact single-row with Safe Area top inset */
+    .top-nav-bar {
+        height: auto;
+        min-height: calc(56px + var(--safe-top));
+        padding: calc(var(--safe-top) + 6px) 10px 6px 10px;
+        background: var(--bg-secondary);
+        border-bottom: 1px solid var(--border-subtle);
+        gap: 6px;
+        flex-shrink: 0;
+    }
+
+    .top-nav-left,
+    #btn-top-notifications,
+    #btn-top-friends {
+        display: none !important;
+    }
+
+    .top-nav-center {
+        max-width: none;
+        min-width: 0;
+        flex: 1;
+        gap: 6px;
+        margin: 0;
+    }
+
+    .top-nav-right {
+        gap: 4px;
+        flex-shrink: 0;
+    }
+
+    .top-search-box {
+        min-width: 0;
+        height: 44px;
+        padding: 0 10px;
+    }
+
+    .top-search-box input {
+        min-width: 0;
+        font-size: 13px;
+    }
+
+    .top-search-divider {
+        margin: 0 6px;
+    }
+
+    /* Transform Sidebar into Dark Glass Bottom Navigation Bar with iOS/Android Safe Area */
     .sidebar {
         position: fixed;
         bottom: 0;
         left: 0;
         right: 0;
         height: calc(var(--mobile-nav-height) + var(--safe-bottom));
-        background: rgba(250, 249, 245, 0.95);
+        background: rgba(12, 12, 12, 0.96);
         backdrop-filter: blur(24px);
         -webkit-backdrop-filter: blur(24px);
         border-right: none;
         border-top: 1px solid var(--border-subtle);
+        border-radius: 0;
         display: flex;
         flex-direction: row;
         align-items: center;
         justify-content: space-around;
         padding: 0 0 var(--safe-bottom) 0;
         z-index: 100;
-        box-shadow: 0 -4px 20px rgba(20, 20, 19, 0.05);
+        box-shadow: 0 -8px 24px rgba(0, 0, 0, 0.75);
     }
 
+    .sidebar-header-row,
+    .library-card-box,
     .sidebar-brand,
     .sidebar-divider,
     .sidebar-section,
     .sidebar-user,
     .sidebar-resize-handle {
         display: none !important;
+    }
+
+    .now-playing-drawer {
+        display: none !important;
+    }
+
+    .connect-drawer {
+        position: fixed;
+        left: 8px;
+        right: 8px;
+        bottom: calc(var(--mobile-nav-height) + var(--safe-bottom) + 74px);
+        width: auto;
+        max-height: 70vh;
+        z-index: 120;
+        border: 1px solid var(--border-default);
+        box-shadow: var(--shadow-xl);
     }
 
     .nav-menu {
@@ -2616,10 +3671,89 @@ input {
     /* Main Content Area adjustments on mobile — safe bottom clears floating player + nav */
     .main-content {
         flex: 1;
+        border-radius: 0;
         padding: var(--space-md);
-        padding-top: calc(var(--space-md) + var(--safe-top));
+        padding-top: var(--space-md);
         padding-bottom: calc(var(--player-height) + var(--mobile-nav-height) + var(--safe-bottom) + 36px);
         overflow-y: auto;
+        -webkit-overflow-scrolling: touch;
+    }
+
+    .spotify-hero-banner {
+        grid-template-columns: 1fr;
+        gap: 0;
+        margin-bottom: var(--space-md);
+    }
+
+    .hero-left-art {
+        height: 150px;
+    }
+
+    .hero-right-ad {
+        padding: 16px;
+    }
+
+    .ad-title {
+        font-size: 20px;
+        margin-bottom: 12px;
+    }
+
+    .getting-started-banner {
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 14px;
+        padding: 18px;
+        margin-bottom: var(--space-lg);
+    }
+
+    .getting-started-step {
+        font-size: 20px;
+    }
+
+    .getting-started-actions {
+        flex-wrap: wrap;
+        gap: 10px;
+    }
+
+    .artist-detail-header {
+        flex-direction: column;
+        align-items: center;
+        text-align: center;
+        gap: var(--space-md);
+    }
+
+    .artist-detail-avatar {
+        width: 120px;
+        height: 120px;
+    }
+
+    .artist-detail-name {
+        font-size: var(--text-2xl);
+    }
+
+    .artist-detail-actions {
+        justify-content: center;
+        flex-wrap: wrap;
+    }
+
+    .browse-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 10px;
+    }
+
+    .browse-card {
+        height: 92px;
+        padding: 12px;
+    }
+
+    .browse-card-title {
+        font-size: 15px;
+    }
+
+    .search-filter-tabs {
+        max-width: 100%;
+        overflow-x: auto;
+        flex-wrap: nowrap;
         -webkit-overflow-scrolling: touch;
     }
 
@@ -2790,9 +3924,31 @@ input {
 /* 📱 EXTRA SMALL MOBILES (<= 380px, e.g. iPhone SE)   */
 /* =================================================== */
 @media (max-width: 380px) {
+    .top-nav-bar {
+        padding: calc(var(--safe-top) + 4px) 8px 4px 8px;
+        gap: 4px;
+    }
+
+    .top-search-divider,
+    .top-search-browse-btn {
+        display: none;
+    }
+
+    .hero-left-art {
+        height: 120px;
+    }
+
+    .getting-started-visual {
+        display: none;
+    }
+
+    .browse-grid {
+        grid-template-columns: 1fr;
+    }
+
     .main-content {
         padding: var(--space-sm);
-        padding-top: calc(var(--space-sm) + var(--safe-top));
+        padding-top: var(--space-sm);
         padding-bottom: calc(var(--player-height) + var(--mobile-nav-height) + var(--safe-bottom) + 32px);
     }
 
@@ -2852,10 +4008,81 @@ input {
 /* =================================================== */
 /* 📱 TABLETS & IPADS (769px - 1024px)                 */
 /* =================================================== */
+@media (min-width: 769px) {
+    .sidebar .sidebar-brand {
+        display: none !important;
+    }
+    .sidebar .nav-menu {
+        display: none !important;
+    }
+    .sidebar .sidebar-divider {
+        display: none !important;
+    }
+    #page-search .search-header {
+        display: none !important;
+    }
+    #player-lang-switcher {
+        display: none !important;
+    }
+}
+
+/* Browse All Categories Grid on Search Page */
+.browse-all-section {
+    padding: 16px 0 32px 0;
+}
+
+.browse-all-title {
+    font-size: 24px;
+    font-weight: 700;
+    color: #ffffff;
+    margin-bottom: 20px;
+    letter-spacing: -0.02em;
+}
+
+.browse-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+    gap: 18px;
+}
+
+.browse-card {
+    height: 110px;
+    border-radius: 8px;
+    padding: 16px;
+    position: relative;
+    overflow: hidden;
+    cursor: pointer;
+    transition: transform var(--transition-fast), filter var(--transition-fast);
+}
+
+.browse-card:hover {
+    transform: scale(1.03);
+    filter: brightness(1.08);
+}
+
+.browse-card-title {
+    font-size: 18px;
+    font-weight: 700;
+    color: #ffffff;
+    word-break: break-word;
+    line-height: 1.2;
+}
+
 @media (min-width: 769px) and (max-width: 1024px) {
     :root {
         --sidebar-width: 180px;
         --player-height: 80px;
+    }
+
+    .now-playing-drawer,
+    .connect-drawer {
+        position: fixed;
+        top: 64px;
+        right: 8px;
+        bottom: calc(var(--player-height) + 8px);
+        z-index: 55;
+        box-shadow: var(--shadow-xl);
+        border: 1px solid var(--border-default);
     }
 
     .sidebar {

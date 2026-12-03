@@ -110,7 +110,7 @@ app.add_middleware(
 )
 
 # --- API Routes ---
-from app.routes import auth, search, stream, playlist, history, lyrics, recommendations, artists, songs, extract
+from app.routes import auth, search, stream, playlist, history, lyrics, recommendations, artists, songs, extract, cast
 app.include_router(auth.router)
 app.include_router(search.router)
 app.include_router(stream.router)
@@ -121,6 +121,7 @@ app.include_router(recommendations.router)
 app.include_router(artists.router)
 app.include_router(songs.router)
 app.include_router(extract.router)
+app.include_router(cast.router)
 
 # Health check endpoint (supports both GET and HEAD for Render / UptimeRobot / cron monitors)
 @app.api_route("/api/health", methods=["GET", "HEAD"], tags=["System"])
@@ -162,7 +163,7 @@ async def invalid_id_handler(request: Request, exc: InvalidId):
 async def no_cache_static_middleware(request: Request, call_next):
     response = await call_next(request)
     path = request.url.path
-    if path.startswith("/static/") or path in ("/", "/index.html", "/frontend/index.html", "/sw.js", "/manifest.json"):
+    if path.startswith("/static/") or path in ("/", "/tv", "/index.html", "/frontend/index.html", "/sw.js", "/manifest.json"):
         response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate, max-age=0"
         response.headers["Pragma"] = "no-cache"
         response.headers["Expires"] = "0"
@@ -198,6 +199,21 @@ if os.path.exists(frontend_dir):
                 },
             )
         return {"message": "🎵 Wave API is running. Frontend not found."}
+
+    @app.get("/tv", include_in_schema=False)
+    async def serve_tv_receiver():
+        """Serve the Wave TV / External App Receiver UI."""
+        tv_path = os.path.join(frontend_dir, "tv.html")
+        if os.path.exists(tv_path):
+            return FileResponse(
+                tv_path,
+                headers={
+                    "Cache-Control": "no-cache, no-store, must-revalidate, max-age=0",
+                    "Pragma": "no-cache",
+                    "Expires": "0",
+                },
+            )
+        return JSONResponse({"detail": "TV Receiver not found"}, status_code=status.HTTP_404_NOT_FOUND)
 
     @app.get("/manifest.json", include_in_schema=False)
     async def serve_manifest():

@@ -14,6 +14,7 @@ from app.services.youtube_service import (
     is_valid_single_song,
 )
 from app.services.metadata_service import search_with_metadata, enrich_track
+from app.services.artwork_service import get_official_artwork
 from app.database import get_db
 from datetime import datetime, timezone
 import logging
@@ -306,3 +307,17 @@ async def get_track(
         track["is_liked"] = video_id in user.get("liked_tracks", [])
 
     return track
+
+
+@router.get("/artwork", summary="Resolve official album artwork")
+async def resolve_artwork(
+    title: str = Query(..., min_length=1, max_length=200),
+    artist: str = Query(default=""),
+    movie: str = Query(default=""),
+):
+    """
+    Returns authentic high-res 600x600 official album artwork from iTunes/Apple Music catalog,
+    completely replacing YouTube video thumbnails with clickbait/watermark graphics.
+    """
+    art_url = await get_official_artwork(title=title, artist=artist, movie=movie)
+    return {"artwork_url": art_url or ""}

@@ -231,9 +231,15 @@ const Auth = {
         const user = AppState.user;
         if (!user) return;
 
+        const displayName = user.display_name || user.username || 'User';
         const nameEl = document.getElementById('user-display-name');
         if (nameEl) {
-            nameEl.textContent = user.display_name || user.username || 'User';
+            nameEl.textContent = displayName;
+        }
+
+        const topInitialEl = document.getElementById('top-user-initial');
+        if (topInitialEl) {
+            topInitialEl.textContent = displayName.trim().charAt(0).toUpperCase() || 'W';
         }
 
         const avatarEl = document.getElementById('user-avatar');

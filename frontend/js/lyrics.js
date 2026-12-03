@@ -135,16 +135,34 @@ const Lyrics = {
         }
     },
 
-    // Silent backward-compatible stubs for any legacy event callers
-    adjustOffset(delta) {},
-    resetOffset() {},
+    adjustOffset(delta) {
+        this.syncOffset = Math.round((this.syncOffset + delta) * 10) / 10;
+        const curTime = (Player?.activeEngine === 'yt' && Player.YTBridge?.player?.getCurrentTime)
+            ? Player.YTBridge.player.getCurrentTime()
+            : (Player?.audio?.currentTime || 0);
+        this.syncToTime(curTime);
+        if (typeof showToast === 'function') {
+            const sign = this.syncOffset > 0 ? '+' : '';
+            showToast(`Lyrics offset: ${sign}${this.syncOffset}s`, 'info', 1500);
+        }
+    },
+    resetOffset() {
+        this.syncOffset = 0.0;
+        const curTime = (Player?.activeEngine === 'yt' && Player.YTBridge?.player?.getCurrentTime)
+            ? Player.YTBridge.player.getCurrentTime()
+            : (Player?.audio?.currentTime || 0);
+        this.syncToTime(curTime);
+        if (typeof showToast === 'function') {
+            showToast('Lyrics offset reset', 'info', 1500);
+        }
+    },
     updateOffsetUI() {},
 
     syncToTime(currentTime) {
         if (!this.syncedLines || this.syncedLines.length === 0) return;
 
-        // Timestamps in syncedLines are already pre-calibrated by Auto-Sync
-        const calibratedTime = currentTime + this.syncOffset;
+        // Anticipatory lead (0.25s) aligns visual highlight seamlessly with vocal onset, eliminating lag
+        const calibratedTime = currentTime + this.syncOffset + 0.25;
 
         // Binary search to find the highest line index where line.time <= calibratedTime
         let low = 0;
@@ -175,6 +193,19 @@ const Lyrics = {
                     if (!this.isUserScrolling) {
                         this.scrollToElement(currentEl);
                     }
+                }
+
+                // Update Spotify Right Drawer Lyrics Snippet (Screenshot 4)
+                const drawerSnippet = document.getElementById('drawer-lyrics-snippet');
+                if (drawerSnippet && this.syncedLines[newIndex]) {
+                    const prev = this.syncedLines[newIndex - 1]?.text || '';
+                    const curr = this.syncedLines[newIndex].text;
+                    const next = this.syncedLines[newIndex + 1]?.text || '';
+                    drawerSnippet.innerHTML = `
+                        <div style="opacity: 0.5; font-size: 13px;">${escapeHtml(prev)}</div>
+                        <div style="color: #ffffff; font-weight: 700; margin: 4px 0;">${escapeHtml(curr)}</div>
+                        <div style="opacity: 0.5; font-size: 13px;">${escapeHtml(next)}</div>
+                    `;
                 }
             }
 

@@ -27,6 +27,19 @@ STREAM_CHUNK_SIZE = 262144    # 256KB: Reduces context switching and CPU load du
 DOWNLOAD_CHUNK_SIZE = 524288  # 512KB: High-throughput chunk size for offline file downloads
 
 
+CAST_CORS_HEADERS = {
+    "Access-Control-Allow-Origin": "*",
+    "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
+    "Access-Control-Allow-Headers": "Range, Content-Type, Accept",
+    "Access-Control-Expose-Headers": "Content-Range, Accept-Ranges, Content-Length, Content-Type",
+}
+
+
+@router.options("/{video_id}", include_in_schema=False)
+async def stream_audio_options(video_id: str):
+    return Response(status_code=204, headers=CAST_CORS_HEADERS)
+
+
 @router.api_route(
     "/{video_id}",
     methods=["GET", "HEAD"],
@@ -64,6 +77,7 @@ async def stream_audio(
                             "Accept-Ranges": "bytes",
                             "Cache-Control": "no-cache",
                             "Content-Length": str(content_length),
+                            **CAST_CORS_HEADERS,
                         },
                         media_type=content_type,
                     )
@@ -134,6 +148,7 @@ async def stream_audio(
         response_headers = {
             "Accept-Ranges": "bytes",
             "Cache-Control": "no-cache",
+            **CAST_CORS_HEADERS,
         }
 
         # Extract content range and total size
