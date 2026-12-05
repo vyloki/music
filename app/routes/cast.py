@@ -18,6 +18,7 @@ from app.services.cast_service import (
     discover_lan_devices,
     get_lan_ip,
     send_dlna_command,
+    send_googlecast_command,
 )
 
 logger = logging.getLogger(__name__)
@@ -87,6 +88,12 @@ async def lookup_pair_code(code: str):
 @router.post("/command", summary="Send playback command to a connected device or DLNA TV")
 async def send_cast_command(req: CastCommandRequest):
     """Dispatch play, pause, seek, volume, or track handoff commands."""
+    if req.protocol == "googlecast" or req.device_id.startswith("gcast:"):
+        res = await send_googlecast_command(req.device_id, req.command, req.payload)
+        if not res.get("ok"):
+            raise HTTPException(status_code=400, detail=res.get("error", "Google Cast command failed"))
+        return res
+
     if req.protocol == "dlna" or req.device_id.startswith("dlna:"):
         res = await send_dlna_command(req.device_id, req.command, req.payload)
         if not res.get("ok"):

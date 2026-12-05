@@ -49,7 +49,7 @@ Wave Music is an ultra-lean, high-performance web and mobile audio streaming app
 | **Authentication & Profile** | `#auth-overlay` | `app.routes.auth.py`, `auth.js` | JWT access & refresh tokens, password hashing with worker thread offload (`rounds=11`), guest mode fallback. |
 | **Audio Visualizer** | `#visualizer-canvas` | `frontend/js/visualizer.js` | Fast Fourier Transform (FFT) frequency spectrum rendering behind player controls. |
 | **Official Album Artwork Engine** | `/api/search/artwork`, `#player-bar`, `#now-playing-drawer` | `app.services.artwork_service` | Resolves authentic high-resolution (600x600) album covers from official release catalogs (iTunes/Apple Music) replacing noisy YouTube video thumbnails. |
-| **Wave Connect & Cast (TV / Other Devices)** | `#connect-drawer`, `/tv`, `#btn-device`, `#lyrics-sheet-connect` | `app.services.cast_service`, `app.routes.cast` | Google Cast Web Sender SDK (`CC1AD845`), pure-Python mDNS (`_googlecast._tcp.local`) & SSDP/DLNA Smart TV discovery/SOAP control, WebSocket Wave Connect (`/api/cast/ws`) with 4-digit TV pairing (`/api/cast/pair/{code}`), LAN stream origin resolution (`/api/cast/info`), and Remote Playback/AirPlay. |
+| **Wave Connect & Cast (TV / Other Devices)** | `#connect-drawer`, `/tv`, `#btn-device`, `#lyrics-sheet-connect` | `app.services.cast_service`, `app.routes.cast` | Google Cast Web Sender SDK (`CC1AD845`) with pure-Python server-side Google Cast V2 (TLS/protobuf port 8009) fallback, pure-Python mDNS (`_googlecast._tcp.local`) & SSDP/DLNA Smart TV discovery/SOAP control, WebSocket Wave Connect (`/api/cast/ws`) with 4-digit TV pairing (`/api/cast/pair/{code}`), LAN stream origin resolution (`/api/cast/info`), and Remote Playback/AirPlay. |
 
 ---
 
@@ -69,7 +69,7 @@ Wave Music is an ultra-lean, high-performance web and mobile audio streaming app
        ├── playlist.py      ──► MongoDB Database ('playlists' collection)
        ├── history.py       ──► MongoDB Database ('history' collection)
        ├── extract.py       ──► extractor_service.py (yt-dlp sub-process/thread)
-       └── cast.py          ──► cast_service.py (mDNS/SSDP LAN discovery, DLNA SOAP, Wave Connect WS Hub)
+       └── cast.py          ──► cast_service.py (mDNS/SSDP LAN discovery, CastV2 TLS/protobuf control, DLNA SOAP, Wave Connect WS Hub)
        │
        ▼ (Data Serialization)
 [Ultra-Lean Serializers] (app/utils/serializers.py)

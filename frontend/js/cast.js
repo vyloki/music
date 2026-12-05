@@ -358,8 +358,13 @@ const CastManager = {
         if (!device) return;
 
         if (device.protocol === 'googlecast') {
-            // Google Cast Web Sender SDK handles connecting to Chromecast / Google TV
-            await this.promptGoogleCast(device);
+            if (this.castFrameworkReady && this.castContext) {
+                await this.promptGoogleCast(device);
+            } else if (device.can_control_server) {
+                await this._connectServerGoogleCast(device);
+            } else {
+                await this.promptGoogleCast(device);
+            }
             return;
         }
 
@@ -422,17 +427,22 @@ const CastManager = {
         const wasPlaying = this.remoteState.isPlaying;
 
         // Stop remote device cleanly
-        if (prevTarget.protocol === 'googlecast' && this.castContext) {
-            try {
-                const session = this.castContext.getCurrentSession();
-                if (session) session.endSession(true);
-            } catch (e) {}
+        if (prevTarget.protocol === 'googlecast') {
+            if (prevTarget._useServerCast) {
+                this._sendTargetCommand('disconnect', {}).catch(() => {});
+            } else if (this.castContext) {
+                try {
+                    const session = this.castContext.getCurrentSession();
+                    if (session) session.endSession(true);
+                } catch (e) {}
+            }
         } else if (prevTarget.protocol === 'dlna' || prevTarget.protocol === 'wave_connect') {
             this._sendTargetCommand('pause', {}).catch(() => {});
         }
 
         this._stopDlnaTicker();
         this._stopCastPoller();
+        this._stopServerCastPoller();
         this.activeTarget = null;
         this.updateDeviceIndicator();
         this.renderDevices();
@@ -513,10 +523,18 @@ const CastManager = {
     // Playback Controls Delegated from Player
     // =========================================================================
 
+    _isBrowserSdkCast() {
+        return Boolean(
+            this.activeTarget &&
+            this.activeTarget.protocol === 'googlecast' &&
+            !this.activeTarget._useServerCast
+        );
+    },
+
     async playTrack(track, startPosition = 0) {
         if (!this.activeTarget || !track) return;
 
-        if (this.activeTarget.protocol === 'googlecast') {
+        if (this._isBrowserSdkCast()) {
             await this._loadMediaOnGoogleCast(track, startPosition);
             return;
         }
@@ -528,6 +546,7 @@ const CastManager = {
         this.remoteState.isPlaying = true;
         this.remoteState.position = startPosition || 0;
         this.remoteState.duration = track.duration || 0;
+        this._serverCastStarted = false;
 
         if (typeof Player !== 'undefined') {
             Player.isPlaying = true;
@@ -540,6 +559,7 @@ const CastManager = {
             stream_url: streamUrl,
             title: track.title || track.track_name || 'Song',
             artist: track.artist || 'Wave Music',
+            album: track.movie || 'Wave',
             thumbnail: track.thumbnail || track.album_art || '',
             position: startPosition || 0,
             queue,
@@ -549,7 +569,7 @@ const CastManager = {
 
     async togglePlay() {
         if (!this.activeTarget) return;
-        if (this.activeTarget.protocol === 'googlecast' && this.remotePlayerController) {
+        if (this._isBrowserSdkCast() && this.remotePlayerController) {
             this.remotePlayerController.playOrPause();
             return;
         }
@@ -562,7 +582,7 @@ const CastManager = {
 
     async pause() {
         if (!this.activeTarget) return;
-        if (this.activeTarget.protocol === 'googlecast' && this.remotePlayerController) {
+        if (this._isBrowserSdkCast() && this.remotePlayerController) {
             if (!this.remotePlayer?.isPaused) this.remotePlayerController.playOrPause();
             return;
         }
@@ -576,7 +596,7 @@ const CastManager = {
 
     async resume() {
         if (!this.activeTarget) return;
-        if (this.activeTarget.protocol === 'googlecast' && this.remotePlayerController) {
+        if (this._isBrowserSdkCast() && this.remotePlayerController) {
             if (this.remotePlayer?.isPaused) this.remotePlayerController.playOrPause();
             return;
         }
@@ -591,7 +611,7 @@ const CastManager = {
     async seekToSeconds(seconds) {
         if (!this.activeTarget) return;
         const target = Math.max(0, Number(seconds) || 0);
-        if (this.activeTarget.protocol === 'googlecast' && this.remotePlayer && this.remotePlayerController) {
+        if (this._isBrowserSdkCast() && this.remotePlayer && this.remotePlayerController) {
             this.remotePlayer.currentTime = target;
             this.remotePlayerController.seek();
             return;
@@ -605,7 +625,7 @@ const CastManager = {
         if (!this.activeTarget) return;
         const vol = Math.max(0, Math.min(100, Number(volume) || 0));
         this.remoteState.volume = vol;
-        if (this.activeTarget.protocol === 'googlecast' && this.remotePlayer && this.remotePlayerController) {
+        if (this._isBrowserSdkCast() && this.remotePlayer && this.remotePlayerController) {
             this.remotePlayer.volumeLevel = vol / 100;
             this.remotePlayerController.setVolumeLevel();
             return;
@@ -613,8 +633,25 @@ const CastManager = {
         await this._sendTargetCommand('set_volume', { volume: vol });
     },
 
+    async _postCastCommand(deviceId, protocol, command, payload) {
+        const apiBase = (typeof API !== 'undefined' && API.baseUrl) ? API.baseUrl : '';
+        const res = await fetch(`${apiBase}/api/cast/command`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                device_id: deviceId,
+                protocol: protocol || 'wave_connect',
+                command,
+                payload,
+                sender_device_id: this.deviceId,
+            }),
+        });
+        const data = await res.json().catch(() => ({}));
+        return { ok: res.ok, data };
+    },
+
     async _sendTargetCommand(command, payload) {
-        if (!this.activeTarget) return;
+        if (!this.activeTarget) return null;
         if (this.activeTarget.protocol === 'wave_connect' && this.ws && this.ws.readyState === WebSocket.OPEN) {
             this.ws.send(JSON.stringify({
                 type: 'command',
@@ -622,27 +659,21 @@ const CastManager = {
                 command,
                 payload,
             }));
-            return;
+            return { ok: true };
         }
 
-        const apiBase = (typeof API !== 'undefined' && API.baseUrl) ? API.baseUrl : '';
-        const res = await fetch(`${apiBase}/api/cast/command`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-                device_id: this.activeTarget.id,
-                protocol: this.activeTarget.protocol || 'wave_connect',
-                command,
-                payload,
-                sender_device_id: this.deviceId,
-            }),
-        });
-        if (!res.ok) {
-            const err = await res.json().catch(() => ({}));
+        const { ok, data } = await this._postCastCommand(
+            this.activeTarget.id,
+            this.activeTarget.protocol || 'wave_connect',
+            command,
+            payload
+        );
+        if (!ok && command !== 'status' && command !== 'disconnect') {
             if (typeof showToast === 'function') {
-                showToast(err.detail || 'Cast command failed', 'error');
+                showToast(data.detail || 'Cast command failed', 'error');
             }
         }
+        return ok ? data : null;
     },
 
     _syncRemoteProgressToPlayer(pos, dur) {
@@ -695,7 +726,10 @@ const CastManager = {
         this.castSdkLoaded = true;
 
         window.__onGCastApiAvailable = (isAvailable) => {
-            if (!isAvailable || !window.cast || !window.chrome?.cast) return;
+            if (!isAvailable || !window.cast || !window.chrome?.cast) {
+                this.castSdkError = 'unavailable';
+                return;
+            }
             try {
                 this.castFrameworkReady = true;
                 const ctx = cast.framework.CastContext.getInstance();
@@ -736,14 +770,119 @@ const CastManager = {
             script.id = 'google-cast-sender-sdk';
             script.async = true;
             script.src = 'https://www.gstatic.com/cv/js/cast/v1/cast_sender.js?loadCastFramework=1';
+            script.onerror = () => {
+                this.castSdkError = 'blocked';
+            };
             document.head.appendChild(script);
+        }
+    },
+
+    async _connectServerGoogleCast(device) {
+        if (!device) return;
+        if (typeof showToast === 'function') {
+            showToast(`Connecting to ${device.name}...`, 'info');
+        }
+        const { ok, data } = await this._postCastCommand(device.id, 'googlecast', 'connect', {});
+        if (!ok) {
+            if (typeof showToast === 'function') {
+                showToast(data?.detail || `Unable to connect to ${device.name}`, 'error');
+            }
+            return;
+        }
+
+        const snapshot = this._captureLocalPlaybackSnapshot();
+        this._stopLocalAudioEngines();
+
+        this.activeTarget = { ...device, _useServerCast: true };
+        if (data?.volume != null) {
+            this.remoteState.volume = Number(data.volume);
+        }
+        if (typeof Player !== 'undefined') {
+            Player.activeEngine = 'cast';
+        }
+        this.updateDeviceIndicator();
+        this.renderDevices();
+
+        if (snapshot.track) {
+            await this.playTrack(snapshot.track, snapshot.position);
+            if (!snapshot.wasPlaying) {
+                await this.pause();
+            }
+        }
+
+        this._startServerCastPoller();
+        if (typeof showToast === 'function') {
+            showToast(`Connected to ${device.name}`, 'success');
+        }
+    },
+
+    _startServerCastPoller() {
+        this._stopServerCastPoller();
+        let tickCount = 0;
+        this._serverCastTimer = setInterval(async () => {
+            if (!this.activeTarget || !this.activeTarget._useServerCast) {
+                this._stopServerCastPoller();
+                return;
+            }
+            tickCount += 1;
+            if (this.remoteState.isPlaying) {
+                this.remoteState.position += 1;
+                this._syncRemoteProgressToPlayer(this.remoteState.position, this.remoteState.duration);
+            }
+            if (tickCount % 3 !== 0) return;
+
+            const st = await this._sendTargetCommand('status', {});
+            if (!st || !st.ok) return;
+
+            const state = st.player_state;
+            if (state === 'PLAYING' || state === 'BUFFERING') {
+                this._serverCastStarted = true;
+            }
+            this.remoteState.isPlaying = Boolean(st.is_playing);
+            if (typeof st.position === 'number') this.remoteState.position = st.position;
+            if (typeof st.duration === 'number' && st.duration > 0) this.remoteState.duration = st.duration;
+
+            if (typeof Player !== 'undefined') {
+                if (Player.isPlaying !== this.remoteState.isPlaying) {
+                    Player.isPlaying = this.remoteState.isPlaying;
+                    Player.onPlayState(this.remoteState.isPlaying);
+                }
+                this._syncRemoteProgressToPlayer(this.remoteState.position, this.remoteState.duration);
+            }
+
+            if (this._serverCastStarted && state === 'IDLE') {
+                this._serverCastStarted = false;
+                if (typeof Player !== 'undefined') Player.onEnded();
+            }
+        }, 1000);
+    },
+
+    _stopServerCastPoller() {
+        if (this._serverCastTimer) {
+            clearInterval(this._serverCastTimer);
+            this._serverCastTimer = null;
         }
     },
 
     async promptGoogleCast(hintDevice = null) {
         if (!this.castFrameworkReady || !this.castContext) {
+            const fallbackDevice = (hintDevice && hintDevice.can_control_server)
+                ? hintDevice
+                : this.devices.find(d => d.protocol === 'googlecast' && d.can_control_server);
+            if (fallbackDevice) {
+                await this._connectServerGoogleCast(fallbackDevice);
+                return;
+            }
             if (typeof showToast === 'function') {
-                showToast('Use Google Chrome on desktop/Android to cast directly to Chromecast, or open /tv on your TV', 'info');
+                let msg = 'Google Cast is not available in this browser. Open /tv on your TV to connect.';
+                if (!window.isSecureContext) {
+                    msg = 'Open Wave via http://localhost:8000 (not 0.0.0.0) to enable Google Cast.';
+                } else if (this.castSdkError === 'blocked') {
+                    msg = 'Google Cast SDK was blocked (check adblocker/extensions) or is offline. Use /tv on your TV.';
+                } else if (this.castSdkError === 'unavailable') {
+                    msg = 'Chrome Cast Media Router is disabled or unavailable. Try Chrome Cast menu or open /tv on your TV.';
+                }
+                showToast(msg, 'info');
             }
             return;
         }

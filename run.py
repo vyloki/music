@@ -37,14 +37,16 @@ def main():
     host = os.environ.get("HOST", settings.host)
     debug = settings.debug if "DEBUG" not in os.environ else os.environ.get("DEBUG", "false").lower() in ("1", "true", "yes")
 
+    display_host = "localhost" if host == "0.0.0.0" else host
+
     print()
     print("  🎵  W A V E  ")
     print("  ─────────────────────────")
     print("  Your Personal Music App")
     print(f"  Version {settings.app_version}")
     print()
-    print(f"  🌐  http://{host}:{port}")
-    print(f"  📚  http://{host}:{port}/docs")
+    print(f"  🌐  http://{display_host}:{port}")
+    print(f"  📚  http://{display_host}:{port}/docs")
     print()
 
     try:
