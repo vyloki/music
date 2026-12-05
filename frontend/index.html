@@ -147,72 +147,21 @@
     <!-- ============================== -->
     <div id="app" class="app-layout">
 
-        <!-- Spotify Top Navigation Bar -->
-        <header id="top-nav" class="top-nav-bar">
-            <div class="top-nav-left">
-                <button class="nav-circle-btn" id="btn-history-back" title="Go back">
-                    <i data-lucide="chevron-left"></i>
-                </button>
-                <button class="nav-circle-btn" id="btn-history-forward" title="Go forward">
-                    <i data-lucide="chevron-right"></i>
-                </button>
-            </div>
-
-            <div class="top-nav-center">
-                <button class="nav-circle-btn home-btn active" id="top-nav-home" title="Home">
-                    <i data-lucide="home"></i>
-                </button>
-                <div class="top-search-box" id="top-search-box">
-                    <i data-lucide="search" class="top-search-icon"></i>
-                    <input type="text" id="top-search-input" placeholder="What do you want to play?" autocomplete="off">
-                    <button class="top-search-clear hidden" id="top-search-clear" title="Clear search">
-                        <i data-lucide="x"></i>
-                    </button>
-                    <div class="top-search-divider"></div>
-                    <button class="top-search-browse-btn" id="top-search-browse" title="Browse categories">
-                        <i data-lucide="folder"></i>
-                    </button>
-                </div>
-            </div>
-
-            <div class="top-nav-right">
-                <button class="nav-circle-btn" id="btn-top-notifications" title="Notifications">
-                    <i data-lucide="bell"></i>
-                </button>
-                <button class="nav-circle-btn" id="btn-top-friends" title="Friend Activity">
-                    <i data-lucide="users"></i>
-                </button>
-                <div class="user-avatar-circle" id="top-user-avatar" title="Profile">
-                    <span id="top-user-initial">V</span>
-                </div>
-            </div>
-        </header>
-
         <!-- Sidebar Navigation (Desktop Left / Mobile Bottom Nav) -->
         <nav id="sidebar" class="sidebar">
             <div class="sidebar-header-row">
-                <div class="library-title-group" id="btn-toggle-library" title="Your Library">
+                <button type="button" class="sidebar-home-btn active" id="sidebar-home-btn" title="Home">
+                    <i data-lucide="home" class="sidebar-lib-icon"></i>
+                    <span class="sidebar-lib-heading">Home</span>
+                </button>
+                <button type="button" class="sidebar-nav-btn" id="sidebar-search-btn" title="Search">
+                    <i data-lucide="search" class="sidebar-lib-icon"></i>
+                    <span class="sidebar-lib-heading">Search</span>
+                </button>
+                <button type="button" class="sidebar-nav-btn" id="sidebar-library-btn" title="Your Library">
                     <i data-lucide="library" class="sidebar-lib-icon"></i>
                     <span class="sidebar-lib-heading">Your Library</span>
-                </div>
-                <button class="btn-create-pill" id="btn-create-playlist-pill" title="Create Playlist">
-                    <i data-lucide="plus"></i>
-                    <span>Create</span>
                 </button>
-            </div>
-
-            <!-- Spotify Library Quick Start Cards (Screenshots 1-3) -->
-            <div class="library-card-box" id="library-onboarding-cards">
-                <div class="sidebar-info-card">
-                    <h4>Create your first playlist</h4>
-                    <p>It's easy, we'll help you</p>
-                    <button class="btn-white-pill" id="btn-create-playlist-card">Create playlist</button>
-                </div>
-                <div class="sidebar-info-card">
-                    <h4>Let's find some podcasts to follow</h4>
-                    <p>We'll keep you updated on new episodes</p>
-                    <button class="btn-white-pill" id="btn-browse-podcasts-card">Browse podcasts</button>
-                </div>
             </div>
 
             <div class="sidebar-brand">
@@ -242,33 +191,33 @@
                     <i data-lucide="link-2"></i>
                     <span>Link</span>
                 </li>
+                <li class="nav-item" id="mobile-nav-profile" data-page="profile">
+                    <i data-lucide="user"></i>
+                    <span>Profile</span>
+                </li>
             </ul>
 
             <div class="sidebar-divider"></div>
 
-            <div class="sidebar-section">
-                <div class="sidebar-section-header">
-                    <h3 class="sidebar-heading">Playlists</h3>
-                    <button class="btn-icon btn-sm" id="btn-create-playlist" title="Create Playlist">
-                        <i data-lucide="plus"></i>
+            <!-- Profile Option (Bottom Left Sidebar) -->
+            <div class="sidebar-footer">
+                <div class="top-profile-wrapper" id="top-profile-wrapper">
+                    <button type="button" class="sidebar-profile-btn" id="top-user-avatar" title="Profile" aria-expanded="false" aria-haspopup="true">
+                        <span class="user-avatar-circle">
+                            <span id="top-user-initial">V</span>
+                        </span>
+                        <span class="sidebar-profile-label">Profile</span>
                     </button>
+                    <div class="profile-dropdown hidden" id="profile-dropdown" role="menu">
+                        <div class="profile-dropdown-header">
+                            <span class="user-name" id="user-display-name">Guest</span>
+                        </div>
+                        <button type="button" class="profile-dropdown-item" id="btn-logout" title="Logout" role="menuitem">
+                            <i data-lucide="log-out"></i>
+                            <span>Logout</span>
+                        </button>
+                    </div>
                 </div>
-                <ul id="playlist-nav" class="playlist-nav">
-                    <!-- Playlists rendered dynamically -->
-                </ul>
-            </div>
-
-            <!-- User Profile in Sidebar -->
-            <div class="sidebar-user" id="sidebar-user">
-                <div class="user-avatar" id="user-avatar">
-                    <i data-lucide="user"></i>
-                </div>
-                <div class="user-info">
-                    <span class="user-name" id="user-display-name">Guest</span>
-                </div>
-                <button class="btn-icon" id="btn-logout" title="Logout">
-                    <i data-lucide="log-out"></i>
-                </button>
             </div>
 
             <!-- Resize Handle -->
@@ -279,46 +228,6 @@
         <main id="main-content" class="main-content">
             <!-- ===== HOME PAGE ===== -->
             <section id="page-home" class="page active">
-                <!-- Spotify Hero Banner (Screenshots 1 & 2) -->
-                <div class="spotify-hero-banner" id="spotify-hero-banner">
-                    <div class="hero-left-art" id="hero-left-art">
-                        <div class="spotify-brand-badge">Wave</div>
-                        <img id="hero-artist-img" src="https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=800&auto=format&fit=crop&q=80" alt="Featured Track">
-                    </div>
-                    <div class="hero-right-ad">
-                        <span class="ad-tag">Advertisement</span>
-                        <h2 class="ad-title">Listen to the most trending tracks</h2>
-                        <div class="ad-actions">
-                            <button class="btn-pill-red" id="btn-hero-listen" onclick="loadCategoryTracks('trending')">Listen now</button>
-                            <button class="btn-icon-ghost" id="btn-hero-more" title="More options"><i data-lucide="more-horizontal"></i></button>
-                        </div>
-                    </div>
-                </div>
-
-                <!-- Spotify Category Filter Pills (Screenshots 1-3) -->
-                <div class="spotify-filter-pills" id="spotify-filter-pills">
-                    <button class="spotify-pill-btn active" data-filter="all">All</button>
-                    <button class="spotify-pill-btn" data-filter="music">Music</button>
-                    <button class="spotify-pill-btn" data-filter="podcasts">Podcasts</button>
-                    <button class="spotify-pill-btn" data-filter="audiobooks">Audiobooks</button>
-                </div>
-
-                <!-- Getting Started Card (Screenshot 1) -->
-                <div class="getting-started-banner" id="getting-started-banner">
-                    <div class="getting-started-content">
-                        <div class="getting-started-step">1. Start playing</div>
-                        <p>Search, browse, and play your favorite artists and creators.</p>
-                        <div class="getting-started-actions">
-                            <button class="btn-green-pill" onclick="navigateTo('search')">Search</button>
-                            <button class="btn-link-tips" onclick="navigateTo('search')">Show more tips</button>
-                        </div>
-                    </div>
-                    <div class="getting-started-visual">
-                        <div class="mini-art mini-art-1"><span>Serotonin</span></div>
-                        <div class="mini-art mini-art-2"><span>lofi beats</span></div>
-                    </div>
-                </div>
-
                 <div class="page-header">
                     <div>
                         <h1 class="page-title">Good <span id="greeting-time">day</span></h1>
@@ -550,10 +459,109 @@
                     <button class="tab" data-tab="history">
                         <i data-lucide="clock"></i> History
                     </button>
+                    <button class="tab" data-tab="extract">
+                        <i data-lucide="link-2"></i> Extract Song
+                    </button>
                 </div>
 
                 <div id="library-content" class="library-content">
                     <!-- Rendered by library.js -->
+                </div>
+
+                <!-- Song Extract Panel (shown when 'Extract Song' tab is active) -->
+                <div id="library-extract-panel" class="extract-container hidden">
+                    <div class="extract-platforms">
+                        <span class="platform-pill"><i data-lucide="video"></i> YouTube / Shorts</span>
+                        <span class="platform-pill"><i data-lucide="camera"></i> Instagram Reels</span>
+                        <span class="platform-pill"><i data-lucide="share-2"></i> Twitter / X</span>
+                        <span class="platform-pill"><i data-lucide="video"></i> TikTok</span>
+                        <span class="platform-pill"><i data-lucide="globe"></i> Any Web Link</span>
+                    </div>
+
+                    <div class="extract-input-card">
+                        <div class="extract-input-wrapper">
+                            <i data-lucide="link" class="extract-input-icon"></i>
+                            <input
+                                type="url"
+                                id="extract-url-input"
+                                class="extract-input"
+                                placeholder="Paste link here (e.g. https://instagram.com/reel/..., https://youtu.be/...)"
+                                autocomplete="off"
+                            >
+                            <button class="btn-icon btn-sm hidden" id="btn-extract-clear" title="Clear URL">
+                                <i data-lucide="x"></i>
+                            </button>
+                            <button class="btn btn-secondary btn-sm" id="btn-extract-paste" title="Paste from clipboard">
+                                <i data-lucide="clipboard"></i> Paste
+                            </button>
+                        </div>
+
+                        <div class="extract-modes-label">Select Extraction Option:</div>
+                        <div class="extract-modes-grid">
+                            <label class="extract-mode-card active" id="mode-card-same">
+                                <input type="radio" name="extract_mode" value="same" checked>
+                                <div class="extract-mode-content">
+                                    <div class="extract-mode-title">
+                                        <i data-lucide="scissors"></i> Same Audio (Exact Clip)
+                                    </div>
+                                    <div class="extract-mode-desc">Extracts the exact audio duration of the link (e.g. 30s Reel, Short, or Clip).</div>
+                                </div>
+                            </label>
+
+                            <label class="extract-mode-card" id="mode-card-original">
+                                <input type="radio" name="extract_mode" value="original">
+                                <div class="extract-mode-content">
+                                    <div class="extract-mode-title">
+                                        <i data-lucide="disc-3"></i> Original Song (Full Length)
+                                    </div>
+                                    <div class="extract-mode-desc">Finds and matches the complete official full-length studio track (3–5 mins).</div>
+                                </div>
+                            </label>
+                        </div>
+
+                        <button class="btn btn-primary btn-lg btn-extract-submit" id="btn-extract-submit">
+                            <i data-lucide="sparkles"></i> Extract Audio
+                        </button>
+                    </div>
+
+                    <div id="extract-loading" class="loading-state hidden" style="margin: 32px 0;">
+                        <div class="loader">
+                            <div class="loader-bar"></div>
+                            <div class="loader-bar"></div>
+                            <div class="loader-bar"></div>
+                        </div>
+                        <p id="extract-loading-text">Extracting audio stream from link...</p>
+                    </div>
+
+                    <div id="extract-error" class="extract-error-card hidden">
+                        <div class="extract-error-icon">
+                            <i data-lucide="alert-circle"></i>
+                        </div>
+                        <div class="extract-error-text">
+                            <h4 id="extract-error-title">Cannot Extract Audio</h4>
+                            <p id="extract-error-msg">Could not extract audio from this link. Make sure the link is public and accessible.</p>
+                        </div>
+                    </div>
+
+                    <div id="extract-result" class="extract-result-container hidden">
+                        <!-- Rendered dynamically -->
+                    </div>
+
+                    <div class="extract-history-section" id="extract-history-section">
+                        <div class="section-header-row">
+                            <div>
+                                <h2 class="section-title">Recent Link Extractions</h2>
+                                <p class="section-subtitle">Songs you've extracted from links</p>
+                            </div>
+                            <button class="btn btn-ghost btn-sm" id="btn-clear-extract-history">
+                                <i data-lucide="trash-2"></i> Clear History
+                            </button>
+                        </div>
+
+                        <div class="extract-history-list" id="extract-history-list">
+                            <!-- Rendered dynamically -->
+                        </div>
+                    </div>
                 </div>
             </section>
 
@@ -644,160 +652,15 @@
                 </div>
             </section>
 
-            <!-- ===== LINK EXTRACTION PAGE ===== -->
-            <section id="page-extract" class="page">
-                <div class="page-header">
-                    <div>
-                        <h1 class="page-title">Extract from Link</h1>
-                        <p class="page-subtitle">Extract exact audio or find the original full-length song from any web link</p>
-                    </div>
-                </div>
-
-                <div class="extract-container">
-                    <!-- Supported Platforms Pills -->
-                    <div class="extract-platforms">
-                        <span class="platform-pill"><i data-lucide="video"></i> YouTube / Shorts</span>
-                        <span class="platform-pill"><i data-lucide="camera"></i> Instagram Reels</span>
-                        <span class="platform-pill"><i data-lucide="share-2"></i> Twitter / X</span>
-                        <span class="platform-pill"><i data-lucide="video"></i> TikTok</span>
-                        <span class="platform-pill"><i data-lucide="globe"></i> Any Web Link</span>
-                    </div>
-
-                    <!-- Input Card -->
-                    <div class="extract-input-card">
-                        <div class="extract-input-wrapper">
-                            <i data-lucide="link" class="extract-input-icon"></i>
-                            <input
-                                type="url"
-                                id="extract-url-input"
-                                class="extract-input"
-                                placeholder="Paste link here (e.g. https://instagram.com/reel/..., https://youtu.be/...)"
-                                autocomplete="off"
-                            >
-                            <button class="btn-icon btn-sm hidden" id="btn-extract-clear" title="Clear URL">
-                                <i data-lucide="x"></i>
-                            </button>
-                            <button class="btn btn-secondary btn-sm" id="btn-extract-paste" title="Paste from clipboard">
-                                <i data-lucide="clipboard"></i> Paste
-                            </button>
-                        </div>
-
-                        <!-- Mode Selection -->
-                        <div class="extract-modes-label">Select Extraction Option:</div>
-                        <div class="extract-modes-grid">
-                            <label class="extract-mode-card active" id="mode-card-same">
-                                <input type="radio" name="extract_mode" value="same" checked>
-                                <div class="extract-mode-content">
-                                    <div class="extract-mode-title">
-                                        <i data-lucide="scissors"></i> Same Audio (Exact Clip)
-                                    </div>
-                                    <div class="extract-mode-desc">Extracts the exact audio duration of the link (e.g. 30s Reel, Short, or Clip).</div>
-                                </div>
-                            </label>
-
-                            <label class="extract-mode-card" id="mode-card-original">
-                                <input type="radio" name="extract_mode" value="original">
-                                <div class="extract-mode-content">
-                                    <div class="extract-mode-title">
-                                        <i data-lucide="disc-3"></i> Original Song (Full Length)
-                                    </div>
-                                    <div class="extract-mode-desc">Finds and matches the complete official full-length studio track (3–5 mins).</div>
-                                </div>
-                            </label>
-                        </div>
-
-                        <button class="btn btn-primary btn-lg btn-extract-submit" id="btn-extract-submit">
-                            <i data-lucide="sparkles"></i> Extract Audio
-                        </button>
-                    </div>
-
-                    <!-- Loading State -->
-                    <div id="extract-loading" class="loading-state hidden" style="margin: 32px 0;">
-                        <div class="loader">
-                            <div class="loader-bar"></div>
-                            <div class="loader-bar"></div>
-                            <div class="loader-bar"></div>
-                        </div>
-                        <p id="extract-loading-text">Extracting audio stream from link...</p>
-                    </div>
-
-                    <!-- Error Alert State -->
-                    <div id="extract-error" class="extract-error-card hidden">
-                        <div class="extract-error-icon">
-                            <i data-lucide="alert-circle"></i>
-                        </div>
-                        <div class="extract-error-text">
-                            <h4 id="extract-error-title">Cannot Extract Audio</h4>
-                            <p id="extract-error-msg">Could not extract audio from this link. Make sure the link is public and accessible.</p>
-                        </div>
-                    </div>
-
-                    <!-- Result Card -->
-                    <div id="extract-result" class="extract-result-container hidden">
-                        <!-- Rendered dynamically -->
-                    </div>
-
-                    <!-- Extraction History Section -->
-                    <div class="extract-history-section" id="extract-history-section">
-                        <div class="section-header-row">
-                            <div>
-                                <h2 class="section-title">Recent Link Extractions</h2>
-                                <p class="section-subtitle">Songs you've extracted from links</p>
-                            </div>
-                            <button class="btn btn-ghost btn-sm" id="btn-clear-extract-history">
-                                <i data-lucide="trash-2"></i> Clear History
-                            </button>
-                        </div>
-
-                        <div class="extract-history-list" id="extract-history-list">
-                            <!-- Rendered dynamically -->
-                        </div>
-                    </div>
-                </div>
-            </section>
         </main>
-
-        <!-- Right Drawer: Now Playing View (Screenshot 4) -->
-        <aside id="now-playing-drawer" class="now-playing-drawer">
-            <div class="drawer-header">
-                <h3 id="drawer-title" class="drawer-title">Now Playing</h3>
-                <button class="btn-icon btn-drawer-close" id="btn-close-drawer" title="Close Panel">
-                    <i data-lucide="x"></i>
-                </button>
-            </div>
-            <div class="drawer-body">
-                <div class="drawer-art-frame">
-                    <img id="drawer-art-img" src="" alt="Album Artwork" class="hidden">
-                    <div id="drawer-art-placeholder" class="drawer-art-placeholder">
-                        <i data-lucide="music"></i>
-                    </div>
-                </div>
-                <div class="drawer-track-row">
-                    <div class="drawer-track-meta">
-                        <h2 id="drawer-track-name" class="drawer-track-name">Select a song</h2>
-                        <span id="drawer-track-artist" class="drawer-track-artist">Wave Music</span>
-                    </div>
-                    <button class="btn-icon btn-drawer-add" id="btn-drawer-add" title="Add to Liked">
-                        <i data-lucide="plus-circle"></i>
-                    </button>
-                </div>
-                <!-- Lyrics Preview Card (Screenshot 4) -->
-                <div class="drawer-lyrics-card" id="drawer-lyrics-card">
-                    <div class="drawer-lyrics-header">
-                        <span>Lyrics</span>
-                        <button class="btn-text btn-expand-lyrics" id="btn-drawer-expand-lyrics">Show all</button>
-                    </div>
-                    <div class="drawer-lyrics-snippet" id="drawer-lyrics-snippet">
-                        Play a song with synced lyrics to preview lines here...
-                    </div>
-                </div>
-            </div>
-        </aside>
 
         <!-- Right Drawer: Connect to a Device (Spotify Connect & Google Cast) -->
         <aside id="connect-drawer" class="connect-drawer hidden" aria-label="Connect to a device">
             <div class="drawer-header">
-                <h3 class="drawer-title">Connect</h3>
+                <div class="drawer-title-group">
+                    <i data-lucide="tv" class="drawer-header-icon"></i>
+                    <h3 class="drawer-title">Connect</h3>
+                </div>
                 <div class="connect-header-actions">
                     <button type="button" class="btn-icon btn-drawer-close" id="btn-refresh-devices" title="Scan for devices">
                         <i data-lucide="refresh-cw"></i>

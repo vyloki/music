@@ -215,6 +215,9 @@ const Auth = {
         AppState.user = null;
         AppState.isAuthenticated = false;
 
+        document.getElementById('profile-dropdown')?.classList.add('hidden');
+        document.getElementById('top-user-avatar')?.setAttribute('aria-expanded', 'false');
+
         this.showAuthModal();
         showToast('Logged out', 'info');
     },
@@ -237,14 +240,12 @@ const Auth = {
             nameEl.textContent = displayName;
         }
 
+        const topAvatarCircleEl = document.querySelector('#top-user-avatar .user-avatar-circle');
         const topInitialEl = document.getElementById('top-user-initial');
-        if (topInitialEl) {
+        if (topAvatarCircleEl && user.avatar_url) {
+            topAvatarCircleEl.innerHTML = `<img src="${user.avatar_url}" alt="Avatar" style="width:100%;height:100%;object-fit:cover;border-radius:50%;">`;
+        } else if (topInitialEl) {
             topInitialEl.textContent = displayName.trim().charAt(0).toUpperCase() || 'W';
-        }
-
-        const avatarEl = document.getElementById('user-avatar');
-        if (avatarEl && user.avatar_url) {
-            avatarEl.innerHTML = `<img src="${user.avatar_url}" alt="Avatar" style="width:100%;height:100%;object-fit:cover;border-radius:50%;">`;
         }
     },
 

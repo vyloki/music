@@ -123,9 +123,37 @@ const Library = {
     // Library Tabs Rendering
     // ============================================
 
+    switchToTab(tabName) {
+        const targetTab = document.querySelector(`.library-tabs .tab[data-tab="${tabName}"]`);
+        if (targetTab) {
+            document.querySelectorAll('.library-tabs .tab').forEach(t => t.classList.remove('active'));
+            targetTab.classList.add('active');
+        }
+        this.currentTab = tabName;
+        this.renderTabContent();
+    },
+
     async renderTabContent() {
         const container = document.getElementById('library-content');
+        const extractPanel = document.getElementById('library-extract-panel');
         if (!container) return;
+
+        if (this.currentTab === 'extract') {
+            container.classList.add('hidden');
+            if (extractPanel) {
+                extractPanel.classList.remove('hidden');
+                if (typeof safeCreateIcons === 'function') {
+                    safeCreateIcons({ nodes: [extractPanel] });
+                }
+            }
+            if (typeof Extract !== 'undefined') {
+                Extract.loadHistory();
+            }
+            return;
+        }
+
+        extractPanel?.classList.add('hidden');
+        container.classList.remove('hidden');
 
         container.innerHTML = `
             <div class="loading-state">

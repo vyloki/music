@@ -197,12 +197,7 @@ const CastManager = {
 
     openDrawer() {
         const drawer = document.getElementById('connect-drawer');
-        const npDrawer = document.getElementById('now-playing-drawer');
         if (!drawer) return;
-        if (npDrawer && !npDrawer.classList.contains('hidden')) {
-            npDrawer.classList.add('hidden');
-            this._reopenNowPlayingOnClose = true;
-        }
         drawer.classList.remove('hidden');
         document.getElementById('btn-device')?.classList.add('active');
         this.refreshDevices(true);
@@ -218,10 +213,6 @@ const CastManager = {
         if (!this.isCasting()) {
             document.getElementById('btn-device')?.classList.remove('active');
         }
-        if (this._reopenNowPlayingOnClose && window.innerWidth > 1024) {
-            document.getElementById('now-playing-drawer')?.classList.remove('hidden');
-        }
-        this._reopenNowPlayingOnClose = false;
     },
 
     async refreshDevices(forceScan = false) {
