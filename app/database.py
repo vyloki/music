@@ -72,6 +72,9 @@ class Database:
             # Link extraction history
             ("link_history", [("user_id", 1), ("extracted_at", -1)], {}),
 
+            # Self-hosted lossless media servers
+            ("media_providers", [("user_id", 1), ("created_at", -1)], {}),
+
             # Revoked tokens (for logout / token rotation)
             ("revoked_tokens", "token", {"unique": True}),
             ("revoked_tokens", "revoked_at", {"expireAfterSeconds": 86400 * 30}),
@@ -89,6 +92,13 @@ class Database:
                 coll = self.db[coll_name]
                 await coll.create_index(keys, **kwargs)
             except Exception as e:
+                if getattr(e, "code", None) == 85 and isinstance(keys, str) and "expireAfterSeconds" in kwargs:
+                    try:
+                        await self.db[coll_name].drop_index(f"{keys}_1")
+                        await self.db[coll_name].create_index(keys, **kwargs)
+                        continue
+                    except Exception as inner_e:
+                        logger.debug(f"Index upgrade skipped for {coll_name} ({keys}): {inner_e}")
                 logger.debug(f"Index creation note for {coll_name} ({keys}): {e}")
 
         logger.info("✅ Database indexes verified and created")

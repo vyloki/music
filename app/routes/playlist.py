@@ -10,7 +10,7 @@ from app.models.playlist import (
     PlaylistUpdate,
     AddTrackRequest,
 )
-from app.utils.security import get_current_user
+from app.utils.security import get_current_user, validate_safe_id
 from app.utils.db import to_object_id
 from datetime import datetime, timezone
 import logging
@@ -20,12 +20,21 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/playlists", tags=["Playlists"])
 
 
+def _require_db(db):
+    if db is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Database service unavailable",
+        )
+
+
 @router.post("", status_code=status.HTTP_201_CREATED, summary="Create a playlist")
 async def create_playlist(
     data: PlaylistCreate,
     user: dict = Depends(get_current_user),
     db=Depends(get_db),
 ):
+    _require_db(db)
     user_oid = to_object_id(user["_id"], "User")
     now = datetime.now(timezone.utc)
     doc = {
@@ -54,6 +63,7 @@ async def list_playlists(
     user: dict = Depends(get_current_user),
     db=Depends(get_db),
 ):
+    _require_db(db)
     user_oid = to_object_id(user["_id"], "User")
     pipeline = [
         {"$match": {"user_id": user_oid}},
@@ -100,6 +110,7 @@ async def get_playlist(
     user: dict = Depends(get_current_user),
     db=Depends(get_db),
 ):
+    _require_db(db)
     p_oid = to_object_id(playlist_id, "Playlist")
     user_oid = to_object_id(user["_id"], "User")
     doc = await db.playlists.find_one({
@@ -128,6 +139,7 @@ async def update_playlist(
     user: dict = Depends(get_current_user),
     db=Depends(get_db),
 ):
+    _require_db(db)
     p_oid = to_object_id(playlist_id, "Playlist")
     user_oid = to_object_id(user["_id"], "User")
 
@@ -152,6 +164,7 @@ async def delete_playlist(
     user: dict = Depends(get_current_user),
     db=Depends(get_db),
 ):
+    _require_db(db)
     p_oid = to_object_id(playlist_id, "Playlist")
     user_oid = to_object_id(user["_id"], "User")
 
@@ -171,6 +184,7 @@ async def add_track(
     user: dict = Depends(get_current_user),
     db=Depends(get_db),
 ):
+    _require_db(db)
     p_oid = to_object_id(playlist_id, "Playlist")
     user_oid = to_object_id(user["_id"], "User")
 
@@ -215,6 +229,8 @@ async def remove_track(
     user: dict = Depends(get_current_user),
     db=Depends(get_db),
 ):
+    _require_db(db)
+    video_id = validate_safe_id(video_id, "video_id")
     p_oid = to_object_id(playlist_id, "Playlist")
     user_oid = to_object_id(user["_id"], "User")
     now = datetime.now(timezone.utc)

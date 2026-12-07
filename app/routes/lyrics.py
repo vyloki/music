@@ -3,6 +3,7 @@ Wave - Lyrics Routes
 Fetch and serve song lyrics with sync timestamps.
 """
 
+from typing import Optional
 from fastapi import APIRouter, Depends, Query
 from app.services.lyrics_service import get_lyrics
 from app.utils.security import get_optional_user
@@ -27,10 +28,36 @@ async def fetch_lyrics(
     language: str = Query("", description="Track language (Telugu, Tamil, Hindi, etc.)"),
     channel: str = Query("", description="Channel or record label name"),
     uploader: str = Query("", description="Video uploader"),
+    art_track: Optional[bool] = Query(None, description="True if clean YouTube Music studio audio track"),
     user=Depends(get_optional_user),
     db=Depends(get_db),
 ):
     """Fetch synced or plain lyrics for a track. Language-aware and movie-aware caching with Auto-Sync."""
+    is_art_track = bool(art_track) if art_track is not None else False
+    if db is not None:
+        try:
+            track_cache = await db.song_cache.find_one({"_id": video_id})
+            if track_cache:
+                if not title:
+                    title = track_cache.get("track_name") or track_cache.get("title", "")
+                if not artist:
+                    artist = track_cache.get("artist", "")
+                if not movie:
+                    movie = track_cache.get("movie") or movie
+                if not duration:
+                    duration = track_cache.get("duration", 0)
+                if not language:
+                    language = track_cache.get("language", "")
+                if not channel:
+                    channel = track_cache.get("channel") or track_cache.get("uploader", "")
+                if art_track is None and (
+                    track_cache.get("is_art_track")
+                    or track_cache.get("source") in ("ytmusic", "ytmusic_related", "navidrome", "jellyfin", "plex")
+                ):
+                    is_art_track = True
+        except Exception:
+            pass
+
     # Language-keyed cache so Telugu and Tamil lyrics for the same video_id are stored separately
     cache_id = f"{video_id}_{language.lower()}" if language else video_id
 
@@ -67,8 +94,8 @@ async def fetch_lyrics(
                         if any('\u0C00' <= ch <= '\u0C7F' for ch in plain):
                             is_contaminated = True
 
-                    if is_contaminated:
-                        logger.info(f"🧹 Purging cross-language contaminated lyrics cache: {cache_id}")
+                    if is_contaminated or (is_art_track and float(cached.get("auto_offset") or 0.0) > 0.0):
+                        logger.info(f"🧹 Purging stale/contaminated lyrics cache: {cache_id}")
                         await db.lyrics_cache.delete_one({"_id": cache_id})
                     else:
                         logger.info(f"📦 Lyrics cache hit: {cache_id}")
@@ -80,26 +107,6 @@ async def fetch_lyrics(
                             "source": cached.get("source", "cache"),
                             "auto_offset": cached.get("auto_offset", 0.0),
                         }
-        except Exception:
-            pass
-
-    # Get track info from song_cache if title or channel not provided
-    if db is not None:
-        try:
-            track_cache = await db.song_cache.find_one({"_id": video_id})
-            if track_cache:
-                if not title:
-                    title = track_cache.get("track_name") or track_cache.get("title", "")
-                if not artist:
-                    artist = track_cache.get("artist", "")
-                if not movie:
-                    movie = track_cache.get("movie") or movie
-                if not duration:
-                    duration = track_cache.get("duration", 0)
-                if not language:
-                    language = track_cache.get("language", "")
-                if not channel:
-                    channel = track_cache.get("channel") or track_cache.get("uploader", "")
         except Exception:
             pass
 
@@ -116,6 +123,7 @@ async def fetch_lyrics(
         video_id=video_id,
         channel=channel,
         uploader=uploader,
+        is_art_track=is_art_track,
     )
 
     if result:

@@ -1,0 +1,138 @@
+- generic [active] [ref=e1]:
+  - generic [ref=e3]:
+    - generic [ref=e4]:
+      - heading "Wave" [level=1] [ref=e9]
+      - paragraph [ref=e10]: Your personal music experience
+    - generic [ref=e11]:
+      - generic [ref=e12]:
+        - generic [ref=e13]: Email
+        - textbox "Email" [ref=e14]:
+          - /placeholder: you@example.com
+      - generic [ref=e15]:
+        - generic [ref=e16]: Password
+        - textbox "Password" [ref=e17]:
+          - /placeholder: ••••••••
+      - button "Sign In" [ref=e18] [cursor=pointer]
+      - paragraph [ref=e19]:
+        - text: Don't have an account?
+        - link "Create one" [ref=e20] [cursor=pointer]:
+          - /url: "#"
+  - generic [ref=e21]:
+    - navigation [ref=e22]:
+      - generic [ref=e23]: wave
+      - generic [ref=e25]:
+        - button "Home" [ref=e26] [cursor=pointer]
+        - button "Search" [ref=e28] [cursor=pointer]
+        - button "Library" [ref=e30] [cursor=pointer]
+        - button "Link" [ref=e32] [cursor=pointer]
+        - button "Toggle Dark or Light Mode" [ref=e34] [cursor=pointer]:
+          - generic [ref=e37]: Dark
+      - button "V" [ref=e40] [cursor=pointer]
+    - main [ref=e43]:
+      - generic [ref=e44]:
+        - generic [ref=e46]:
+          - heading "Good Morning" [level=1] [ref=e47]
+          - paragraph [ref=e48]: Discover and play your favorite songs worldwide
+          - generic [ref=e49]:
+            - generic [ref=e50]: Evening Vibes • Curated for right now
+            - button "Play Mix" [ref=e51] [cursor=pointer]
+        - generic [ref=e52]:
+          - button "Trending Hits" [ref=e53] [cursor=pointer]
+          - button "Telugu Hits" [ref=e55] [cursor=pointer]
+          - button "Bollywood Top" [ref=e57] [cursor=pointer]
+          - button "Global Pop" [ref=e59] [cursor=pointer]
+          - button "Punjabi Beats" [ref=e61] [cursor=pointer]
+          - button "Tamil Hits" [ref=e63] [cursor=pointer]
+          - button "Acoustic & Chill" [ref=e65] [cursor=pointer]
+          - button "Rock & Indie" [ref=e67] [cursor=pointer]
+        - generic [ref=e69]:
+          - heading "Recently Played" [level=2] [ref=e71]
+          - paragraph [ref=e74]: No songs available
+        - generic [ref=e75]:
+          - heading "Popular Artists" [level=2] [ref=e77]
+          - generic [ref=e78]:
+            - generic [ref=e79] [cursor=pointer]:
+              - img "Arijit Singh" [ref=e81]
+              - generic [ref=e82]: Arijit Singh
+            - generic [ref=e83] [cursor=pointer]:
+              - img "Sid Sriram" [ref=e85]
+              - generic [ref=e86]: Sid Sriram
+            - generic [ref=e87] [cursor=pointer]:
+              - img "Anirudh Ravichander" [ref=e89]
+              - generic [ref=e90]: Anirudh Ravichander
+            - generic [ref=e91] [cursor=pointer]:
+              - img "A.R. Rahman" [ref=e93]
+              - generic [ref=e94]: A.R. Rahman
+            - generic [ref=e95] [cursor=pointer]:
+              - img "Shreya Ghoshal" [ref=e97]
+              - generic [ref=e98]: Shreya Ghoshal
+            - generic [ref=e99] [cursor=pointer]:
+              - img "Taylor Swift" [ref=e101]
+              - generic [ref=e102]: Taylor Swift
+            - generic [ref=e103] [cursor=pointer]:
+              - img "S.P. Balasubrahmanyam" [ref=e105]
+              - generic [ref=e106]: S.P. Balasubrahmanyam
+            - generic [ref=e107] [cursor=pointer]:
+              - img "Diljit Dosanjh" [ref=e109]
+              - generic [ref=e110]: Diljit Dosanjh
+            - generic [ref=e111] [cursor=pointer]:
+              - img "Devi Sri Prasad" [ref=e113]
+              - generic [ref=e114]: Devi Sri Prasad
+            - generic [ref=e115] [cursor=pointer]:
+              - img "Thaman S" [ref=e117]
+              - generic [ref=e118]: Thaman S
+            - generic [ref=e119] [cursor=pointer]:
+              - img "Sonu Nigam" [ref=e121]
+              - generic [ref=e122]: Sonu Nigam
+            - generic [ref=e123] [cursor=pointer]:
+              - img "K.S. Chithra" [ref=e125]
+              - generic [ref=e126]: K.S. Chithra
+        - generic [ref=e128]:
+          - generic [ref=e129]:
+            - heading "Morning Melodies" [level=2] [ref=e130]
+            - paragraph [ref=e131]: Start your day with fresh acoustic & melodic vibes
+          - button "Play Mix" [ref=e132] [cursor=pointer]
+        - generic [ref=e140]:
+          - generic [ref=e141]:
+            - heading "Made For You" [level=2] [ref=e142]
+            - paragraph [ref=e143]: Based on your favorite artists & vibes
+          - button "Play All" [ref=e144] [cursor=pointer]
+        - generic [ref=e152]:
+          - heading "Trending Hits" [level=2] [ref=e153]
+          - button "See all" [ref=e154] [cursor=pointer]
+        - generic [ref=e162]:
+          - heading "Telugu Hits" [level=2] [ref=e163]
+          - button "See all" [ref=e164] [cursor=pointer]
+        - generic [ref=e172]:
+          - heading "Bollywood Hits" [level=2] [ref=e173]
+          - button "See all" [ref=e174] [cursor=pointer]
+        - generic [ref=e182]:
+          - heading "Global Hits" [level=2] [ref=e183]
+          - button "See all" [ref=e184] [cursor=pointer]
+        - generic [ref=e192]:
+          - heading "Chill & Lo-Fi Beats" [level=2] [ref=e193]
+          - button "See all" [ref=e194] [cursor=pointer]
+    - contentinfo [ref=e201]:
+      - generic [ref=e202] [cursor=pointer]
+      - generic [ref=e204]:
+        - generic "Click to view lyrics & now playing" [ref=e205] [cursor=pointer]:
+          - generic [ref=e212]:
+            - generic [ref=e213]: Select a song to play
+            - generic [ref=e215]: Wave Music
+          - button "Like" [ref=e216]
+        - generic [ref=e219]:
+          - button "Shuffle" [ref=e220] [cursor=pointer]
+          - button "Previous" [ref=e227] [cursor=pointer]
+          - button "Play" [ref=e230] [cursor=pointer]
+          - button "Next" [ref=e233] [cursor=pointer]
+          - button "Repeat" [ref=e236] [cursor=pointer]
+        - generic [ref=e242]:
+          - generic [ref=e243]: 0:00 / 0:00
+          - button "Download Song" [ref=e244] [cursor=pointer]
+          - button "Song Lyrics" [ref=e248] [cursor=pointer]
+          - button "Queue" [ref=e252] [cursor=pointer]
+          - button "Connect to a device" [ref=e255] [cursor=pointer]
+          - generic [ref=e258]:
+            - button "Volume" [ref=e259] [cursor=pointer]
+            - slider [ref=e265] [cursor=pointer]: "80"
+          - button "Full screen" [ref=e266] [cursor=pointer]

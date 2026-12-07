@@ -123,15 +123,22 @@ const API = {
         try {
             let response = await fetch(`${this.baseUrl}${url}`, options);
 
-            // Handle token expiry
+            // Handle token expiry only when a session/token actually exists
             if (response.status === 401 && !url.includes('/api/auth/login') && !url.includes('/api/auth/register') && !url.includes('/api/auth/refresh')) {
-                const refreshed = await Auth.refreshToken();
-                if (refreshed) {
-                    options.headers = this.getHeaders();
-                    response = await fetch(`${this.baseUrl}${url}`, options);
-                } else {
-                    Auth.logout();
-                    return null;
+                const hasSessionToken = Boolean(
+                    localStorage.getItem('wave_access_token') ||
+                    localStorage.getItem('wave_refresh_token') ||
+                    AppState.isAuthenticated
+                );
+                if (hasSessionToken) {
+                    const refreshed = await Auth.refreshToken();
+                    if (refreshed) {
+                        options.headers = this.getHeaders();
+                        response = await fetch(`${this.baseUrl}${url}`, options);
+                    } else {
+                        Auth.logout();
+                        return null;
+                    }
                 }
             }
 
@@ -883,6 +890,7 @@ async function performSearch(query, updateHash = true) {
                 filterTabsEl?.classList.remove('hidden');
                 renderSearchResults(data.results, 'all');
             } else {
+                AppState.searchResults = [];
                 resultsContainer.innerHTML = `
                     <div class="empty-state">
                         <i data-lucide="search-x"></i>
@@ -890,6 +898,18 @@ async function performSearch(query, updateHash = true) {
                     </div>
                 `;
                 safeCreateIcons({ nodes: [resultsContainer] });
+            }
+
+            // Non-blocking hybrid search across connected Lossless Servers (Navidrome/Jellyfin/Plex) & Apple MusicKit
+            if (typeof Providers !== 'undefined' && typeof Providers.searchHybrid === 'function') {
+                Providers.searchHybrid(trimmed, 10).then((hybridTracks) => {
+                    if (!hybridTracks || !hybridTracks.length) return;
+                    if (activeSearchQuery !== trimmed) return;
+                    const merged = [...hybridTracks, ...(AppState.searchResults || [])];
+                    AppState.searchResults = merged;
+                    filterTabsEl?.classList.remove('hidden');
+                    renderSearchResults(merged, AppState.activeSearchFilter || 'all');
+                }).catch(() => {});
             }
         } catch (error) {
             if (error.name === 'AbortError') {
@@ -1148,15 +1168,19 @@ function renderSongRow(track, globalIndex) {
     const movie = escapeHtml(meta.movie);
     const language = escapeHtml(meta.language);
     const artist = escapeHtml(meta.artist);
+    const qualityTag = track.quality_label ? escapeHtml(track.quality_label) : '';
 
     const subtitleHtml = meta.movie ? `
         <span class="track-movie">${movie}</span>
         ${language ? `<span class="track-lang-dot">•</span><span class="track-lang-text">${language}</span>` : ''}
+        ${qualityTag ? `<span class="track-lang-dot">•</span><span class="track-lang-text">${qualityTag}</span>` : ''}
     ` : (meta.language ? `
         <span class="track-movie">${artist}</span>
         <span class="track-lang-dot">•</span><span class="track-lang-text">${language}</span>
+        ${qualityTag ? `<span class="track-lang-dot">•</span><span class="track-lang-text">${qualityTag}</span>` : ''}
     ` : `
         <span class="track-movie">${artist}</span>
+        ${qualityTag ? `<span class="track-lang-dot">•</span><span class="track-lang-text">${qualityTag}</span>` : ''}
     `);
 
     return `
@@ -2156,8 +2180,48 @@ function showDefaultSearchPlaceholder() {
     safeCreateIcons({ nodes: [resultsContainer] });
 }
 
+function applyWaveTheme(theme) {
+    const resolved = theme === 'dark' ? 'dark' : 'light';
+    document.documentElement.setAttribute('data-theme', resolved);
+    try {
+        localStorage.setItem('wave_theme', resolved);
+    } catch (e) {}
+
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) {
+        metaTheme.setAttribute('content', resolved === 'dark' ? '#09060c' : '#fff9fc');
+    }
+
+    const dropdownLabelEl = document.getElementById('dropdown-theme-label');
+    if (dropdownLabelEl) dropdownLabelEl.textContent = resolved === 'dark' ? 'Light Mode' : 'Dark Mode';
+
+    const settingsCheckbox = document.getElementById('settings-dark-mode-toggle');
+    if (settingsCheckbox) settingsCheckbox.checked = (resolved === 'dark');
+}
+
+function toggleWaveTheme() {
+    const current = document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light';
+    applyWaveTheme(current === 'dark' ? 'light' : 'dark');
+}
+
 function initSpotifyUI() {
-    // 1. Sidebar Navigation Buttons (Home, Search, Your Library)
+    // 0. Initialize persisted Light / Dark theme
+    let savedTheme = 'light';
+    try {
+        savedTheme = localStorage.getItem('wave_theme') || 'light';
+    } catch (e) {}
+    applyWaveTheme(savedTheme);
+
+    document.getElementById('settings-dark-mode-toggle')?.addEventListener('change', (e) => {
+        applyWaveTheme(e.target.checked ? 'dark' : 'light');
+    });
+    document.getElementById('btn-dropdown-theme')?.addEventListener('click', () => {
+        toggleWaveTheme();
+        document.getElementById('profile-dropdown')?.classList.add('hidden');
+        document.getElementById('top-user-avatar')?.setAttribute('aria-expanded', 'false');
+    });
+
+    // 1. Top Pill Navigation Buttons (Home, Search, Library)
     document.getElementById('sidebar-home-btn')?.addEventListener('click', () => {
         navigateTo('home');
     });

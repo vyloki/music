@@ -58,7 +58,8 @@
             width: 10px;
             height: 10px;
             border-radius: 50%;
-            background: #1ed760;
+            background: #ff2e93;
+            box-shadow: 0 0 12px rgba(255, 46, 147, 0.55);
         }
         .tv-status-cluster {
             display: flex;
@@ -79,7 +80,7 @@
             gap: 8px;
         }
         .tv-pill strong {
-            color: #1ed760;
+            color: #ff69b4;
             letter-spacing: 0.08em;
         }
         .tv-name-btn {
@@ -120,19 +121,21 @@
         }
         .tv-code-box {
             display: inline-block;
-            background: #121212;
-            border: 1px solid rgba(255, 255, 255, 0.16);
-            border-radius: 16px;
+            background: rgba(255, 255, 255, 0.08);
+            backdrop-filter: blur(18px);
+            -webkit-backdrop-filter: blur(18px);
+            border: 1px solid rgba(255, 255, 255, 0.22);
+            border-radius: 20px;
             padding: 18px 36px;
             font-size: 38px;
             font-weight: 800;
             letter-spacing: 0.22em;
-            color: #1ed760;
+            color: #ff69b4;
             margin-bottom: 24px;
         }
         .tv-enable-btn {
-            background: #1ed760;
-            color: #000000;
+            background: linear-gradient(135deg, #e11d89 0%, #ff2e93 100%);
+            color: #ffffff;
             border: none;
             border-radius: 999px;
             padding: 14px 28px;
@@ -216,7 +219,7 @@
         .tv-progress-fill {
             height: 100%;
             width: 0%;
-            background: #1ed760;
+            background: linear-gradient(90deg, #e11d89 0%, #ff2e93 100%);
             transition: width 0.2s linear;
         }
         .tv-controls-row {
@@ -249,11 +252,11 @@
         }
         .tv-btn:hover, .tv-btn:focus-visible {
             background: rgba(255, 255, 255, 0.22);
-            outline: 2px solid #1ed760;
+            outline: 2px solid #ff2e93;
         }
         .tv-btn-primary {
-            background: #ffffff;
-            color: #000000;
+            background: linear-gradient(135deg, #e11d89 0%, #ff2e93 100%);
+            color: #ffffff;
             font-weight: 700;
             padding: 0 24px;
         }

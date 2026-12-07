@@ -19,16 +19,20 @@ Wave Music is an ultra-lean, high-performance web and mobile audio streaming app
     - `artists_cache` (maxsize=200, ttl=7200s)
     - `lyrics_l1_cache` (maxsize=1000, ttl=86400s)
     - `health_cache` (maxsize=2, ttl=5s)
+    - `provider_search_cache` (maxsize=300, ttl=120s)
+    - `provider_stream_cache` (maxsize=500, ttl=600s)
+    - `musickit_token_cache` (maxsize=4, ttl=43200s)
   - **L2 Database Cache**: MongoDB collections with native TTL indexes for offline caching and token management.
-- **Audio Extraction & Proxy**:
-  - Primary: `ytmusicapi` for rich music metadata, official releases, albums, and lyrics.
-  - Secondary: `yt-dlp` for extracting direct Opus/AAC progressive audio streams.
-  - Streaming Proxy (`app/routes/stream.py`): Chunked HTTP proxy supporting `Range` headers, 206 Partial Content, and zero-buffering downloads.
+- **Audio Extraction, Hybrid Lossless & Proxy**:
+  - Primary Search & Radio: `ytmusicapi` (`filter="songs"` Art Tracks & `get_watch_playlist`) for studio album audio without movie dialogues or channel intro logo ads, with filtered `yt-dlp` `ytsearch` fallback for unreleased/BGM/video-only queries.
+  - Stream Extraction: `yt-dlp` with device-aware codec profiles (`opus` for desktop/Android WebM, `aac` for iOS/Safari M4A) and perceptual codec scoring.
+  - Self-Hosted Lossless Providers (`app/services/lossless_provider_service.py`, `app/routes/providers.py`): Encrypted OpenSubsonic/Navidrome, Jellyfin, and Plex server integration for zero-transcode 16-bit/44.1kHz–24-bit/192kHz FLAC/ALAC streaming via `sub_*`, `jf_*`, and `plex_*` prefixed IDs, plus optional Apple MusicKit ES256 developer token minting.
+  - Streaming Proxy (`app/routes/stream.py`): Chunked HTTP proxy supporting `Range` headers, 206 Partial Content, accurate audio MIME mapping, and stream quality metadata (`/api/stream/{id}/info`).
 - **Frontend Architecture**:
-  - Vanilla ES6+ Modular JavaScript (`app.js`, `player.js`, `auth.js`, `library.js`, `extract.js`, `lyrics.js`, `local_import.js`, `visualizer.js`, `cast.js`, `tv.js`).
-  - **Astryx Design System Integration**: `@astryxdesign/core`, `@astryxdesign/theme-neutral`, `@stylexjs/stylex`, and `@astryxdesign/cli` synced to `frontend/css/astryx/` via `scripts/sync_astryx_assets.mjs` (`npm run build`), loaded in cascade layer order (`fonts.css`, `reset.css`, `astryx.css`, `theme-neutral.css`) with `data-theme="dark"` and `data-astryx-theme="neutral"`.
-  - Native CSS Custom Properties paired with Astryx Neutral tokens (`#000000`, `#121212`, `#181818`, `#242424`, `#1ed760`, high-contrast `#ffffff`/`#000000` active states).
-  - 3-Column Desktop Shell: Full-height layout (`grid-template-rows: 1fr var(--player-height)`) with Left Navigation Sidebar (`Home`, `Search`, `Your Library`, and bottom-left Profile menu), Center Content (expanding full remaining width and spanning behind the player bar), on-demand Right "Connect" Drawer (`#connect-drawer`), and Translucent Bottom Player Bar.
+  - Vanilla ES6+ Modular JavaScript (`app.js`, `auth.js`, `audio_dsp.js`, `musickit_engine.js`, `providers.js`, `player.js`, `library.js`, `extract.js`, `lyrics.js`, `local_import.js`, `visualizer.js`, `cast.js`, `tv.js`).
+  - **Astryx Design System Integration**: `@astryxdesign/core`, `@astryxdesign/theme-neutral`, `@stylexjs/stylex`, and `@astryxdesign/cli` synced to `frontend/css/astryx/` via `scripts/sync_astryx_assets.mjs` (`npm run build`), loaded in cascade layer order (`fonts.css`, `reset.css`, `astryx.css`, `theme-neutral.css`) with `data-theme="light"` and `data-astryx-theme="neutral"`.
+  - **Slice Pink Frosted Glass & Watercolor Theme (Light + Dark Mode)**: Native CSS Custom Properties supporting both **Light Mode** (`data-theme="light"`, rose-ivory `#fff9fc` canvas, deep plum `#1e0026` ink, bright pastel watercolor hero) and **Dark Mode** (`data-theme="dark"`, smoked plum-obsidian `#09060c` canvas, crisp `#ffffff` ink, midnight aurora watercolor hero), toggled via `#btn-dropdown-theme` (profile menu) or `#settings-dark-mode-toggle` (Audio & Settings modal) (`localStorage.wave_theme`), with vibrant Slice pink accents (`#ff2e93`, `#e11d89`, `#ff69b4` — zero green) and frosted glass shells (`backdrop-filter: blur(18px)` / `blur(28px)`).
+  - Full-Width Top Navigation Shell: Top bar (`.sidebar` on desktop `>= 769px`) with lowercase pink `wave` wordmark on the left and floating frosted-glass pills (`Home`, `Search`, `Library`, and circular `V` Profile menu) on the right, full-width centered `.main-content` below, on-demand floating Right "Connect" Drawer (`#connect-drawer`), and floating frosted-glass Bottom Player Bar (`#player-bar`).
   - Lucide Icons (rendered dynamically via `safeCreateIcons`).
   - HTML5 Audio API with Web Audio API context for real-time waveform visualization.
   - Capacitor 7 for native iOS packaging.
@@ -42,11 +46,13 @@ Wave Music is an ultra-lean, high-performance web and mobile audio streaming app
 | **Home Feed** | `#page-home` | `app.services.recommendation_service` | Mood filters, Telugu/Tamil/Hindi/English/Lofi categories, Featured Artists carousel, For You recommendations. Pre-warmed on server startup via background task. |
 | **Search & Discovery** | `#page-search` | `app.services.youtube_service` | Autocomplete suggestions, search filter tabs (All, Songs, Albums, BGMs, Playlists), debounce (300ms), official music filtering. |
 | **Smart Radio & Recommendations** | Bottom bar / Song options | `app.services.recommendation_service` | Context-aware continuous autoplay based on seed track video ID, title, and artist. |
-| **Lyrics & Auto-Sync Engine** | `#lyrics-overlay`, `#lyrics-more-sheet` | `app.services.lyrics_service` | Real-time synchronized lyrics highlighting, time offset calculation, romanization, language translation switcher, ambient artwork spotlight. |
-| **Audio Player State Machine** | `#player-bar` | `frontend/js/player.js` | States: `IDLE`, `LOADING`, `PLAYING`, `PAUSED`, `ERROR`. Ground-truth checking via `audio.paused`, mobile gesture audio session priming, shuffle, repeat (off/all/one). |
-| **Library & Playlists** | `#page-library`, `#page-playlist-detail` | `app.routes.playlist.py`, `library.js` | Custom user playlists, liked songs, recently played history, local file imports via Web File System API. |
-| **Audio Extraction & Downloader** | `#page-library` (`Extract Song` tab / `#library-extract-panel`) | `app.services.extractor_service` | Custom YouTube/Instagram/TikTok/X URL parsing, Same Audio vs Original Song modes, direct download & playback, and extraction history. |
-| **Authentication & Profile** | `#auth-overlay` | `app.routes.auth.py`, `auth.js` | JWT access & refresh tokens, password hashing with worker thread offload (`rounds=11`), guest mode fallback. |
+| **Lyrics & Auto-Sync Engine** | `#lyrics-overlay`, `#lyrics-more-sheet` | `app.services.lyrics_service` | Real-time synchronized lyrics highlighting, studio `0.0s` exact sync for YouTube Music Art Tracks (`is_art_track=True`), bumper/intro offset compensation for fallback music videos, romanization, language translation switcher, ambient artwork spotlight, and `Siug` sing-along teleprompter mode (`#siug-countdown` cues + `.is-past`/`.active` line focus). |
+| **Siug Mode (Sing-Along Vocal Suppressor)** | `#btn-siug`, `#btn-siug-mode`, `#siug-control-bar`, `#lyrics-sheet-siug` | `frontend/js/audio_dsp.js`, `frontend/js/player.js`, `frontend/js/lyrics.js` | Distraction-free fullscreen lyrics-only singing mode powered by a real-time Web Audio 3-band phase-coherent Mid-Side vocal suppressor (`<175Hz` Linkwitz-Riley bass/kick keep, `>6.8kHz` air keep, stereo Side preservation, optional `Deep Cut` stereo reverb trim, `0–45%` Vocal Guide slider, and automatic mono-track spectral formant notch fallback). |
+| **Audio Player State Machine** | `#player-bar`, `#player-quality-badge` | `frontend/js/player.js`, `frontend/js/audio_dsp.js` | States: `IDLE`, `LOADING`, `PLAYING`, `PAUSED`, `ERROR`. Dual-deck gapless pre-buffering (`#wave-native-audio` + `#wave-standby-audio`), device-aware Opus/AAC negotiation, optional desktop 10-band Web Audio DSP + normalization + `-1dB` peak limiter (with on-demand mobile attach during active foreground `Siug` mode), ground-truth checking via `audio.paused`, mobile gesture audio session priming, shuffle, repeat (off/all/one), and quality badge display. |
+| **Library, Local Lossless & Playlists** | `#page-library`, `#page-playlist-detail` | `app.routes.playlist.py`, `library.js`, `local_import.js` | Custom user playlists, liked songs, recently played history, File System Access API zero-copy lossless folder linking (`showDirectoryPicker`) + 256 KB slice-only FLAC/ALAC/ID3 metadata/artwork/synced-lyrics parsing. |
+| **Lossless Servers & Apple MusicKit** | `#audio-settings-modal`, `#btn-open-audio-settings`, `#btn-library-lossless-settings` | `app.routes.providers`, `app.services.lossless_provider_service`, `providers.js`, `musickit_engine.js` | Encrypted per-user Navidrome/Subsonic, Jellyfin, and Plex server connections (`sub_*`/`jf_*`/`plex_*` zero-transcode streaming), hybrid non-blocking search, and lazy Apple MusicKit JS v3 (`am_*` DRM-isolated playback). |
+| **Audio Extraction & Downloader** | `#page-library` (`Extract Song` tab / `#library-extract-panel`) | `app.services.extractor_service` | Custom YouTube/Instagram/TikTok/X URL parsing, Same Audio vs Original Song modes, SSRF-validated public HTTP(S) URLs, direct download & playback, and authenticated extraction history (`/api/extract/history*`, with `localStorage` fallback for guests). |
+| **Authentication & Profile** | `#auth-overlay` | `app.routes.auth.py`, `auth.js` | JWT access & refresh tokens with unique `jti` rotation, password hashing with worker thread offload (`rounds=11`), validated `avatar_url`/`settings`, session-aware 401 handling (`Auth.hasSession()`, suppressing spurious `"Logged out"` toasts in guest views), and `localStorage` guest fallback. |
 | **Audio Visualizer** | `#visualizer-canvas` | `frontend/js/visualizer.js` | Fast Fourier Transform (FFT) frequency spectrum rendering behind player controls. |
 | **Official Album Artwork Engine** | `/api/search/artwork`, `#player-bar` | `app.services.artwork_service` | Resolves authentic high-resolution (600x600) album covers from official release catalogs (iTunes/Apple Music) replacing noisy YouTube video thumbnails. |
 | **Wave Connect & Cast (TV / Other Devices)** | `#connect-drawer`, `/tv`, `#btn-device`, `#lyrics-sheet-connect` | `app.services.cast_service`, `app.routes.cast` | Google Cast Web Sender SDK (`CC1AD845`) with pure-Python server-side Google Cast V2 (TLS/protobuf port 8009) fallback, pure-Python mDNS (`_googlecast._tcp.local`) & SSDP/DLNA Smart TV discovery/SOAP control, WebSocket Wave Connect (`/api/cast/ws`) with 4-digit TV pairing (`/api/cast/pair/{code}`), LAN stream origin resolution (`/api/cast/info`), and Remote Playback/AirPlay. |
@@ -65,7 +71,8 @@ Wave Music is an ultra-lean, high-performance web and mobile audio streaming app
        ├── search.py        ──► youtube_service.py + artwork_service.py (iTunes/Apple Music Catalog)
        ├── recommendations  ──► recommendation_service.py (L1 Feed Cache)
        ├── lyrics.py        ──► lyrics_service.py (L1 Lyrics Cache + AutoSync)
-       ├── stream.py        ──► stream_service.py (Shared HTTP Stream Client)
+       ├── stream.py        ──► stream_service.py (Codec-Aware Cache) + lossless_provider_service.py
+       ├── providers.py     ──► lossless_provider_service.py (Navidrome/Jellyfin/Plex + MusicKit JWT)
        ├── playlist.py      ──► MongoDB Database ('playlists' collection)
        ├── history.py       ──► MongoDB Database ('history' collection)
        ├── extract.py       ──► extractor_service.py (yt-dlp sub-process/thread)
@@ -93,31 +100,31 @@ Wave Music is strictly tested against these 6 viewports and 6 zoom levels:
   6. `1920px`: 4K / Ultra-wide display
 - **Browser Zoom Matrix**: `50%`, `75%`, `100%`, `125%`, `150%`, `200%`.
 
-### 4.2 Spotify Desktop Exact Match Layout & Design Elements
-As matched directly against the official reference application screenshots:
-1. **Left Navigation & Sidebar (`.sidebar`)**:
-   - Uniform icon + label navigation stack (`Home` `#sidebar-home-btn`, `Search` `#sidebar-search-btn`, `Your Library` `#sidebar-library-btn`).
-   - Bottom-left Profile option (`#top-user-avatar` in `.sidebar-footer`) opening `#profile-dropdown` upward with the active user's display name (`#user-display-name`) and Logout button (`#btn-logout`).
-   - Converts to dark glass bottom tab bar (`.nav-menu`) on `<= 768px` mobile (including `#mobile-nav-profile`), with `.sidebar-header-row` and `.sidebar-footer` hidden.
+### 4.2 Slice Pink Frosted Glass & Watercolor Layout Elements
+As matched to the Slice-inspired Pink Glass design (with full Light & Dark Mode):
+1. **Top Pill Navigation Bar (`.sidebar` on Desktop / Bottom Nav on Mobile)**:
+   - On `>= 769px` desktop: full-width top bar displaying the lowercase pink `wave` wordmark on the left and floating frosted-glass pill buttons (`Home` `#sidebar-home-btn`, `Search` `#sidebar-search-btn`, `Library` `#sidebar-library-btn`, and circular `#top-user-avatar` opening `#profile-dropdown` downward with `#btn-dropdown-theme`, `#btn-open-audio-settings`, and `#btn-logout`).
+   - On `<= 768px` mobile: converts into a fixed frosted rose-glass bottom tab bar (`.nav-menu`: `Home`, `Search`, `Library`, and `#mobile-nav-profile`), without duplicate Link/Dark icons in the main shell. Dark Mode toggle is accessible via `#btn-dropdown-theme` or `#settings-dark-mode-toggle` inside Audio & Settings.
 2. **Main Content Viewport (`.main-content`), Search (`#page-search`) & Library (`#page-library`)**:
-   - Home starts directly with the "Good Evening" (`.page-header`) greeting, followed by genre/mood filter pills (`#home-categories`), Recently Played, Popular Artists, and curated music sections.
-   - Search page displays `#search-input` directly on both desktop and mobile (with autocomplete suggestions, `#search-browse-tags` pills, and clean placeholder — no "Browse all" grid or file/folder browse trigger).
+   - Home opens with a rounded watercolor `.hero-stage` banner featuring the "Good `<time>`" greeting, subtitle, and a frosted-glass CTA capsule (`.hero-glass-cta` with `#btn-hero-play-mix`), followed by genre/mood filter pills (`#home-categories`) and `.glass-section` containers keeping Recently Played, Popular Artists, and curated track carousels intact.
+   - Search page displays frosted pill `#search-input` directly on both desktop and mobile (with autocomplete suggestions, `#search-browse-tags` pills, and clean placeholder).
    - Your Library (`#page-library`) includes 5 tabs: `Liked Songs`, `Playlists`, `Local Files`, `History`, and `Extract Song` (`#library-extract-panel`), placing link audio extraction next to History.
-   - Full-bleed Song Cards (`.track-card`): song artwork fills the entire card edge-to-edge (`padding: 0; aspect-ratio: 1;`) with bottom gradient title/artist overlay and circular Spotify green (`#1ed760`) play button.
+   - Full-bleed Song Cards (`.track-card`): song artwork fills the entire card edge-to-edge (`padding: 0; aspect-ratio: 1;`) with deep plum bottom gradient title/artist overlay and circular pink gradient (`#e11d89` -> `#ff2e93`) play button.
    - Single-border focus states on text inputs (`input:focus-visible { outline: none; }` with single `:focus` border, avoiding double border/outline rings).
    - Toast notifications (`.toast-container`) appear at the bottom-right above the player bar (`bottom: calc(var(--player-height) + var(--space-md)); right: var(--space-lg);`).
 3. **Right "Connect" Drawer (`#connect-drawer`)**:
-   - Consistent side-panel header (`.drawer-title-group` with 20px icon + 15px bold title) and 44x44px circular icon buttons (`.btn-drawer-close`) matching the left panel icon sizing and hover treatment.
-   - `#connect-drawer`: Spotify Connect-style device selector showing local playback (`#connect-local-device`), discovered Google Cast / Smart TV / Wave Connect devices (`#connect-devices-list`), Google Chrome Cast trigger (`#btn-google-cast-native`), TV/App Receiver launcher (`#btn-open-tv-receiver` -> `/tv`), 4-digit pairing code form (`#connect-pair-form`), and troubleshooting help (`#btn-connect-help`).
-   - Floats as a right overlay panel on `769px–1024px` tablets (preventing main content squeeze) and opens as a mobile bottom sheet from `#lyrics-sheet-connect` on `<= 768px` mobile.
+   - Floating frosted glass side panel (`position: fixed`) with consistent header (`.drawer-title-group` with 20px icon + 15px bold title) and 44x44px circular icon buttons (`.btn-drawer-close`).
+   - `#connect-drawer`: device selector showing local playback (`#connect-local-device`), discovered Google Cast / Smart TV / Wave Connect devices (`#connect-devices-list`), Google Chrome Cast trigger (`#btn-google-cast-native`), TV/App Receiver launcher (`#btn-open-tv-receiver` -> `/tv`), 4-digit pairing code form (`#connect-pair-form`), and troubleshooting help (`#btn-connect-help`).
+   - Opens as a mobile bottom sheet from `#lyrics-sheet-connect` on `<= 768px` mobile.
 4. **Bottom Player Bar (`#player-bar`)**:
-   - Placed directly on `grid-row: 2` (zero empty gap above the bar) with a translucent blurred background (`rgba(0, 0, 0, 0.45)` + `backdrop-filter: blur(24px)`).
-   - Circular white play/pause button (`#ffffff`) with black icon.
-   - Interactive progress bar with Spotify green scrubber hover (`#1ed760`).
-   - Right controls: Device Picker button (`#btn-device`), Fullscreen button (`#btn-fullscreen`), and bottom device status indicator bar (`#device-indicator-bar`, shown in `#1ed760` green when casting, e.g. `"Playing on GoogleTV3904"`).
-5. **Fullscreen Synchronized Lyrics Overlay (`.lyrics-overlay`)**:
-   - Deep Spotify teal gradient (`linear-gradient(180deg, #093c4a 0%, #051d24 100%)`).
-   - Bold white active line (34px, weight 700), muted cyan inactive lines (`rgba(255, 255, 255, 0.45)`).
+   - Floating frosted-glass capsule pinned at bottom (`left: 24px; right: 24px; bottom: 14px; border-radius: 26px; backdrop-filter: blur(28px)`).
+   - Circular pink gradient play/pause button (`#e11d89` -> `#ff2e93`) with crisp white icon.
+   - Interactive top-edge progress bar with pink gradient fill (`var(--accent-gradient)`) and pink/white thumb.
+   - Right controls: Siug Sing-Along button (`#btn-siug`), Device Picker button (`#btn-device`), Fullscreen button (`#btn-fullscreen`), visible volume slider, and bottom device status indicator bar (`#device-indicator-bar`, shown in pink gradient when casting).
+5. **Fullscreen Synchronized Lyrics Overlay (`.lyrics-overlay`) & Siug Mode (`.lyrics-overlay.siug-active`)**:
+   - Pastel pink/lavender/sky watercolor gradient in Light Mode and deep plum/violet aurora gradient in Dark Mode, with frosted-glass `.lyrics-content` panel.
+   - Theme-adaptive active line (32px, weight 800, `var(--text-primary)`), muted inactive lines (`var(--text-tertiary)`).
+   - **Siug Mode**: Toggled via `#btn-siug` (player bar), `#btn-siug-mode` (lyrics header), or `#lyrics-sheet-siug` (mobile sheet). Expands lyrics fullscreen, collapses mobile artwork hero, centers teleprompter lines with past/upcoming contrast and `#siug-countdown` intro/break cues, and surfaces `#siug-control-bar` (`#btn-siug-play`, `#siug-vocal-guide` 0–45%, `#btn-siug-deep`, `#btn-siug-sync-minus` / `#btn-siug-sync-plus`, `#btn-siug-exit`).
 
 ### 4.2 UI Design & Usability Rules (Strict Zero-Clutter)
 - **Minimum Tap Target**: All clickable elements (buttons, pill filters, player controls) must have an active target size $\ge 44 \times 44\text{px}$.
@@ -146,7 +153,7 @@ To ensure sub-100ms loading over 3G/4G networks, API endpoints must return stric
 
 ---
 
-## 6. Performance, Concurrency & High-Load Standards
+## 6. Performance, Concurrency & Security Standards
 
 - **Target SLAs**:
   - Cached Endpoints (`/api/health`, `/api/search/moods`, `/api/recommendations/categories`): $\le 15\text{ms}$
@@ -156,6 +163,10 @@ To ensure sub-100ms loading over 3G/4G networks, API endpoints must return stric
   - The application must sustain $\ge 500$ concurrent requests/second without throwing `httpx.PoolTimeout` or unhandled exceptions.
   - MongoDB connection pooling must maintain $\ge 100$ max pool size without worker starvation.
   - Event loop latency under stress must remain $< 50\text{ms}$ (no blocking CPU execution).
+- **API & Frontend Security Contracts**:
+  - **Auth & IDOR Isolation**: User-owned endpoints (`/api/auth/liked`, `/api/auth/like/{video_id}`, `/api/playlists*`, `/api/extract/history*`) require `get_current_user` and filter mutations strictly by `user_id`. Frontend modules (`library.js`, `extract.js`, `app.js`, `auth.js`) check `Auth.hasSession()` before issuing auth-only requests so unauthenticated/guest views never trigger `401` errors or `"Logged out"` toasts.
+  - **SSRF & Input Validation**: `validate_public_http_url()` in `app/utils/security.py` blocks non-HTTP(S) schemes, `localhost`, `.local`/`.internal`, link-local metadata (`169.254.169.254`), and private/loopback IP ranges on `/api/extract` and stream proxies; `validate_safe_id()` guards path IDs on `/api/stream/*`, `/api/extract/*`, `/api/auth/like/*`, and `/api/playlists/*`.
+  - **Token & Header Hygiene**: JWT access/refresh tokens carry unique `jti` claims; `UserProfileUpdate` enforces `http(s)://` `avatar_url` and allowlisted `settings` keys; responses include `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`, and `X-Frame-Options: SAMEORIGIN`.
 
 ---
 

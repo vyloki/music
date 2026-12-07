@@ -61,21 +61,31 @@ const Visualizer = {
         if (this.connected || !Player?.audio) return;
 
         try {
-            this.audioContext = new (window.AudioContext || window.webkitAudioContext)();
-            this.analyser = this.audioContext.createAnalyser();
-            this.analyser.fftSize = 256;
-            this.analyser.smoothingTimeConstant = this.smoothing;
+            // Delegate MediaElementAudioSource ownership to AudioDSP when available
+            // to prevent duplicate createMediaElementSource InvalidStateError.
+            if (typeof AudioDSP !== 'undefined' && AudioDSP.attachDeck(Player.audio)) {
+                this.audioContext = AudioDSP.ctx;
+                this.analyser = AudioDSP.getAnalyser();
+            } else {
+                this.audioContext = new (window.AudioContext || window.webkitAudioContext)();
+                this.analyser = this.audioContext.createAnalyser();
+                this.analyser.fftSize = 256;
+                this.analyser.smoothingTimeConstant = this.smoothing;
 
-            this.sourceNode = this.audioContext.createMediaElementSource(Player.audio);
-            this.sourceNode.connect(this.analyser);
-            this.analyser.connect(this.audioContext.destination);
+                this.sourceNode = this.audioContext.createMediaElementSource(Player.audio);
+                this.sourceNode.connect(this.analyser);
+                this.analyser.connect(this.audioContext.destination);
+            }
 
-            this.dataArray = new Uint8Array(this.analyser.frequencyBinCount);
-            this.connected = true;
-            this.start();
+            if (this.analyser) {
+                this.dataArray = new Uint8Array(this.analyser.frequencyBinCount);
+                this.connected = true;
+                this.start();
+            } else {
+                this.connected = true;
+            }
         } catch (error) {
             console.debug('Visualizer audio context init failed:', error);
-            // Don't start any fallback animation — just disable
             this.connected = true;
         }
     },

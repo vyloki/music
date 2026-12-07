@@ -16,14 +16,14 @@ class TestUIEngineering(unittest.TestCase):
         self.manifest_json = (self.root_dir / "frontend" / "manifest.json").read_text(encoding="utf-8")
 
     def test_design_tokens_palette(self):
-        """Verify the Spotify Dark palette is applied in CSS custom properties."""
-        self.assertIn("--bg-primary: #121212;", self.index_css)
-        self.assertIn("--bg-secondary: #000000;", self.index_css)
-        self.assertIn("--bg-tertiary: #181818;", self.index_css)
-        self.assertIn("--bg-elevated: #242424;", self.index_css)
-        self.assertIn("--text-primary: #ffffff;", self.index_css)
-        self.assertIn("--text-secondary: #b3b3b3;", self.index_css)
-        self.assertIn("--accent-primary: #1ed760;", self.index_css)
+        """Verify the Slice Pink Frosted Glass palette is applied in CSS custom properties."""
+        self.assertIn("--bg-primary: #fff9fc;", self.index_css)
+        self.assertIn("--bg-secondary: #fff3f8;", self.index_css)
+        self.assertIn("--bg-tertiary: #ffebf4;", self.index_css)
+        self.assertIn("--text-primary: #1e0026;", self.index_css)
+        self.assertIn("--text-secondary: #5c4368;", self.index_css)
+        self.assertIn("--accent-primary: #ff2e93;", self.index_css)
+        self.assertIn("--glass-blur: blur(18px);", self.index_css)
 
     def test_no_warm_sand_artifacts(self):
         """Verify old washed-out warm sand tokens are completely absent from index.css."""
@@ -34,10 +34,10 @@ class TestUIEngineering(unittest.TestCase):
         self.assertNotIn("#c4a882", self.index_css)
 
     def test_theme_color_in_meta_and_manifest(self):
-        """Verify theme color matches Spotify Dark in index.html and manifest.json."""
-        self.assertIn('<meta name="theme-color" content="#000000">', self.index_html)
-        self.assertIn('"background_color": "#121212"', self.manifest_json)
-        self.assertIn('"theme_color": "#000000"', self.manifest_json)
+        """Verify theme color matches Slice Pink Glass in index.html and manifest.json."""
+        self.assertIn('<meta name="theme-color" content="#fff9fc">', self.index_html)
+        self.assertIn('"background_color": "#fff9fc"', self.manifest_json)
+        self.assertIn('"theme_color": "#ff2e93"', self.manifest_json)
 
     def test_safe_area_variables(self):
         """Verify iOS / Android safe-area-inset environment variables are declared."""
@@ -79,20 +79,25 @@ class TestUIEngineering(unittest.TestCase):
         self.assertIn("display: inline-flex;", block_text)
 
     def test_astryx_design_system_assets_and_theme_attributes(self):
-        """Verify Astryx design system CSS assets are synced and wired with dark neutral theme."""
+        """Verify Astryx design system CSS assets are synced and wired with light neutral theme."""
         astryx_dir = self.root_dir / "frontend" / "css" / "astryx"
         for fname in ("reset.css", "astryx.css", "theme-neutral.css", "fonts.css"):
             self.assertTrue((astryx_dir / fname).exists(), f"Missing synced Astryx asset: {fname}")
-        self.assertIn('data-theme="dark"', self.index_html)
+        self.assertIn('data-theme="light"', self.index_html)
         self.assertIn('data-astryx-theme="neutral"', self.index_html)
         self.assertIn("/static/css/astryx/theme-neutral.css", self.index_html)
 
-    def test_dark_mode_contrast_and_mobile_layout_fixes(self):
-        """Verify no light-mode wash remains in mobile bars and high-contrast tokens are valid."""
-        self.assertNotIn("rgba(250, 249, 245, 0.95)", self.index_css)
-        self.assertNotIn("rgba(255, 255, 255, 0.96)", self.player_css)
-        self.assertNotIn("rgba(240, 237, 229, 0.8)", self.player_css)
-        self.assertNotIn("--accent-obsidian: #000000;", self.index_css)
+    def test_pink_glass_mode_contrast_and_mobile_layout_fixes(self):
+        """Verify Slice pink glass light & dark tokens, zero green artifacts, and no duplicate nav items."""
+        self.assertNotIn("#1ed760", self.index_css)
+        self.assertNotIn("#1ed760", self.player_css)
+        self.assertIn('[data-theme="dark"]', self.index_css)
+        self.assertIn('id="btn-dropdown-theme"', self.index_html)
+        self.assertIn('id="settings-dark-mode-toggle"', self.index_html)
+        self.assertNotIn('id="btn-theme-toggle"', self.index_html)
+        self.assertNotIn('id="sidebar-link-btn"', self.index_html)
+        self.assertIn(".hero-stage", self.index_css)
+        self.assertIn(".glass-section", self.index_css)
         self.assertNotIn("user-scalable=no", self.index_html)
         self.assertIn(".sidebar-header-row", self.index_css.split("@media (max-width: 768px)")[1])
 

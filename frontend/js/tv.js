@@ -449,7 +449,7 @@
 
         ws.onopen = () => {
             if (els.connStatus) els.connStatus.textContent = 'Ready to cast';
-            if (els.connDot) els.connDot.style.background = '#1ed760';
+            if (els.connDot) els.connDot.style.background = '#ff2e93';
         };
 
         ws.onmessage = (evt) => {

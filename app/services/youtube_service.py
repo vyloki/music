@@ -7,6 +7,7 @@ import yt_dlp
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 import logging
+import threading
 from typing import Optional, List, Dict
 from datetime import datetime, timezone, timedelta
 import re
@@ -18,8 +19,29 @@ from app.utils.serializers import clean_spotify_title
 
 logger = logging.getLogger(__name__)
 
-# Dedicated bounded thread pool for yt-dlp worker threads
+# Dedicated bounded thread pool for yt-dlp / ytmusicapi worker threads
 _ytdlp_executor = ThreadPoolExecutor(max_workers=10, thread_name_prefix="ytdlp_worker")
+
+# Lazy thread-safe YTMusic singleton (official audio Art Tracks without movie dialogues/ads)
+_ytmusic_client = None
+_ytmusic_lock = threading.Lock()
+
+
+def _get_ytmusic():
+    """Return a shared YTMusic client instance, or None if unavailable."""
+    global _ytmusic_client
+    if _ytmusic_client is not None:
+        return _ytmusic_client
+    with _ytmusic_lock:
+        if _ytmusic_client is not None:
+            return _ytmusic_client
+        try:
+            from ytmusicapi import YTMusic
+            _ytmusic_client = YTMusic()
+        except Exception as e:
+            logger.debug(f"YTMusic init skipped: {e}")
+            _ytmusic_client = None
+        return _ytmusic_client
 
 # Duration thresholds (in seconds)
 # Typical individual songs are between 90s and 300s (under 5 minutes).
@@ -270,6 +292,10 @@ def compute_track_quality_score(track: dict, query: str = "") -> float:
     elif any(w in upl.lower() for w in ["music", "records", "audio", "studios"]):
         score += 35.0
 
+    # Prioritize clean YouTube Music studio audio Art Tracks over video uploads
+    if track.get("is_art_track") or track.get("source") in ("ytmusic", "ytmusic_related"):
+        score += 140.0
+
     if is_unofficial_source(upl):
         score -= 150.0
 
@@ -300,12 +326,12 @@ SEARCH_OPTS = {
     "socket_timeout": 15,
 }
 
-# yt-dlp options for stream URL extraction
+# yt-dlp options for stream URL extraction (default prefers highest perceptual quality Opus/AAC)
 STREAM_OPTS = {
     "quiet": True,
     "no_warnings": True,
     "skip_download": True,
-    "format": "ba[acodec!=none]/bestaudio/ba/b/18/best",
+    "format": "ba[acodec^=opus]/ba[ext=m4a][acodec^=mp4a]/ba[acodec!=none]/bestaudio/ba/b/18/best",
     "extractor_args": {
         "youtube": {
             "player_client": ["android", "ios", "mweb", "web"],
@@ -315,6 +341,24 @@ STREAM_OPTS = {
     "no_color": True,
     "socket_timeout": 15,
 }
+
+
+def get_stream_opts(codec: str = "auto") -> dict:
+    """Return yt-dlp extraction options tuned for device codec support."""
+    codec_norm = (codec or "auto").lower().strip()
+    if codec_norm == "opus":
+        fmt = "ba[acodec^=opus]/ba[ext=webm]/ba[acodec!=none]/bestaudio/ba/b/18/best"
+        clients = ["web", "mweb", "android"]
+    elif codec_norm == "aac":
+        fmt = "ba[ext=m4a][acodec^=mp4a]/ba[ext=m4a]/ba[acodec!=none]/bestaudio/ba/b/18/best"
+        clients = ["ios", "android", "web", "mweb"]
+    else:
+        fmt = STREAM_OPTS["format"]
+        clients = ["web", "android", "mweb", "ios"]
+    opts = dict(STREAM_OPTS)
+    opts["format"] = fmt
+    opts["extractor_args"] = {"youtube": {"player_client": clients}}
+    return opts
 
 
 def detect_language(raw_title: str, uploader: str, query: str = "") -> str:
@@ -605,45 +649,147 @@ def _extract_track_from_entry(entry: dict, query: str = "") -> Optional[dict]:
     }
 
 
+def _parse_duration_str(val) -> int:
+    """Parse integer seconds or 'M:SS' / 'H:MM:SS' duration string."""
+    if isinstance(val, (int, float)):
+        return int(val)
+    if not val or not isinstance(val, str):
+        return 0
+    parts = [p.strip() for p in val.split(":") if p.strip().isdigit()]
+    if len(parts) == 2:
+        return int(parts[0]) * 60 + int(parts[1])
+    if len(parts) == 3:
+        return int(parts[0]) * 3600 + int(parts[1]) * 60 + int(parts[2])
+    return 0
+
+
+def _extract_track_from_ytmusic(item: dict, query: str = "", source: str = "ytmusic") -> Optional[dict]:
+    """Normalize a YouTube Music song / Art Track result into a Wave track dictionary."""
+    if not item or not isinstance(item, dict):
+        return None
+
+    video_id = item.get("videoId")
+    if not video_id or not isinstance(video_id, str):
+        return None
+
+    raw_title = (item.get("title") or "").strip()
+    if not raw_title:
+        return None
+
+    artists_list = [
+        a.get("name", "").strip()
+        for a in (item.get("artists") or [])
+        if isinstance(a, dict) and a.get("name")
+    ]
+    artist_str = ", ".join(artists_list) if artists_list else "Unknown Artist"
+
+    album_obj = item.get("album")
+    album_name = album_obj.get("name", "").strip() if isinstance(album_obj, dict) else ""
+
+    meta = _parse_track_metadata(raw_title, artist_str, query)
+    movie = meta["movie"] or clean_spotify_title(album_name) if album_name else meta["movie"]
+    language = meta["language"] or detect_language(f"{raw_title} {album_name}", artist_str, query)
+    subtitle = f"{movie} • {language}" if movie and language else (movie or (f"{artist_str} • {language}" if language else artist_str))
+
+    duration = int(item.get("duration_seconds") or 0) or _parse_duration_str(item.get("duration") or item.get("length"))
+
+    # Prefer square YouTube Music album artwork (upscaled cleanly to 544x544)
+    thumbs = item.get("thumbnails") or item.get("thumbnail") or []
+    thumb_url = ""
+    if isinstance(thumbs, list) and thumbs:
+        last_t = thumbs[-1]
+        if isinstance(last_t, dict) and last_t.get("url"):
+            thumb_url = re.sub(r"=w\d+-h\d+[^&]*", "=w544-h544-l90-rj", last_t["url"])
+    if not thumb_url:
+        thumb_url = f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg"
+
+    video_type = (item.get("videoType") or "").upper()
+    is_art_track = (video_type == "MUSIC_VIDEO_TYPE_ATV") or (item.get("resultType") == "song" and video_type != "MUSIC_VIDEO_TYPE_OMV")
+    track_type = _classify_track_type(raw_title, duration)
+
+    return {
+        "video_id": video_id,
+        "title": meta["title"] or clean_spotify_title(raw_title),
+        "track_name": meta["title"] or clean_spotify_title(raw_title),
+        "movie": movie,
+        "language": language,
+        "artist": artist_str,
+        "subtitle": subtitle,
+        "album": album_name or movie or "",
+        "duration": duration,
+        "thumbnail": thumb_url,
+        "channel": artist_str,
+        "track_type": track_type,
+        "source": source,
+        "is_art_track": is_art_track,
+        "is_official": True,
+    }
+
+
+def _search_ytmusic_songs_sync(query: str, limit: int = 20) -> List[dict]:
+    """Synchronously query YouTube Music official Audio Songs ('filter=songs')."""
+    yt = _get_ytmusic()
+    if yt is None:
+        return []
+    try:
+        raw_items = yt.search(query, filter="songs", limit=max(limit, 15)) or []
+        tracks: List[dict] = []
+        for item in raw_items:
+            t = _extract_track_from_ytmusic(item, query=query, source="ytmusic")
+            if t and t.get("video_id"):
+                tracks.append(t)
+        return tracks
+    except Exception as e:
+        logger.debug(f"YTMusic song search fallback triggered for '{query}': {e}")
+        return []
+
+
 async def search_youtube(
     query: str,
     max_results: int = 20,
     filter_mode: str = "song",
 ) -> List[dict]:
     """
-    Search YouTube for songs matching the query.
-    Enforces strict filtering:
-      - Song duration <= MAX_SONG_DURATION (360s / 6 mins) and >= MIN_SONG_DURATION (45s).
-      - Rejects unofficial fan channels (editz, status, slowed, fan made, etc.).
-      - Rejects compilations, jukeboxes, full albums, and movies.
-      - Prioritizes official record labels (T-Series, Aditya Music, Saregama, Sony, Zee, Think Music)
-        and verified celebrity artists/singers (Anirudh, AR Rahman, Sid Sriram, Arijit Singh, etc.).
-    Returns a list of track info dictionaries.
+    Search for clean studio audio songs matching the query.
+    Primary: YouTube Music official audio Art Tracks (filter='songs') — zero movie dialogues/ads,
+             exact studio durations for 1:1 lyrics synchronization.
+    Fallback: yt-dlp YouTube search when Art Tracks are sparse or user asks for videos/jukeboxes/BGMs.
     """
     def _search():
-        # Fetch up to 2x results to allow thorough filtering of unofficial content
-        fetch_count = max(max_results * 2, 25)
-        search_query = f"ytsearch{fetch_count}:{query}"
-        candidates = []
+        q_lower = (query or "").lower()
+        wants_compilation = any(k in q_lower for k in ["jukebox", "all songs", "full album", "playlist", "compilation"])
+        wants_video_explicitly = any(k in q_lower for k in ["video song", "full video", "official video", "status", "slowed", "reverb", "mashup"])
 
-        try:
-            with yt_dlp.YoutubeDL(SEARCH_OPTS) as ydl:
-                info = ydl.extract_info(search_query, download=False)
-                if info and "entries" in info:
-                    for entry in info["entries"]:
-                        track = _extract_track_from_entry(entry, query=query)
-                        if track and track["video_id"]:
-                            candidates.append(track)
-        except Exception as e:
-            logger.error(f"YouTube search error for '{query}': {e}")
-            return []
+        candidates: List[dict] = []
+        seen_ids = set()
+
+        # 1. Primary: YouTube Music Audio Songs (Art Tracks — no dialogues/channel logo bumpers)
+        if filter_mode in ("song", "all") and not wants_compilation and not wants_video_explicitly:
+            ytm_tracks = _search_ytmusic_songs_sync(query, limit=max(max_results, 20))
+            for t in ytm_tracks:
+                vid = t.get("video_id")
+                if vid and vid not in seen_ids:
+                    candidates.append(t)
+                    seen_ids.add(vid)
+
+        # 2. Fallback: yt-dlp flat search only if Art Tracks did not satisfy max_results
+        if len(candidates) < max_results or wants_compilation or wants_video_explicitly:
+            fetch_count = max(max_results * 2, 25)
+            search_query = f"ytsearch{fetch_count}:{query}"
+            try:
+                with yt_dlp.YoutubeDL(SEARCH_OPTS) as ydl:
+                    info = ydl.extract_info(search_query, download=False)
+                    if info and "entries" in info:
+                        for entry in info["entries"]:
+                            track = _extract_track_from_entry(entry, query=query)
+                            if track and track["video_id"] and track["video_id"] not in seen_ids:
+                                candidates.append(track)
+                                seen_ids.add(track["video_id"])
+            except Exception as e:
+                logger.error(f"YouTube search error for '{query}': {e}")
 
         if not candidates:
             return []
-
-        # If user explicitly searches for compilation/jukebox/album, keep playlist entries
-        q_lower = query.lower()
-        wants_compilation = any(k in q_lower for k in ["jukebox", "all songs", "full album", "playlist", "compilation"])
 
         if filter_mode == "song" and not wants_compilation:
             filtered = []
@@ -652,51 +798,42 @@ async def search_youtube(
                 upl = t.get("channel") or t.get("artist") or ""
                 title = t.get("title") or t.get("track_name") or ""
 
-                # Discard tracks over 6 minutes (360s) or under 45s (if duration is known)
                 if dur > MAX_SONG_DURATION or (0 < dur < MIN_SONG_DURATION):
                     continue
-
-                # Discard compilation, jukebox, or movie titles
                 if is_compilation_or_junk(title, dur):
                     continue
-
-                # Discard unofficial channels (editz, status, slowed, etc.)
-                if is_unofficial_source(upl):
+                if not t.get("is_art_track") and is_unofficial_source(upl):
                     continue
-
-                # Discard classified playlists
                 if t.get("track_type") == "playlist":
                     continue
 
                 filtered.append(t)
 
-            # Sort filtered tracks by quality score (official channels first, ideal duration next)
             filtered.sort(key=lambda t: compute_track_quality_score(t, query), reverse=True)
 
-            # If strict filtering left fewer than requested, salvage clean candidates with dur <= 360s
             if len(filtered) < max_results:
-                seen_ids = set(t["video_id"] for t in filtered)
+                filt_ids = set(t["video_id"] for t in filtered)
                 for t in candidates:
                     vid = t.get("video_id")
                     dur = t.get("duration", 0)
-                    if vid and vid not in seen_ids:
+                    if vid and vid not in filt_ids:
                         if dur <= MAX_SONG_DURATION and not is_compilation_or_junk(t.get("title", ""), dur):
-                            if not is_unofficial_source(t.get("channel", "")):
+                            if t.get("is_art_track") or not is_unofficial_source(t.get("channel", "")):
                                 filtered.append(t)
-                                seen_ids.add(vid)
+                                filt_ids.add(vid)
                                 if len(filtered) >= max_results:
                                     break
 
             return filtered[:max_results]
 
-        # For "all" or explicit album/compilation queries, rank official single songs first, keep others marked
         candidates.sort(key=lambda t: compute_track_quality_score(t, query), reverse=True)
         return candidates[:max_results]
 
     loop = asyncio.get_running_loop()
     results = await loop.run_in_executor(_ytdlp_executor, _search)
 
-    logger.info(f"🔍 YouTube search '{query}' (mode={filter_mode}): {len(results)} clean results")
+    art_count = sum(1 for r in results if r.get("is_art_track"))
+    logger.info(f"🔍 Music search '{query}' (mode={filter_mode}): {len(results)} tracks ({art_count} studio Art Tracks)")
     return results
 
 
@@ -789,36 +926,84 @@ async def get_video_info(video_id: str) -> Optional[dict]:
     return result
 
 
-async def get_stream_url(video_id: str) -> Optional[dict]:
+async def get_stream_url(video_id: str, codec: str = "auto") -> Optional[dict]:
     """
-    Extract the direct audio stream URL for a YouTube video using Android/iOS/Web clients.
+    Extract the direct audio stream URL for a YouTube video using device-aware codec preference.
     """
+    codec_norm = (codec or "auto").lower().strip()
+    if codec_norm not in ("opus", "aac", "auto"):
+        codec_norm = "auto"
+
+    def _pick_best_audio_format(formats: list, pref: str) -> Optional[dict]:
+        audio_only = [
+            f for f in formats
+            if f.get("url") and (f.get("vcodec") == "none" or (f.get("acodec") and f.get("acodec") != "none"))
+        ]
+        if not audio_only:
+            return None
+
+        def _score(f: dict) -> float:
+            acodec = (f.get("acodec") or "").lower()
+            ext = (f.get("ext") or "").lower()
+            abr = float(f.get("abr") or f.get("tbr") or 0)
+            audio_bonus = 1000.0 if f.get("vcodec") == "none" else 0.0
+            if pref == "opus":
+                codec_bonus = 200.0 if "opus" in acodec else (80.0 if ext == "m4a" else 0.0)
+            elif pref == "aac":
+                codec_bonus = 200.0 if (ext == "m4a" or "mp4a" in acodec) else 0.0
+            else:
+                codec_bonus = 150.0 if "opus" in acodec else (100.0 if "mp4a" in acodec else 0.0)
+            return audio_bonus + codec_bonus + abr
+
+        audio_only.sort(key=_score, reverse=True)
+        return audio_only[0]
+
     def _extract():
         url = f"https://www.youtube.com/watch?v={video_id}"
+        opts = get_stream_opts(codec_norm)
         try:
-            with yt_dlp.YoutubeDL(STREAM_OPTS) as ydl:
+            with yt_dlp.YoutubeDL(opts) as ydl:
                 info = ydl.extract_info(url, download=False)
                 if info:
-                    stream_url = info.get("url")
-                    if stream_url:
+                    formats = info.get("formats") or []
+                    chosen = _pick_best_audio_format(formats, codec_norm) if formats else None
+                    if not chosen and info.get("url"):
+                        chosen = info
+                    if chosen and chosen.get("url"):
+                        acodec = (chosen.get("acodec") or info.get("acodec") or "").lower()
+                        ext = (chosen.get("ext") or info.get("ext") or "mp4").lower()
+                        duration_sec = int(info.get("duration") or 0)
+                        filesize = chosen.get("filesize") or chosen.get("filesize_approx") or info.get("filesize")
+                        abr = int(round(float(chosen.get("abr") or info.get("abr") or 0)))
+                        if abr <= 0 and filesize and duration_sec > 0:
+                            abr = max(1, int(round((int(filesize) * 8) / (duration_sec * 1000))))
+                        asr = int(chosen.get("asr") or info.get("asr") or 0)
+                        detected_family = "opus" if "opus" in acodec or ext == "webm" else "aac"
                         return {
-                            "url": stream_url,
-                            "format": info.get("format", ""),
-                            "ext": info.get("ext", "mp4"),
-                            "filesize": info.get("filesize"),
-                            "duration": int(info.get("duration") or 0),
+                            "url": chosen["url"],
+                            "format": chosen.get("format") or info.get("format", ""),
+                            "ext": ext,
+                            "acodec": acodec,
+                            "abr": abr,
+                            "asr": asr,
+                            "codec_family": detected_family,
+                            "filesize": filesize,
+                            "duration": duration_sec,
                             "title": info.get("title", ""),
                             "expires_at": datetime.now(timezone.utc),
                         }
         except Exception as e:
-            logger.error(f"Stream extraction error for {video_id}: {e}")
+            logger.error(f"Stream extraction error for {video_id} ({codec_norm}): {e}")
         return None
 
     loop = asyncio.get_running_loop()
     result = await loop.run_in_executor(_ytdlp_executor, _extract)
 
     if result:
-        logger.info(f"🎶 Stream URL extracted for {video_id} ({result.get('ext')})")
+        logger.info(
+            f"🎶 Stream URL extracted for {video_id} "
+            f"({result.get('codec_family')}/{result.get('ext')} {result.get('abr') or '?'}kbps)"
+        )
     else:
         logger.warning(f"⚠️ Failed to extract stream for {video_id}")
 
@@ -907,35 +1092,57 @@ get_youtube_suggestions = get_search_suggestions
 
 
 async def get_related_videos(video_id: str, max_results: int = 10) -> List[dict]:
-    """Get related/recommended tracks for a given video, strictly filtering for authentic single songs."""
+    """Get related/recommended audio tracks, preferring YouTube Music Art Tracks over video uploads."""
     def _get_related():
-        url = f"https://www.youtube.com/watch?v={video_id}"
-        opts = {
-            "quiet": True,
-            "no_warnings": True,
-            "extract_flat": True,
-            "skip_download": True,
-            "ignoreerrors": True,
-        }
-        results = []
-        try:
-            with yt_dlp.YoutubeDL(opts) as ydl:
-                info = ydl.extract_info(url, download=False)
-                if info:
-                    related = info.get("related_videos", []) or []
-                    for entry in related:
-                        track = _extract_track_from_entry(entry)
-                        if not track or not track.get("video_id"):
-                            continue
-                        # Strictly enforce single-song & official standards
-                        if not is_valid_single_song(track):
-                            continue
-                        track["source"] = "youtube_related"
-                        results.append(track)
-                        if len(results) >= max_results:
-                            break
-        except Exception as e:
-            logger.warning(f"Related videos error for {video_id}: {e}")
+        results: List[dict] = []
+        seen_ids = {video_id}
+
+        # 1. Primary: YouTube Music Watch Playlist (clean studio audio radio)
+        yt = _get_ytmusic()
+        if yt is not None:
+            try:
+                wp = yt.get_watch_playlist(videoId=video_id, limit=max_results + 8) or {}
+                for item in (wp.get("tracks") or []):
+                    t = _extract_track_from_ytmusic(item, source="ytmusic_related")
+                    if not t or not t.get("video_id") or t["video_id"] in seen_ids:
+                        continue
+                    if not is_valid_single_song(t):
+                        continue
+                    results.append(t)
+                    seen_ids.add(t["video_id"])
+                    if len(results) >= max_results:
+                        return results
+            except Exception as e:
+                logger.debug(f"YTMusic watch playlist fallback for {video_id}: {e}")
+
+        # 2. Fallback: yt-dlp related videos if YTMusic returned fewer than needed
+        if len(results) < max_results:
+            url = f"https://www.youtube.com/watch?v={video_id}"
+            opts = {
+                "quiet": True,
+                "no_warnings": True,
+                "extract_flat": True,
+                "skip_download": True,
+                "ignoreerrors": True,
+            }
+            try:
+                with yt_dlp.YoutubeDL(opts) as ydl:
+                    info = ydl.extract_info(url, download=False)
+                    if info:
+                        related = info.get("related_videos", []) or []
+                        for entry in related:
+                            track = _extract_track_from_entry(entry)
+                            if not track or not track.get("video_id") or track["video_id"] in seen_ids:
+                                continue
+                            if not is_valid_single_song(track):
+                                continue
+                            track["source"] = "youtube_related"
+                            results.append(track)
+                            seen_ids.add(track["video_id"])
+                            if len(results) >= max_results:
+                                break
+            except Exception as e:
+                logger.warning(f"Related videos error for {video_id}: {e}")
 
         return results
 

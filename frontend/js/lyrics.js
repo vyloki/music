@@ -12,6 +12,7 @@ const Lyrics = {
     activeIndex: -1,
     currentTrackId: null,
     syncOffset: 0.0,
+    siugMode: false,
     isUserScrolling: false,
     userScrollTimeout: null,
     _initializedEvents: false,
@@ -71,19 +72,49 @@ const Lyrics = {
         this.activeIndex = -1;
         this.isUserScrolling = false;
         this.syncOffset = 0.0; // Auto-calibrated by backend Auto-Sync Engine
+        document.getElementById('siug-countdown')?.classList.add('hidden');
 
         loadingEl?.classList.remove('hidden');
         if (contentEl) contentEl.innerHTML = '';
 
         try {
+            // Check embedded local FLAC/M4A/ID3 lyrics first (zero network latency)
+            if (track.embeddedLyrics && typeof track.embeddedLyrics === 'string' && track.embeddedLyrics.trim()) {
+                const rawLyr = track.embeddedLyrics.trim();
+                const lrcLines = this._parseLrcClient(rawLyr);
+                loadingEl?.classList.add('hidden');
+                if (lrcLines.length > 0) {
+                    this.syncedLines = lrcLines;
+                    if (badgeEl) {
+                        badgeEl.textContent = 'Embedded Synced';
+                        badgeEl.style.display = 'inline-block';
+                    }
+                    this.renderSynced();
+                    this.syncToTime(Player?.audio?.currentTime || 0);
+                } else {
+                    if (badgeEl) {
+                        badgeEl.textContent = 'Embedded Lyrics';
+                        badgeEl.style.display = 'inline-block';
+                    }
+                    if (contentEl) contentEl.innerHTML = `<div class="lyrics-plain">${escapeHtml(rawLyr)}</div>`;
+                }
+                return;
+            }
+
             const title = encodeURIComponent(track.track_name || track.title || '');
             const artist = encodeURIComponent(track.artist || '');
             const movie = encodeURIComponent(track.movie || track.album || '');
             const duration = track.duration || 0;
             const language = encodeURIComponent(track.language || '');
             const channel = encodeURIComponent(track.channel || track.uploader || track.artist || '');
+            const isArt = Boolean(
+                track.is_art_track ||
+                track.source === 'ytmusic' ||
+                track.source === 'ytmusic_related' ||
+                (track.video_id && /^(sub_|jf_|plex_|am_)/.test(track.video_id))
+            );
 
-            const res = await API.get(`/api/lyrics/${track.video_id}?title=${title}&artist=${artist}&movie=${movie}&duration=${duration}&language=${language}&channel=${channel}`);
+            const res = await API.get(`/api/lyrics/${track.video_id}?title=${title}&artist=${artist}&movie=${movie}&duration=${duration}&language=${language}&channel=${channel}${isArt ? '&art_track=true' : ''}`);
             loadingEl?.classList.add('hidden');
 
             if (res && res.has_synced && res.synced && res.synced.length > 0) {
@@ -180,19 +211,18 @@ const Lyrics = {
         }
 
         if (newIndex !== this.activeIndex) {
-            // Remove previous active state
-            if (this.activeIndex >= 0) {
-                document.getElementById(`lyric-line-${this.activeIndex}`)?.classList.remove('active');
+            // Update past / active / upcoming classes for teleprompter readability
+            for (let i = 0; i < this.syncedLines.length; i++) {
+                const el = document.getElementById(`lyric-line-${i}`);
+                if (!el) continue;
+                el.classList.toggle('active', i === newIndex);
+                el.classList.toggle('is-past', newIndex >= 0 && i < newIndex);
             }
 
-            // Apply new active state
             if (newIndex >= 0) {
                 const currentEl = document.getElementById(`lyric-line-${newIndex}`);
-                if (currentEl) {
-                    currentEl.classList.add('active');
-                    if (!this.isUserScrolling) {
-                        this.scrollToElement(currentEl);
-                    }
+                if (currentEl && !this.isUserScrolling) {
+                    this.scrollToElement(currentEl);
                 }
 
                 // Update Spotify Right Drawer Lyrics Snippet (Screenshot 4)
@@ -210,6 +240,25 @@ const Lyrics = {
             }
 
             this.activeIndex = newIndex;
+        }
+
+        // Siug instrumental / intro cue countdown
+        const countdownEl = document.getElementById('siug-countdown');
+        if (countdownEl) {
+            if (!this.siugMode) {
+                countdownEl.classList.add('hidden');
+            } else {
+                const nextLine = this.syncedLines[newIndex + 1];
+                const curLine = newIndex >= 0 ? this.syncedLines[newIndex] : null;
+                const gapFromCur = curLine && nextLine ? (nextLine.time - curLine.time) : 99;
+                const remaining = nextLine ? (nextLine.time - calibratedTime) : -1;
+                if (nextLine && remaining >= 1.5 && remaining <= 30 && (newIndex === -1 || gapFromCur >= 7)) {
+                    countdownEl.textContent = `Next line in ${Math.ceil(remaining)}s`;
+                    countdownEl.classList.remove('hidden');
+                } else {
+                    countdownEl.classList.add('hidden');
+                }
+            }
         }
     },
 
@@ -233,6 +282,26 @@ const Lyrics = {
                 this.scrollToElement(currentEl);
             }
         }
+    },
+
+    _parseLrcClient(rawLrc) {
+        const lines = [];
+        const re = /\[(\d{1,3}):(\d{2})(?:\.(\d{1,3}))?\]/g;
+        for (const rawLine of String(rawLrc || '').split(/\r?\n/)) {
+            const matches = [...rawLine.matchAll(re)];
+            if (!matches.length) continue;
+            const text = rawLine.replace(re, '').trim();
+            if (!text) continue;
+            for (const m of matches) {
+                const mins = parseInt(m[1], 10);
+                const secs = parseInt(m[2], 10);
+                const msRaw = (m[3] || '0').padEnd(3, '0').slice(0, 3);
+                const time = mins * 60 + secs + parseInt(msRaw, 10) / 1000;
+                lines.push({ time, text });
+            }
+        }
+        lines.sort((a, b) => a.time - b.time);
+        return lines;
     }
 };
 

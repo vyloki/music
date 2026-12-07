@@ -3,9 +3,9 @@ Wave - Link Audio Extractor Routes
 Endpoints for extracting audio from links, streaming, downloading, and managing extraction history.
 """
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse, Response
-from pydantic import BaseModel, HttpUrl
+from pydantic import BaseModel, Field
 from typing import Optional, Literal
 import asyncio
 import re
@@ -20,7 +20,13 @@ from app.services.extractor_service import (
 )
 from app.services.http_client import get_stream_client
 from app.database import database
-from app.utils.security import get_optional_user
+from app.utils.db import to_object_id
+from app.utils.security import (
+    get_current_user,
+    get_optional_user,
+    validate_public_http_url,
+    validate_safe_id,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -48,7 +54,7 @@ EXTRACTION_HISTORY_PROJECTION = {
 
 
 class ExtractRequest(BaseModel):
-    url: str
+    url: str = Field(..., min_length=4, max_length=2048)
     mode: Literal["same", "original"] = "same"
 
 
@@ -77,11 +83,11 @@ async def extract_audio_endpoint(
 
 @router.get("/history", summary="Get link extraction history")
 async def get_history_endpoint(
-    limit: int = 20,
-    user: Optional[dict] = Depends(get_optional_user),
+    limit: int = Query(default=20, ge=1, le=100),
+    user: dict = Depends(get_current_user),
 ):
-    """Get the user's past link extraction history with optimized field projection."""
-    user_id = str(user["_id"]) if user and "_id" in user else None
+    """Get the authenticated user's past link extraction history with optimized field projection."""
+    user_id = str(user["_id"])
     history = await get_extraction_history(user_id, limit, projection=EXTRACTION_HISTORY_PROJECTION)
     return {"history": history, "total": len(history)}
 
@@ -89,10 +95,11 @@ async def get_history_endpoint(
 @router.delete("/history/{item_id}", summary="Delete single history item")
 async def delete_history_endpoint(
     item_id: str,
-    user: Optional[dict] = Depends(get_optional_user),
+    user: dict = Depends(get_current_user),
 ):
-    """Delete a single extraction record from history."""
-    user_id = str(user["_id"]) if user and "_id" in user else None
+    """Delete a single extraction record owned by the authenticated user."""
+    to_object_id(item_id, "History item")
+    user_id = str(user["_id"])
     success = await delete_extraction_history(item_id, user_id)
     if not success:
         raise HTTPException(status_code=404, detail="History item not found")
@@ -101,11 +108,9 @@ async def delete_history_endpoint(
 
 @router.delete("/history", summary="Clear all extraction history")
 async def clear_history_endpoint(
-    user: Optional[dict] = Depends(get_optional_user),
+    user: dict = Depends(get_current_user),
 ):
-    """Clear all extraction history for the current user."""
-    if not user or "_id" not in user:
-        return {"status": "cleared"}
+    """Clear all extraction history for the authenticated user."""
     user_id = str(user["_id"])
     await clear_extraction_history(user_id)
     return {"status": "cleared"}
@@ -119,6 +124,7 @@ async def stream_extracted_media(
     """
     Proxy stream extracted audio using pooled HTTP client with Range, HEAD, and 256KB chunk streaming.
     """
+    extraction_id = validate_safe_id(extraction_id, "extraction_id")
     db = database.db
     if db is None:
         raise HTTPException(status_code=500, detail="Database not connected")
@@ -127,7 +133,10 @@ async def stream_extracted_media(
     if not cached or not cached.get("stream_url"):
         raise HTTPException(status_code=404, detail="Extracted audio stream not found or expired")
 
-    stream_url = cached["stream_url"]
+    try:
+        stream_url = validate_public_http_url(cached["stream_url"])
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid upstream stream URL")
 
     headers = {
         "User-Agent": DEFAULT_USER_AGENT,
@@ -229,6 +238,7 @@ async def download_extracted_media(
     """
     Download extracted audio file as an MP3 attachment using pooled HTTP client with 512KB chunk buffer.
     """
+    extraction_id = validate_safe_id(extraction_id, "extraction_id")
     db = database.db
     if db is None:
         raise HTTPException(status_code=500, detail="Database not connected")
@@ -237,7 +247,10 @@ async def download_extracted_media(
     if not cached or not cached.get("stream_url"):
         raise HTTPException(status_code=404, detail="Extracted audio not found for download")
 
-    stream_url = cached["stream_url"]
+    try:
+        stream_url = validate_public_http_url(cached["stream_url"])
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid upstream stream URL")
     safe_name = "".join(c for c in f"{artist} - {title}" if c.isalnum() or c in " ._-").strip() or "extracted_song"
     filename = f"{safe_name}.mp3"
 

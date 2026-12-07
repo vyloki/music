@@ -57,6 +57,13 @@ class Settings(BaseSettings):
     lastfm_api_key: str = Field(default="", alias="LASTFM_API_KEY")
     lastfm_api_secret: str = Field(default="", alias="LASTFM_API_SECRET")
 
+    # Self-Hosted Lossless Providers & Optional Apple MusicKit JS
+    provider_encryption_key: str = Field(default="", alias="PROVIDER_ENCRYPTION_KEY")
+    apple_team_id: str = Field(default="", alias="APPLE_TEAM_ID")
+    apple_key_id: str = Field(default="", alias="APPLE_KEY_ID")
+    apple_private_key: str = Field(default="", alias="APPLE_PRIVATE_KEY")
+    apple_private_key_path: str = Field(default="", alias="APPLE_PRIVATE_KEY_PATH")
+
     # CORS
     cors_origins: str = Field(
         default="http://localhost:8000,http://127.0.0.1:8000",

@@ -4,8 +4,8 @@
   "description": "Your personal music streaming experience worldwide.",
   "start_url": "/",
   "display": "minimal-ui",
-  "background_color": "#121212",
-  "theme_color": "#000000",
+  "background_color": "#fff9fc",
+  "theme_color": "#ff2e93",
   "orientation": "portrait-primary",
   "icons": [
     {

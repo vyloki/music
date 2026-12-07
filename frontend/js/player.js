@@ -165,6 +165,10 @@ const YTBridge = {
 
 const Player = {
     audio: null,
+    _standbyAudio: null,
+    _prebufferedTrackId: null,
+    _supportsOpusWebm: false,
+    _supportsAlac: false,
     currentTrack: null,
     queue: [],
     queueIndex: -1,
@@ -175,12 +179,23 @@ const Player = {
     elements: {},
     playedSessionIds: new Set(),
     isAutoFetchingRadio: false,
-    activeEngine: 'audio', // 'audio' or 'yt'
+    activeEngine: 'audio', // 'audio', 'yt', 'cast', or 'musickit'
     audioCtx: null,
     wakeLock: null,
     _bgAudioInitialized: false,
     _ytBridgeInitialized: false,
     _isMobile: false,
+
+    _configureAudioElement(el, id) {
+        el.id = id;
+        el.crossOrigin = 'anonymous'; // Required for Web Audio DSP & Analyser
+        el.setAttribute('playsinline', 'true');
+        el.setAttribute('webkit-playsinline', 'true');
+        el.setAttribute('x-webkit-airplay', 'allow');
+        el.preload = 'auto';
+        el.style.cssText = 'position:fixed;bottom:-9999px;left:-9999px;width:1px;height:1px;opacity:0.01;pointer-events:none;';
+        el.volume = this.volume / 100;
+    },
 
     init() {
         // Detect mobile early for performance decisions
@@ -191,24 +206,30 @@ const Player = {
         let existingAudio = document.getElementById('wave-native-audio');
         if (!existingAudio) {
             this.audio = document.createElement('audio');
-            this.audio.id = 'wave-native-audio';
-            this.audio.crossOrigin = 'anonymous'; // Required for Web Audio Analyser
-            this.audio.setAttribute('playsinline', 'true');
-            this.audio.setAttribute('webkit-playsinline', 'true');
-            this.audio.setAttribute('x-webkit-airplay', 'allow');
-            this.audio.preload = 'auto';
-            this.audio.style.cssText = 'position:fixed;bottom:-9999px;left:-9999px;width:1px;height:1px;opacity:0.01;pointer-events:none;';
+            this._configureAudioElement(this.audio, 'wave-native-audio');
             document.body.appendChild(this.audio);
         } else {
             this.audio = existingAudio;
-            this.audio.crossOrigin = 'anonymous';
-            this.audio.setAttribute('playsinline', 'true');
-            this.audio.setAttribute('webkit-playsinline', 'true');
-            this.audio.setAttribute('x-webkit-airplay', 'allow');
-            this.audio.preload = 'auto';
-            this.audio.style.cssText = 'position:fixed;bottom:-9999px;left:-9999px;width:1px;height:1px;opacity:0.01;pointer-events:none;';
+            this._configureAudioElement(this.audio, 'wave-native-audio');
         }
-        this.audio.volume = this.volume / 100;
+
+        // Secondary deck for zero-gap gapless playback transitions
+        let existingStandby = document.getElementById('wave-standby-audio');
+        if (!existingStandby) {
+            this._standbyAudio = document.createElement('audio');
+            this._configureAudioElement(this._standbyAudio, 'wave-standby-audio');
+            document.body.appendChild(this._standbyAudio);
+        } else {
+            this._standbyAudio = existingStandby;
+            this._configureAudioElement(this._standbyAudio, 'wave-standby-audio');
+        }
+
+        // Detect device codec capabilities once (Opus/WebM vs iOS/Safari AAC/ALAC)
+        const ua = navigator.userAgent || '';
+        const isAppleWebKit = /iPad|iPhone|iPod/.test(ua) || (/Safari/i.test(ua) && !/Chrome|Chromium|Edg|Android/i.test(ua));
+        const canOpus = Boolean(this.audio.canPlayType && this.audio.canPlayType('audio/webm; codecs="opus"'));
+        this._supportsOpusWebm = canOpus && !isAppleWebKit;
+        this._supportsAlac = isAppleWebKit;
 
         // LAZY: Do NOT init YTBridge on page load — only when first YT fallback is needed
         // YTBridge loads the entire YouTube iframe API script which wastes bandwidth + CPU on mobile
@@ -274,6 +295,7 @@ const Player = {
         if (savedVolume !== null) {
             this.volume = parseInt(savedVolume);
             this.audio.volume = this.volume / 100;
+            if (this._standbyAudio) this._standbyAudio.volume = this.volume / 100;
             if (this.elements.volumeSlider) {
                 this.elements.volumeSlider.value = this.volume;
             }
@@ -322,6 +344,19 @@ const Player = {
             repeatBtn: document.getElementById('btn-repeat'),
             likeBtn: document.getElementById('btn-like'),
             lyricsBtn: document.getElementById('btn-lyrics'),
+            siugBtn: document.getElementById('btn-siug'),
+            siugModeBtn: document.getElementById('btn-siug-mode'),
+            siugControlBar: document.getElementById('siug-control-bar'),
+            siugPlayBtn: document.getElementById('btn-siug-play'),
+            siugVocalGuide: document.getElementById('siug-vocal-guide'),
+            siugVocalGuideVal: document.getElementById('siug-vocal-guide-val'),
+            siugDeepBtn: document.getElementById('btn-siug-deep'),
+            siugSyncMinus: document.getElementById('btn-siug-sync-minus'),
+            siugSyncPlus: document.getElementById('btn-siug-sync-plus'),
+            siugExitBtn: document.getElementById('btn-siug-exit'),
+            siugStatusLabel: document.getElementById('siug-status-label'),
+            siugSheetBtn: document.getElementById('lyrics-sheet-siug'),
+            siugSheetText: document.getElementById('lyrics-sheet-siug-text'),
             volumeBtn: document.getElementById('btn-volume'),
             volumeSlider: document.getElementById('volume-slider'),
             progressContainer: document.getElementById('progress-container'),
@@ -335,6 +370,7 @@ const Player = {
             artContainer: document.getElementById('player-art'),
             trackInfo: document.getElementById('player-track-info'),
             barsIndicator: document.getElementById('player-bars-indicator'),
+            qualityBadge: document.getElementById('player-quality-badge'),
             downloadBtn: document.getElementById('btn-download'),
 
             // Mobile-Exclusive Lyrics Controls
@@ -494,7 +530,74 @@ const Player = {
             this.toggleLyrics();
         });
 
+        // Siug (Sing-Along / Karaoke) entry points & controls
+        this.elements.siugBtn?.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const overlay = document.getElementById('lyrics-overlay');
+            const isOverlayOpen = overlay && !overlay.classList.contains('hidden');
+            if (!isOverlayOpen) {
+                this.toggleLyrics();
+                this.setSiugMode(true);
+            } else {
+                this.toggleSiugMode();
+            }
+        });
+
+        this.elements.siugModeBtn?.addEventListener('click', (e) => {
+            e.stopPropagation();
+            this.toggleSiugMode();
+        });
+
+        this.elements.siugSheetBtn?.addEventListener('click', () => {
+            this.toggleSiugMode();
+            this.toggleLyricsMoreSheet(false);
+        });
+
+        this.elements.siugExitBtn?.addEventListener('click', (e) => {
+            e.stopPropagation();
+            this.setSiugMode(false);
+        });
+
+        this.elements.siugPlayBtn?.addEventListener('click', (e) => {
+            e.stopPropagation();
+            this.togglePlay();
+        });
+
+        this.elements.siugVocalGuide?.addEventListener('input', (e) => {
+            const pct = Math.max(0, Math.min(45, parseInt(e.target.value, 10) || 0));
+            if (this.elements.siugVocalGuideVal) {
+                this.elements.siugVocalGuideVal.textContent = `${pct}%`;
+            }
+            if (typeof AudioDSP !== 'undefined') {
+                AudioDSP.setSiugVocalGuide(pct / 100);
+            }
+        });
+
+        this.elements.siugDeepBtn?.addEventListener('click', (e) => {
+            e.stopPropagation();
+            if (typeof AudioDSP !== 'undefined') {
+                AudioDSP.setSiugDeepIsolation(!AudioDSP.siug.deepIsolation);
+            }
+        });
+
+        this.elements.siugSyncMinus?.addEventListener('click', (e) => {
+            e.stopPropagation();
+            if (typeof Lyrics !== 'undefined') Lyrics.adjustOffset(-0.2);
+        });
+
+        this.elements.siugSyncPlus?.addEventListener('click', (e) => {
+            e.stopPropagation();
+            if (typeof Lyrics !== 'undefined') Lyrics.adjustOffset(0.2);
+        });
+
+        if (typeof AudioDSP !== 'undefined' && typeof AudioDSP.onSiugStatusChange === 'function') {
+            AudioDSP.onSiugStatusChange(() => this.updateSiugStatusUI());
+        }
+
         document.getElementById('btn-lyrics-close')?.addEventListener('click', () => {
+            if (this.siugEnabled) {
+                this.setSiugMode(false);
+            }
             document.getElementById('lyrics-overlay')?.classList.add('hidden');
             this.toggleLyricsMoreSheet(false);
         });
@@ -552,6 +655,102 @@ const Player = {
             const count = this.queue.length;
             queueText.textContent = count > 0 ? `View Queue (${count} song${count > 1 ? 's' : ''})` : 'View Queue / Up Next';
         }
+        if (this.elements.siugSheetText) {
+            this.elements.siugSheetText.textContent = `Siug Mode: ${this.siugEnabled ? 'On' : 'Off'}`;
+        }
+    },
+
+    toggleSiugMode() {
+        this.setSiugMode(!this.siugEnabled);
+    },
+
+    setSiugMode(enabled) {
+        const next = Boolean(enabled);
+        this.siugEnabled = next;
+
+        const overlay = document.getElementById('lyrics-overlay');
+        if (overlay) {
+            overlay.classList.toggle('siug-active', next);
+        }
+        this.elements.siugControlBar?.classList.toggle('hidden', !next);
+        this.elements.siugBtn?.classList.toggle('active', next);
+        if (this.elements.siugModeBtn) {
+            this.elements.siugModeBtn.classList.toggle('active', next);
+            this.elements.siugModeBtn.setAttribute('aria-pressed', String(next));
+            this.elements.siugModeBtn.textContent = next ? 'Siug On' : 'Siug';
+        }
+
+        if (typeof Lyrics !== 'undefined') {
+            Lyrics.siugMode = next;
+            if (next) {
+                setTimeout(() => Lyrics.scrollToActiveLine(), 120);
+            } else {
+                document.getElementById('siug-countdown')?.classList.add('hidden');
+            }
+        }
+
+        if (typeof AudioDSP !== 'undefined' && typeof AudioDSP.setSiugMode === 'function') {
+            AudioDSP.setSiugMode(next, this.audio, this._standbyAudio);
+        }
+
+        if (next) {
+            this.requestWakeLock();
+        } else if (!this.isPlaying) {
+            this.releaseWakeLock();
+        }
+
+        if (this.elements.siugPlayBtn) {
+            this.elements.siugPlayBtn.innerHTML = `<i data-lucide="${this.isPlaying ? 'pause' : 'play'}"></i>`;
+            safeCreateIcons({ nodes: [this.elements.siugPlayBtn] });
+        }
+
+        this.updateSiugStatusUI();
+        this.updateMoreSheetToggles();
+        if (typeof safeCreateIcons === 'function' && this.elements.siugControlBar) {
+            safeCreateIcons({ nodes: [this.elements.siugControlBar] });
+        }
+    },
+
+    updateSiugStatusUI() {
+        const statusEl = this.elements.siugStatusLabel;
+        const guideSlider = this.elements.siugVocalGuide;
+        const guideVal = this.elements.siugVocalGuideVal;
+        const deepBtn = this.elements.siugDeepBtn;
+
+        if (typeof AudioDSP !== 'undefined') {
+            const pct = Math.round((AudioDSP.siug?.vocalGuide || 0) * 100);
+            if (guideSlider && Number(guideSlider.value) !== pct) {
+                guideSlider.value = String(pct);
+            }
+            if (guideVal) {
+                guideVal.textContent = `${pct}%`;
+            }
+            if (deepBtn) {
+                const isDeep = Boolean(AudioDSP.siug?.deepIsolation);
+                deepBtn.classList.toggle('active', isDeep);
+                deepBtn.setAttribute('aria-pressed', String(isDeep));
+                deepBtn.textContent = isDeep ? 'Deep Cut' : 'Balanced';
+            }
+        }
+
+        if (!statusEl) return;
+        if (!this.siugEnabled) {
+            statusEl.textContent = 'Siug Off';
+            return;
+        }
+        if (this.activeEngine === 'musickit') {
+            statusEl.textContent = 'Apple Music DRM stream — live vocal suppression unavailable';
+        } else if (this.activeEngine === 'cast') {
+            statusEl.textContent = 'Casting to TV — switch to local device for vocal removal';
+        } else if (this.activeEngine === 'yt') {
+            statusEl.textContent = 'YouTube embed fallback — live vocal suppression unavailable';
+        } else if (typeof AudioDSP !== 'undefined' && AudioDSP._monoFallback) {
+            statusEl.textContent = 'Siug Active — Mono track detected (Spectral Formant Notch)';
+        } else if (typeof AudioDSP !== 'undefined' && AudioDSP.siug?.deepIsolation) {
+            statusEl.textContent = 'Siug Active — Deep Mid-Side Vocal Removal + Bass Keep';
+        } else {
+            statusEl.textContent = 'Siug Active — Balanced Mid-Side Vocal Removal';
+        }
     },
 
     toggleLyrics() {
@@ -576,12 +775,68 @@ const Player = {
     },
 
     bindAudioEvents() {
-        this.audio.addEventListener('timeupdate', () => this.onTimeUpdate());
-        this.audio.addEventListener('loadedmetadata', () => this.onLoaded());
-        this.audio.addEventListener('ended', () => this.onEnded());
-        this.audio.addEventListener('play', () => this.onPlayState(true));
-        this.audio.addEventListener('pause', () => this.onPlayState(false));
-        this.audio.addEventListener('error', (e) => this.onError(e));
+        this._bindDeckEvents(this.audio);
+        if (this._standbyAudio) {
+            this._bindDeckEvents(this._standbyAudio);
+        }
+    },
+
+    _bindDeckEvents(deck) {
+        if (!deck || deck._waveBound) return;
+        deck._waveBound = true;
+        deck.addEventListener('timeupdate', () => {
+            if (deck === this.audio) this.onTimeUpdate();
+        });
+        deck.addEventListener('loadedmetadata', () => {
+            if (deck === this.audio) this.onLoaded();
+        });
+        deck.addEventListener('ended', () => {
+            if (deck === this.audio) this.onEnded();
+        });
+        deck.addEventListener('play', () => {
+            if (deck === this.audio) this.onPlayState(true);
+        });
+        deck.addEventListener('pause', () => {
+            if (deck === this.audio) this.onPlayState(false);
+        });
+        deck.addEventListener('error', (e) => {
+            if (deck === this.audio) this.onError(e);
+        });
+    },
+
+    getPreferredStreamCodec() {
+        const pref = (typeof Providers !== 'undefined' && Providers.codecPref) ? Providers.codecPref : 'auto';
+        if (pref === 'aac') return 'aac';
+        if (pref === 'opus') return this._supportsOpusWebm ? 'opus' : 'aac';
+        return this._supportsOpusWebm ? 'opus' : 'aac';
+    },
+
+    async buildStreamUrl(track) {
+        if (!track) return '';
+        if (track.isLocal) {
+            if (!track.objectUrl && track._localRef && typeof LocalLibrary !== 'undefined') {
+                await LocalLibrary._resolvePlayableUrl(track._localRef);
+                track.objectUrl = track._localRef.objectUrl || '';
+            }
+            if (track.objectUrl) return track.objectUrl;
+        }
+        const apiBase = (typeof API !== 'undefined' && API.baseUrl) ? API.baseUrl : '';
+        if (track.is_extracted || (track.video_id && track.video_id.startsWith('ext_'))) {
+            return `${apiBase}/api/extract/stream/${track.video_id}`;
+        }
+        if (track.video_id && /^(sub_|jf_|plex_)/.test(track.video_id)) {
+            let st = track.stream_token || '';
+            if (!st && typeof Providers !== 'undefined') {
+                st = await Providers.ensureStreamToken();
+            }
+            const params = new URLSearchParams();
+            if (this._supportsAlac) params.set('alac', '1');
+            if (st) params.set('st', st);
+            const qs = params.toString();
+            return `${apiBase}/api/stream/${track.video_id}${qs ? `?${qs}` : ''}`;
+        }
+        const codec = this.getPreferredStreamCodec();
+        return `${apiBase}/api/stream/${track.video_id}?codec=${codec}`;
     },
 
     // ============================================
@@ -621,15 +876,19 @@ const Player = {
 
             const curTime = (this.activeEngine === 'cast' && typeof CastManager !== 'undefined')
                 ? (CastManager.remoteState.position || 0)
-                : ((this.activeEngine === 'yt' && YTBridge.player?.getCurrentTime)
-                    ? YTBridge.player.getCurrentTime()
-                    : (this.audio?.currentTime || 0));
+                : (this.activeEngine === 'musickit' && typeof MusicKitEngine !== 'undefined')
+                    ? MusicKitEngine.getCurrentTime()
+                    : ((this.activeEngine === 'yt' && YTBridge.player?.getCurrentTime)
+                        ? YTBridge.player.getCurrentTime()
+                        : (this.audio?.currentTime || 0));
 
             const dur = (this.activeEngine === 'cast' && typeof CastManager !== 'undefined')
                 ? (CastManager.remoteState.duration || this.currentTrack?.duration || 0)
-                : ((this.activeEngine === 'yt' && YTBridge.player?.getDuration)
-                    ? YTBridge.player.getDuration()
-                    : (this.audio?.duration || this.currentTrack?.duration || 0));
+                : (this.activeEngine === 'musickit' && typeof MusicKitEngine !== 'undefined')
+                    ? (MusicKitEngine.getDuration() || this.currentTrack?.duration || 0)
+                    : ((this.activeEngine === 'yt' && YTBridge.player?.getDuration)
+                        ? YTBridge.player.getDuration()
+                        : (this.audio?.duration || this.currentTrack?.duration || 0));
 
             if (dur > 0) {
                 const percent = (curTime / dur) * 100;
@@ -675,8 +934,12 @@ const Player = {
 
         const prevTrackId = this.currentTrack?.video_id;
         this.currentTrack = track;
+        if (typeof AudioDSP !== 'undefined' && typeof AudioDSP.resetTrackAnalysis === 'function') {
+            AudioDSP.resetTrackAnalysis();
+        }
         this.updateTrackUI(track);
         this.updateMediaSession(track);
+        this.updateSiugStatusUI();
 
         // If actively casting to a TV / Wave Connect device, delegate playback directly
         if (typeof CastManager !== 'undefined' && CastManager.isCasting() && !track.isLocal) {
@@ -693,7 +956,35 @@ const Player = {
         // Reset previous playing engine
         if (this.activeEngine === 'yt') {
             YTBridge.stop();
+        } else if (this.activeEngine === 'musickit' && typeof MusicKitEngine !== 'undefined') {
+            MusicKitEngine.stop();
         }
+        this._prebufferedTrackId = null;
+
+        // Apple MusicKit JS track (`am_*`)
+        if (track.video_id && track.video_id.startsWith('am_') && typeof MusicKitEngine !== 'undefined') {
+            try { this.audio.pause(); } catch (e) {}
+            this.activeEngine = 'musickit';
+            this._currentLoadingId = track.video_id;
+            this.updateQualityBadge(track);
+            try {
+                await MusicKitEngine.play(track);
+                this.isPlaying = true;
+                this.onPlayState(true);
+                this.startPrecisionSyncLoop();
+                this.postPlayTracking(track, prevTrackId);
+                this._currentLoadingId = null;
+            } catch (err) {
+                this._currentLoadingId = null;
+                this.isPlaying = false;
+                this.onPlayState(false);
+                if (typeof showToast === 'function') {
+                    showToast(err?.message || 'Sign in to Apple Music in Audio Settings to play', 'info');
+                }
+            }
+            return;
+        }
+
         this.activeEngine = 'audio';
         this.ensureYTBridge(); // Lazy-init YTBridge now in case this play fails and we need fallback
 
@@ -710,15 +1001,12 @@ const Player = {
         this._currentLoadingId = track.video_id;
         this._lastPlayAttemptTime = now;
 
-        // Set audio stream URL (local blob, extracted link proxy, or standard stream proxy)
-        let streamSrc = '';
-        const apiBase = (typeof API !== 'undefined' && API.baseUrl) ? API.baseUrl : '';
-        if (track.isLocal && track.objectUrl) {
-            streamSrc = track.objectUrl;
-        } else if (track.is_extracted || (track.video_id && track.video_id.startsWith('ext_'))) {
-            streamSrc = `${apiBase}/api/extract/stream/${track.video_id}`;
-        } else {
-            streamSrc = `${apiBase}/api/stream/${track.video_id}`;
+        // Set audio stream URL (local blob/FileSystemHandle, lossless provider, extracted link, or codec-tuned YT stream)
+        const streamSrc = await this.buildStreamUrl(track);
+        this.updateQualityBadge(track);
+
+        if (typeof AudioDSP !== 'undefined' && (!AudioDSP.isMobile || AudioDSP.siug?.enabled)) {
+            AudioDSP.attachDeck(this.audio, Boolean(AudioDSP.siug?.enabled));
         }
 
         // Safely pause prior playback before assigning new src to eliminate WebKit AbortError
@@ -774,6 +1062,7 @@ const Player = {
     playViaYTBridge(track, prevTrackId) {
         this.ensureYTBridge(); // Make sure YTBridge is initialized before using it
         this.activeEngine = 'yt';
+        this.updateSiugStatusUI();
         try {
             this.audio.pause();
             this.audio.removeAttribute('src');
@@ -1030,6 +1319,19 @@ const Player = {
             return;
         }
 
+        if (this.activeEngine === 'musickit' && typeof MusicKitEngine !== 'undefined') {
+            if (this.isPlaying) {
+                MusicKitEngine.pause();
+                this.isPlaying = false;
+                this.onPlayState(false);
+            } else {
+                MusicKitEngine.resume();
+                this.isPlaying = true;
+                this.onPlayState(true);
+            }
+            return;
+        }
+
         if (this.activeEngine === 'yt') {
             if (this.isPlaying) {
                 YTBridge.pause();
@@ -1131,6 +1433,11 @@ const Player = {
                 CastManager.seekToSeconds(0);
                 return;
             }
+        } else if (this.activeEngine === 'musickit' && typeof MusicKitEngine !== 'undefined') {
+            if (MusicKitEngine.getCurrentTime() > 3) {
+                MusicKitEngine.seekTo(0);
+                return;
+            }
         } else if (this.activeEngine === 'yt') {
             const cur = YTBridge.player?.getCurrentTime ? YTBridge.player.getCurrentTime() : 0;
             if (cur > 3) {
@@ -1156,6 +1463,13 @@ const Player = {
             }
             return;
         }
+        if (this.activeEngine === 'musickit' && typeof MusicKitEngine !== 'undefined') {
+            const dur = MusicKitEngine.getDuration() || this.currentTrack?.duration || 0;
+            if (dur > 0) {
+                MusicKitEngine.seekTo(percent * dur);
+            }
+            return;
+        }
         if (this.activeEngine === 'yt') {
             const dur = YTBridge.player?.getDuration ? YTBridge.player.getDuration() : (this.currentTrack?.duration || 0);
             if (dur > 0) {
@@ -1173,6 +1487,10 @@ const Player = {
             CastManager.seekToSeconds(seconds);
             return;
         }
+        if (this.activeEngine === 'musickit' && typeof MusicKitEngine !== 'undefined') {
+            MusicKitEngine.seekTo(seconds);
+            return;
+        }
         if (this.activeEngine === 'yt') {
             YTBridge.seekTo(seconds);
             return;
@@ -1187,6 +1505,12 @@ const Player = {
             const cur = CastManager.remoteState.position || 0;
             const dur = CastManager.remoteState.duration || this.currentTrack?.duration || 0;
             CastManager.seekToSeconds(Math.max(0, Math.min(dur || (cur + seconds), cur + seconds)));
+            return;
+        }
+        if (this.activeEngine === 'musickit' && typeof MusicKitEngine !== 'undefined') {
+            const cur = MusicKitEngine.getCurrentTime();
+            const dur = MusicKitEngine.getDuration() || this.currentTrack?.duration || 0;
+            MusicKitEngine.seekTo(Math.max(0, Math.min(dur || (cur + seconds), cur + seconds)));
             return;
         }
         if (this.activeEngine === 'yt') {
@@ -1462,7 +1786,11 @@ const Player = {
     setVolume(value) {
         this.volume = Math.max(0, Math.min(100, value));
         this.audio.volume = this.volume / 100;
+        if (this._standbyAudio) this._standbyAudio.volume = this.volume / 100;
         YTBridge.setVolume(this.volume);
+        if (typeof MusicKitEngine !== 'undefined') {
+            MusicKitEngine.setVolume(this.volume / 100);
+        }
         if (this.activeEngine === 'cast' && typeof CastManager !== 'undefined' && CastManager.isCasting()) {
             CastManager.setVolume(this.volume);
         }
@@ -1571,6 +1899,23 @@ const Player = {
 
     onTimeUpdate() {
         if (this.activeEngine === 'yt') return;
+
+        if (this.activeEngine === 'musickit' && typeof MusicKitEngine !== 'undefined') {
+            const cur = MusicKitEngine.getCurrentTime();
+            const dur = MusicKitEngine.getDuration() || this.currentTrack?.duration || 0;
+            if (dur > 0) {
+                const percent = (cur / dur) * 100;
+                if (this.elements.progressFill) this.elements.progressFill.style.width = `${percent}%`;
+                if (this.elements.lyricsProgressFill) this.elements.lyricsProgressFill.style.width = `${percent}%`;
+                if (this.elements.timeCurrent) this.elements.timeCurrent.textContent = formatDuration(cur);
+                if (this.elements.lyricsTimeCurrent) this.elements.lyricsTimeCurrent.textContent = formatDuration(cur);
+                if (this.elements.timeDuration) this.elements.timeDuration.textContent = formatDuration(dur);
+                if (this.elements.lyricsTimeDuration) this.elements.lyricsTimeDuration.textContent = formatDuration(dur);
+                if (typeof Lyrics !== 'undefined') Lyrics.syncToTime(cur);
+            }
+            return;
+        }
+
         if (!this.audio.duration) return;
 
         const percent = (this.audio.currentTime / this.audio.duration) * 100;
@@ -1595,6 +1940,12 @@ const Player = {
         // Pre-fetch next radio tracks when song is halfway through to ensure continuous lock-screen play
         if (this.audio.duration > 0 && (this.audio.currentTime / this.audio.duration) > 0.45) {
             this.checkAndPrefetchRadio(this.currentTrack);
+        }
+
+        // Gapless pre-buffer of the next queue track 12s before current track ends
+        const remaining = this.audio.duration - this.audio.currentTime;
+        if (remaining > 0 && remaining <= 12 && this.repeatMode !== 'one') {
+            this.prebufferNextTrack();
         }
 
         // Keep lock screen scrubber in sync with real-time playback
@@ -1649,18 +2000,132 @@ const Player = {
         this.updatePositionState();
     },
 
+    async prebufferNextTrack() {
+        if (typeof Providers !== 'undefined' && Providers.gaplessEnabled === false) return;
+        if (!this._standbyAudio || this.shuffleEnabled || this.activeEngine !== 'audio') return;
+        const nextIdx = this.queueIndex + 1 < this.queue.length
+            ? this.queueIndex + 1
+            : (this.repeatMode === 'all' && this.queue.length > 0 ? 0 : -1);
+        if (nextIdx < 0) return;
+
+        const nextTrack = this.queue[nextIdx];
+        const nextId = nextTrack?.id || nextTrack?.video_id;
+        if (!nextId || nextId.startsWith('am_') || this._prebufferedTrackId === nextId) return;
+
+        this._prebufferedTrackId = nextId;
+        try {
+            const url = await this.buildStreamUrl(nextTrack);
+            if (!url || this._prebufferedTrackId !== nextId) return;
+            if (typeof AudioDSP !== 'undefined' && (!AudioDSP.isMobile || AudioDSP.siug?.enabled)) {
+                AudioDSP.attachDeck(this._standbyAudio, Boolean(AudioDSP.siug?.enabled));
+            }
+            this._standbyAudio.src = url;
+            this._standbyAudio.load();
+        } catch (e) {
+            this._prebufferedTrackId = null;
+        }
+    },
+
+    async updateQualityBadge(track) {
+        const badge = this.elements.qualityBadge;
+        if (!badge) return;
+        if (!track) {
+            badge.textContent = '';
+            badge.classList.add('hidden');
+            return;
+        }
+        const localLabel = track.qualityLabel || track.quality_label;
+        if (localLabel) {
+            badge.textContent = localLabel;
+            badge.classList.remove('hidden');
+            return;
+        }
+        const vid = track.video_id || track.id;
+        if (!vid || vid.startsWith('local_') || vid.startsWith('ext_')) {
+            badge.classList.add('hidden');
+            return;
+        }
+        try {
+            const codec = this.getPreferredStreamCodec();
+            const qs = new URLSearchParams({ codec });
+            if (this._supportsAlac) qs.set('alac', '1');
+            if (track.stream_token) qs.set('st', track.stream_token);
+            const info = await API.get(`/api/stream/${encodeURIComponent(vid)}/info?${qs.toString()}`);
+            if (this.currentTrack?.video_id !== vid) return;
+            if (info && info.quality_label) {
+                badge.textContent = info.quality_label;
+                badge.classList.remove('hidden');
+            } else {
+                badge.classList.add('hidden');
+            }
+        } catch (e) {
+            badge.classList.add('hidden');
+        }
+    },
+
     onEnded() {
         if (this.repeatMode === 'one') {
             if (this.activeEngine === 'yt') {
                 YTBridge.seekTo(0);
                 YTBridge.resume();
+            } else if (this.activeEngine === 'musickit' && typeof MusicKitEngine !== 'undefined') {
+                MusicKitEngine.seekTo(0);
+                MusicKitEngine.resume();
             } else {
                 this.audio.currentTime = 0;
                 this.audio.play();
             }
-        } else {
-            this.next();
+            return;
         }
+
+        const nextIdx = this.queueIndex + 1 < this.queue.length
+            ? this.queueIndex + 1
+            : (this.repeatMode === 'all' && this.queue.length > 0 ? 0 : -1);
+        const nextTrack = nextIdx >= 0 ? this.queue[nextIdx] : null;
+        const nextId = nextTrack?.id || nextTrack?.video_id;
+
+        if (
+            !this.shuffleEnabled &&
+            this.activeEngine === 'audio' &&
+            nextTrack &&
+            nextId &&
+            this._prebufferedTrackId === nextId &&
+            this._standbyAudio &&
+            this._standbyAudio.readyState >= 3
+        ) {
+            const oldDeck = this.audio;
+            this.audio = this._standbyAudio;
+            this._standbyAudio = oldDeck;
+            this._prebufferedTrackId = null;
+
+            try {
+                oldDeck.pause();
+                oldDeck.removeAttribute('src');
+            } catch (e) {}
+
+            this.queueIndex = nextIdx;
+            const prevTrackId = this.currentTrack?.video_id;
+            nextTrack.video_id = nextId;
+            nextTrack.id = nextId;
+            this.currentTrack = nextTrack;
+            this.audio.volume = this.volume / 100;
+            this.updateTrackUI(nextTrack);
+            this.updateMediaSession(nextTrack);
+            this.updateQualityBadge(nextTrack);
+
+            this.audio.play().then(() => {
+                this.isPlaying = true;
+                this.onPlayState(true);
+                this.startPrecisionSyncLoop();
+                this.postPlayTracking(nextTrack, prevTrackId);
+                this.checkAndPrefetchRadio(nextTrack);
+            }).catch(() => {
+                this.play(nextTrack);
+            });
+            return;
+        }
+
+        this.next();
     },
 
     onPlayState(playing) {
@@ -1690,6 +2155,12 @@ const Player = {
         if (lyricsPlayBtn) {
             lyricsPlayBtn.innerHTML = `<i data-lucide="${playing ? 'pause' : 'play'}"></i>`;
             safeCreateIcons({ nodes: [lyricsPlayBtn] });
+        }
+
+        const siugPlayBtn = this.elements.siugPlayBtn;
+        if (siugPlayBtn) {
+            siugPlayBtn.innerHTML = `<i data-lucide="${playing ? 'pause' : 'play'}"></i>`;
+            safeCreateIcons({ nodes: [siugPlayBtn] });
         }
 
         // Show/hide animated waveform equalizer bars

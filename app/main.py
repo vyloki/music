@@ -55,6 +55,8 @@ async def lifespan(app: FastAPI):
     logger.info("🎵 Starting Wave Music App...")
     logger.info(f"   Version: {settings.app_version}")
     logger.info(f"   Debug: {settings.debug}")
+    if not settings.debug and settings.jwt_secret_key == "change-this-secret-key":
+        logger.warning("⚠️ SECURITY WARNING: JWT_SECRET_KEY is using the insecure default value! Set a strong random secret in .env.")
 
     # Connect to MongoDB
     try:
@@ -110,7 +112,7 @@ app.add_middleware(
 )
 
 # --- API Routes ---
-from app.routes import auth, search, stream, playlist, history, lyrics, recommendations, artists, songs, extract, cast
+from app.routes import auth, search, stream, playlist, history, lyrics, recommendations, artists, songs, extract, cast, providers
 app.include_router(auth.router)
 app.include_router(search.router)
 app.include_router(stream.router)
@@ -122,6 +124,7 @@ app.include_router(artists.router)
 app.include_router(songs.router)
 app.include_router(extract.router)
 app.include_router(cast.router)
+app.include_router(providers.router)
 
 # Health check endpoint (supports both GET and HEAD for Render / UptimeRobot / cron monitors)
 @app.api_route("/api/health", methods=["GET", "HEAD"], tags=["System"])
@@ -167,6 +170,9 @@ async def no_cache_static_middleware(request: Request, call_next):
         response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate, max-age=0"
         response.headers["Pragma"] = "no-cache"
         response.headers["Expires"] = "0"
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
     return response
 
 

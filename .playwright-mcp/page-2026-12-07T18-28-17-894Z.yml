@@ -1,0 +1,296 @@
+- generic [active] [ref=e1]:
+  - generic [ref=e4]:
+    - banner [ref=e5]:
+      - generic [ref=e11]:
+        - link "slice" [ref=e12] [cursor=pointer]:
+          - /url: /
+        - generic [ref=e21]:
+          - link "Savings account" [ref=e22] [cursor=pointer]:
+            - /url: /savings-account
+          - link "UPI credit card" [ref=e23] [cursor=pointer]:
+            - /url: /credit-card
+          - link "Business banking" [ref=e24] [cursor=pointer]:
+            - /url: /business-banking
+          - button "Open menu" [ref=e25] [cursor=pointer]: What we offer
+    - main [ref=e29]:
+      - generic [ref=e34]:
+        - generic:
+          - paragraph:
+            - generic: Do
+            - generic: right
+            - generic: by
+            - generic: the
+            - generic: money
+        - generic [ref=e35]:
+          - paragraph [ref=e36]: Simple, fast, intelligent banking
+          - generic [ref=e37]:
+            - paragraph [ref=e38]: Trusted by 20mn+ Indians
+            - button "Get slice" [ref=e39] [cursor=pointer]
+          - paragraph [ref=e40]: slice small finance bank is a scheduled commercial bank regulated by the Reserve Bank of India (RBI)
+      - generic [ref=e43]:
+        - generic:
+          - generic:
+            - button "Next story":
+              - generic [ref=e44] [cursor=pointer]
+              - generic:
+                - generic:
+                  - heading "Instant cashback with spark" [level=2]
+                  - paragraph: Get new deals every week on your favourite brands, no codes, no waiting, just instant cashback
+              - generic:
+                - generic:
+                  - generic:
+                    - button "Go to sparks offers":
+                      - generic: sparks offers
+                    - button "Go to Pay in 3":
+                      - generic: Pay in 3
+                    - button "Go to Rewards":
+                      - generic: Rewards
+        - generic:
+          - heading "Spend anywhere with UPI credit card" [level=2]
+          - paragraph: India's most flexible payment experience.Use credit wherever UPI is accepted online,offline, and everywhere in between.
+      - generic [ref=e61]:
+        - img "Grow Your Money" [ref=e64]
+        - generic [ref=e65]:
+          - heading "Grow your money, transparently" [level=2] [ref=e66]: Grow your money,transparently
+          - generic [ref=e68]:
+            - generic [ref=e69]:
+              - heading "No minimum balance" [level=3] [ref=e70]: No minimumbalance
+              - paragraph [ref=e71]: Zero balance savings account with no hiddenconditions or hidden charges.
+            - generic [ref=e72]:
+              - heading "Interest credited every day" [level=3] [ref=e73]: Interest creditedevery day
+              - generic [ref=e74]:
+                - generic:
+                  - generic:
+                    - generic:
+                      - img "Grow Your Money"
+              - paragraph [ref=e75]: Watch your balance grow every single day.Interest paid daily, not monthly or quarterly.
+            - generic [ref=e76]:
+              - heading "Linked to 100% repo-rate" [level=3] [ref=e77]: Linked to 100%repo-rate
+              - generic [ref=e79]:
+                - generic [ref=e80]:
+                  - heading "₹1,01,214" [level=2] [ref=e81]
+                  - paragraph [ref=e82]: Additional earnings in 5Y
+                - generic [ref=e83]:
+                  - generic [ref=e84]:
+                    - generic [ref=e85]:
+                      - paragraph [ref=e86]: Earn with slice
+                      - paragraph [ref=e87]: "@6% p.a."
+                    - generic [ref=e88]: ₹6,74,912
+                  - generic [ref=e89]:
+                    - generic [ref=e90]:
+                      - paragraph [ref=e91]: Traditional savings a/c
+                      - paragraph [ref=e92]: "@~2.75% p.a."
+                    - generic [ref=e93]: ₹5,73,697
+                - generic [ref=e94]:
+                  - generic:
+                    - paragraph: ₹5,00,000
+                  - slider [ref=e98]
+              - paragraph [ref=e99]: Your interest rate moves with RBI repo rate.Completely transparent, no hidden calculations.
+      - generic [ref=e101]:
+        - generic [ref=e102]:
+          - heading "Know where your money goes" [level=2] [ref=e103]: Know where yourmoney goes
+          - paragraph [ref=e104]: See exactly where your money flows, spot trends, and make informed decisions.
+        - generic [ref=e106]:
+          - generic [ref=e107]:
+            - img "Automatic categorization" [ref=e109]
+            - generic [aria-hidden]:
+              - generic:
+                - generic:
+                  - generic: Food & Dining
+                  - generic: Groceries
+                  - generic: Transfers
+                  - generic: Shopping
+                  - generic: Travel
+                  - generic: Transport
+                  - generic: Food & Dining
+                  - generic: Groceries
+                  - generic: Transfers
+                  - generic: Shopping
+                  - generic: Travel
+                  - generic: Transport
+                  - generic: Food & Dining
+                  - generic: Groceries
+                  - generic: Transfers
+                  - generic: Shopping
+                  - generic: Travel
+                  - generic: Transport
+                  - generic: Food & Dining
+                  - generic: Groceries
+                  - generic: Transfers
+                  - generic: Shopping
+                  - generic: Travel
+                  - generic: Transport
+                  - generic: Food & Dining
+                  - generic: Groceries
+                  - generic: Transfers
+                  - generic: Shopping
+                  - generic: Travel
+                  - generic: Transport
+                  - generic: Food & Dining
+                  - generic: Groceries
+                  - generic: Transfers
+                  - generic: Shopping
+                  - generic: Travel
+                  - generic: Transport
+            - generic [ref=e332]:
+              - heading "Automatic categorization" [level=4] [ref=e333]
+              - paragraph [ref=e334]: Every transaction is automatically sorted—food, transport, bills, shopping. See your spending at a glance.
+          - generic [ref=e335]:
+            - img "Monthly patterns" [ref=e337]
+            - generic [aria-hidden]:
+              - generic:
+                - generic:
+                  - generic:
+                    - generic:
+                      - generic:
+                        - paragraph: Food & Dining
+                        - paragraph: ₹6,464
+                      - generic: 37%
+                  - generic:
+                    - generic:
+                      - generic:
+                        - paragraph: Groceries
+                        - paragraph: ₹5,285
+                      - generic: 31%
+                  - generic:
+                    - generic:
+                      - generic:
+                        - paragraph: Transfers
+                        - paragraph: ₹1,600
+                      - generic: 9%
+            - generic [ref=e338]:
+              - heading "Monthly patterns" [level=4] [ref=e339]
+              - paragraph [ref=e340]: See exactly where your money flows, spot trends, and make informed decisions.
+          - generic [ref=e341]:
+            - img "Clear breakdowns" [ref=e343]
+            - generic [aria-hidden]:
+              - generic: AVG. ₹1.2L
+            - generic [ref=e344]:
+              - heading "Clear breakdowns" [level=4] [ref=e345]
+              - paragraph [ref=e346]: Visual charts and simple summaries that make sense. No confusing graphs or data overload.
+      - generic [ref=e355]:
+        - heading "A safe space for your money" [level=2] [ref=e356]
+        - paragraph [ref=e357]: We're here to support you and keep your money protected, always. Backed by intelligent systems, secure infrastructure, and round-the-clock monitoring.
+        - paragraph [ref=e358]: No fine print. Just simple, fast, intelligent banking.
+        - link "Learn more about safety" [ref=e359] [cursor=pointer]:
+          - /url: /safety
+          - text: Learn more
+      - generic [ref=e361]:
+        - img "Customer support" [ref=e364]
+        - heading "Customer support only when you need it" [level=2] [ref=e365]: Customer supportonly when you need it
+        - generic [ref=e366]:
+          - paragraph [ref=e372]: No spam calls
+          - paragraph [ref=e380]: 24/7 access customer support
+      - generic [ref=e382]:
+        - img "Footer" [ref=e384]
+        - generic:
+          - generic: Optimization
+          - generic: Growth
+          - generic: Savings
+          - generic: Security
+          - generic: Credit card
+        - generic [ref=e385]:
+          - generic [ref=e386]:
+            - generic [ref=e387]:
+              - heading "Join the new age of banking!" [level=2] [ref=e388]
+              - button "Get slice" [ref=e389] [cursor=pointer]
+            - img "QR Code" [ref=e392]
+          - generic [ref=e393]:
+            - generic [ref=e394]:
+              - paragraph [ref=e395]: slice small finance bank ltd
+              - paragraph [ref=e397]: "Corporate office address: No. 9 Ashford Park View, 80 ft Road, Koramangala, 3rd Block, Bangalore, Karnataka, 560034"
+              - paragraph [ref=e398]: Contact us
+              - generic [ref=e399]:
+                - link "08048329999/ 1800-121-1905" [ref=e400] [cursor=pointer]:
+                  - /url: tel:08048329999
+                - link "help@slice.bank.in" [ref=e401] [cursor=pointer]:
+                  - /url: mailto:help@slice.bank.in
+            - generic [ref=e402]:
+              - paragraph [ref=e403]: Important links
+              - list [ref=e404]:
+                - listitem [ref=e405]:
+                  - link "Privacy" [ref=e406] [cursor=pointer]:
+                    - /url: /privacy
+                - listitem [ref=e407]:
+                  - link "Terms of services" [ref=e408] [cursor=pointer]:
+                    - /url: /terms-of-services
+                - listitem [ref=e409]:
+                  - link "Disclaimer" [ref=e410] [cursor=pointer]:
+                    - /url: /disclaimer
+                - listitem [ref=e411]:
+                  - link "Safety and security" [ref=e412] [cursor=pointer]:
+                    - /url: /safety
+                - listitem [ref=e413]:
+                  - link "Regulatory disclosures" [ref=e414] [cursor=pointer]:
+                    - /url: /regulatory
+                - listitem [ref=e415]:
+                  - link "Customer service" [ref=e416] [cursor=pointer]:
+                    - /url: /customer-service
+                - listitem [ref=e417]:
+                  - link "Rates and pricing" [ref=e418] [cursor=pointer]:
+                    - /url: /rates-and-pricing
+                - listitem [ref=e419]:
+                  - link "Policies" [ref=e420] [cursor=pointer]:
+                    - /url: /policy
+                - listitem [ref=e421]:
+                  - link "Product information" [ref=e422] [cursor=pointer]:
+                    - /url: /product-information
+                - listitem [ref=e423]:
+                  - link "Online banking (NESFB)" [ref=e424] [cursor=pointer]:
+                    - /url: /online-banking
+            - generic [ref=e425]:
+              - paragraph [ref=e426]: Company
+              - list [ref=e427]:
+                - listitem [ref=e428]:
+                  - link "Careers" [ref=e429] [cursor=pointer]:
+                    - /url: /careers
+                - listitem [ref=e430]:
+                  - link "Open positions" [ref=e431] [cursor=pointer]:
+                    - /url: /careers/open-positions
+                - listitem [ref=e432]:
+                  - link "Help center" [ref=e433] [cursor=pointer]:
+                    - /url: https://help.slice.bank.in
+                - listitem [ref=e434]:
+                  - link "Contact us" [ref=e435] [cursor=pointer]:
+                    - /url: /contact-us
+                - listitem [ref=e436]:
+                  - link "Report vulnerability" [ref=e437] [cursor=pointer]:
+                    - /url: /report-vulnerability
+                - listitem [ref=e438]:
+                  - link "Report fraud" [ref=e439] [cursor=pointer]:
+                    - /url: /beware-of-fraud
+                - listitem [ref=e440]:
+                  - link "Press" [ref=e441] [cursor=pointer]:
+                    - /url: /press
+                - listitem [ref=e442]:
+                  - link "About Us" [ref=e443] [cursor=pointer]:
+                    - /url: /about-us
+            - generic [ref=e444]:
+              - generic [ref=e445]:
+                - paragraph [ref=e446]: Connect with us
+                - list [ref=e447]:
+                  - listitem [ref=e448]:
+                    - link "twitter-v2" [ref=e449] [cursor=pointer]:
+                      - /url: https://x.com/slicebank
+                  - listitem [ref=e453]:
+                    - link "linkedin-v2" [ref=e454] [cursor=pointer]:
+                      - /url: https://www.linkedin.com/company/sliceit/mycompany/
+                  - listitem [ref=e461]:
+                    - link "facebook-v2" [ref=e462] [cursor=pointer]:
+                      - /url: https://www.facebook.com/sliceitt/
+                  - listitem [ref=e467]:
+                    - link "instagram-v2" [ref=e468] [cursor=pointer]:
+                      - /url: https://www.instagram.com/slicebank_/
+                  - listitem [ref=e473]:
+                    - link "reddit" [ref=e474] [cursor=pointer]:
+                      - /url: https://www.reddit.com/user/slicebank/
+              - generic [ref=e478]:
+                - paragraph [ref=e479]: © slice small finance bank ltd. All Rights Reserved.
+                - paragraph [ref=e480]: 256 Bit SSL Security
+                - list [ref=e481]:
+                  - listitem [ref=e482]:
+                    - link [ref=e483] [cursor=pointer]:
+                      - /url: https://www.sisainfosec.com/certificate.php?number=42499825791571885090&type=pcidss
+                      - img "SISA PCI DSS Certified" [ref=e484]
+                  - listitem [ref=e485]
+  - alert [ref=e496]

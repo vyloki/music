@@ -1,16 +1,24 @@
 <!DOCTYPE html>
-<html lang="en" data-theme="dark" data-astryx-theme="neutral">
+<html lang="en" data-theme="light" data-astryx-theme="neutral">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <meta name="description" content="Wave — Your Personal Music Streaming App. Search, play, and discover music from around the world.">
-    <meta name="theme-color" content="#000000">
+    <meta name="theme-color" content="#fff9fc">
     <meta name="mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="default">
     <meta name="apple-mobile-web-app-title" content="Wave">
 
     <title>Wave — Music</title>
+    <script>
+        try {
+            if (localStorage.getItem('wave_theme') === 'dark') {
+                document.documentElement.setAttribute('data-theme', 'dark');
+                document.querySelector('meta[name="theme-color"]')?.setAttribute('content', '#09060c');
+            }
+        } catch (e) {}
+    </script>
 
     <!-- Google Fonts — Anthropic Claude Editorial Typography -->
     <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -26,15 +34,15 @@
     <link rel="icon" type="image/png" href="/static/icons/icon-192.png">
 
     <!-- Astryx Design System (Fonts, Reset, Core Base, Theme Neutral) -->
-    <link rel="stylesheet" href="/static/css/astryx/fonts.css?v=14.0">
-    <link rel="stylesheet" href="/static/css/astryx/reset.css?v=14.0">
-    <link rel="stylesheet" href="/static/css/astryx/astryx.css?v=14.0">
-    <link rel="stylesheet" href="/static/css/astryx/theme-neutral.css?v=14.0">
+    <link rel="stylesheet" href="/static/css/astryx/fonts.css?v=15.0">
+    <link rel="stylesheet" href="/static/css/astryx/reset.css?v=15.0">
+    <link rel="stylesheet" href="/static/css/astryx/astryx.css?v=15.0">
+    <link rel="stylesheet" href="/static/css/astryx/theme-neutral.css?v=15.0">
 
     <!-- Wave App Stylesheets -->
-    <link rel="stylesheet" href="/static/css/index.css?v=14.0">
-    <link rel="stylesheet" href="/static/css/player.css?v=14.0">
-    <link rel="stylesheet" href="/static/css/animations.css?v=14.0">
+    <link rel="stylesheet" href="/static/css/index.css?v=15.0">
+    <link rel="stylesheet" href="/static/css/player.css?v=15.0">
+    <link rel="stylesheet" href="/static/css/animations.css?v=15.0">
 </head>
 <body>
     <!-- ============================== -->
@@ -143,12 +151,109 @@
     </div>
 
     <!-- ============================== -->
+    <!--  AUDIO & LOSSLESS SETTINGS     -->
+    <!-- ============================== -->
+    <div id="audio-settings-modal" class="modal-overlay hidden">
+        <div class="modal-card modal-card-wide">
+            <div class="modal-header">
+                <h2>Audio Quality &amp; Lossless Sources</h2>
+                <button type="button" class="btn-icon" id="btn-close-audio-settings" title="Close">
+                    <i data-lucide="x"></i>
+                </button>
+            </div>
+            <div class="audio-settings-body">
+                <!-- Streaming & Gapless -->
+                <div class="settings-section">
+                    <div class="settings-row">
+                        <label for="audio-codec-select">Streaming Codec</label>
+                        <select id="audio-codec-select" class="settings-select">
+                            <option value="auto">Auto (Opus / AAC Best)</option>
+                            <option value="opus">Prefer Opus (Desktop / Android)</option>
+                            <option value="aac">Prefer AAC (iOS / Safari)</option>
+                        </select>
+                    </div>
+                    <label class="settings-toggle-row">
+                        <span>Gapless Pre-Buffering (Dual-Deck)</span>
+                        <input type="checkbox" id="audio-gapless-toggle" checked>
+                    </label>
+                    <label class="settings-toggle-row">
+                        <span>Dark Mode</span>
+                        <input type="checkbox" id="settings-dark-mode-toggle">
+                    </label>
+                </div>
+
+                <!-- Desktop Audiophile DSP -->
+                <div class="settings-section" id="audio-dsp-section">
+                    <div class="settings-section-title">Audiophile DSP Engine</div>
+                    <label class="settings-toggle-row">
+                        <span>Enable Studio DSP (Off = Bit-Perfect Bypass)</span>
+                        <input type="checkbox" id="audio-dsp-toggle" checked>
+                    </label>
+                    <label class="settings-toggle-row">
+                        <span>Loudness Normalization (-1 dB Headroom)</span>
+                        <input type="checkbox" id="audio-norm-toggle" checked>
+                    </label>
+                    <div class="settings-row">
+                        <label for="audio-eq-preset">10-Band EQ Preset</label>
+                        <select id="audio-eq-preset" class="settings-select">
+                            <option value="flat">Flat (Reference)</option>
+                            <option value="studio">Studio</option>
+                            <option value="acoustic">Acoustic</option>
+                            <option value="bass">Bass Boost</option>
+                            <option value="vocal">Vocal Clarity</option>
+                            <option value="custom">Custom</option>
+                        </select>
+                    </div>
+                    <div class="eq-sliders-grid" id="audio-eq-sliders"></div>
+                </div>
+
+                <!-- Self-Hosted Lossless Servers -->
+                <div class="settings-section">
+                    <div class="settings-section-title">Self-Hosted Lossless (Navidrome / Jellyfin / Plex)</div>
+                    <div id="provider-servers-list" class="provider-servers-list"></div>
+                    <form id="provider-add-form" class="provider-add-form">
+                        <div class="provider-form-grid">
+                            <select id="provider-type-select" class="settings-select" aria-label="Server type">
+                                <option value="navidrome">Navidrome / Subsonic</option>
+                                <option value="jellyfin">Jellyfin</option>
+                                <option value="plex">Plex</option>
+                            </select>
+                            <input type="text" id="provider-name-input" placeholder="Server Name (e.g. Home FLAC)" required maxlength="80">
+                            <input type="url" id="provider-url-input" placeholder="https://music.example.com or http://192.168.1.10:4533" required>
+                            <input type="text" id="provider-username-input" placeholder="Username (Navidrome/Subsonic)">
+                            <input type="password" id="provider-secret-input" placeholder="Password or API / Plex Token" required>
+                        </div>
+                        <button type="submit" class="btn btn-primary btn-sm" id="btn-provider-submit">Connect Lossless Server</button>
+                    </form>
+                </div>
+
+                <!-- Optional Apple MusicKit JS -->
+                <div class="settings-section">
+                    <div class="settings-section-title">Apple MusicKit JS (Optional Hybrid)</div>
+                    <p class="provider-hint" id="musickit-status-text">Checking Apple MusicKit availability...</p>
+                    <button type="button" class="btn btn-secondary btn-sm" id="btn-musickit-connect">Connect Apple Music</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- ============================== -->
     <!--        MAIN APP LAYOUT         -->
     <!-- ============================== -->
     <div id="app" class="app-layout">
 
         <!-- Sidebar Navigation (Desktop Left / Mobile Bottom Nav) -->
         <nav id="sidebar" class="sidebar">
+            <div class="sidebar-brand">
+                <div class="brand-icon">
+                    <svg viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg">
+                        <circle cx="24" cy="24" r="22" stroke="currentColor" stroke-width="2.5"/>
+                        <path d="M18 14C18 14 30 20 30 24C30 28 18 34 18 34" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
+                    </svg>
+                </div>
+                <span class="brand-name">wave</span>
+            </div>
+
             <div class="sidebar-header-row">
                 <button type="button" class="sidebar-home-btn active" id="sidebar-home-btn" title="Home">
                     <i data-lucide="home" class="sidebar-lib-icon"></i>
@@ -158,20 +263,10 @@
                     <i data-lucide="search" class="sidebar-lib-icon"></i>
                     <span class="sidebar-lib-heading">Search</span>
                 </button>
-                <button type="button" class="sidebar-nav-btn" id="sidebar-library-btn" title="Your Library">
+                <button type="button" class="sidebar-nav-btn" id="sidebar-library-btn" title="Library">
                     <i data-lucide="library" class="sidebar-lib-icon"></i>
-                    <span class="sidebar-lib-heading">Your Library</span>
+                    <span class="sidebar-lib-heading">Library</span>
                 </button>
-            </div>
-
-            <div class="sidebar-brand">
-                <div class="brand-icon">
-                    <svg viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg">
-                        <circle cx="24" cy="24" r="22" stroke="currentColor" stroke-width="2"/>
-                        <path d="M18 14C18 14 30 20 30 24C30 28 18 34 18 34" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
-                    </svg>
-                </div>
-                <span class="brand-name">Wave</span>
             </div>
 
             <ul class="nav-menu">
@@ -186,10 +281,6 @@
                 <li class="nav-item" data-page="library">
                     <i data-lucide="library"></i>
                     <span>Library</span>
-                </li>
-                <li class="nav-item" data-page="extract">
-                    <i data-lucide="link-2"></i>
-                    <span>Link</span>
                 </li>
                 <li class="nav-item" id="mobile-nav-profile" data-page="profile">
                     <i data-lucide="user"></i>
@@ -212,6 +303,14 @@
                         <div class="profile-dropdown-header">
                             <span class="user-name" id="user-display-name">Guest</span>
                         </div>
+                        <button type="button" class="profile-dropdown-item" id="btn-dropdown-theme" title="Switch Theme" role="menuitem">
+                            <i data-lucide="sun-moon"></i>
+                            <span id="dropdown-theme-label">Dark Mode</span>
+                        </button>
+                        <button type="button" class="profile-dropdown-item" id="btn-open-audio-settings" title="Audio &amp; Lossless" role="menuitem">
+                            <i data-lucide="sliders-horizontal"></i>
+                            <span>Audio &amp; Lossless</span>
+                        </button>
                         <button type="button" class="profile-dropdown-item" id="btn-logout" title="Logout" role="menuitem">
                             <i data-lucide="log-out"></i>
                             <span>Logout</span>
@@ -228,10 +327,14 @@
         <main id="main-content" class="main-content">
             <!-- ===== HOME PAGE ===== -->
             <section id="page-home" class="page active">
-                <div class="page-header">
-                    <div>
+                <div class="hero-stage">
+                    <div class="hero-stage-inner">
                         <h1 class="page-title">Good <span id="greeting-time">day</span></h1>
                         <p class="page-subtitle">Discover and play your favorite songs worldwide</p>
+                        <div class="hero-glass-cta">
+                            <span class="hero-glass-cta-text">Evening Vibes • Curated for right now</span>
+                            <button type="button" class="btn-hero-pill" id="btn-hero-play-mix" onclick="document.getElementById('btn-mood-play-all')?.click()">Play Mix</button>
+                        </div>
                     </div>
                 </div>
 
@@ -241,7 +344,7 @@
                 </div>
 
                 <!-- Recently Played -->
-                <div class="section" id="section-recent">
+                <div class="section glass-section" id="section-recent">
                     <div class="section-header-row">
                         <h2 class="section-title">Recently Played</h2>
                     </div>
@@ -254,7 +357,7 @@
                 </div>
 
                 <!-- Popular Artists -->
-                <div class="section" id="section-artists">
+                <div class="section glass-section" id="section-artists">
                     <div class="section-header-row">
                         <h2 class="section-title">Popular Artists</h2>
                     </div>
@@ -264,7 +367,7 @@
                 </div>
 
                 <!-- Contextual Time-of-Day Mood Mix -->
-                <div class="section" id="section-mood">
+                <div class="section glass-section" id="section-mood">
                     <div class="section-header-row">
                         <div>
                             <h2 class="section-title" id="mood-title">Evening Vibes</h2>
@@ -283,11 +386,11 @@
                 </div>
 
                 <!-- Made For You Personalized Mix -->
-                <div class="section" id="section-for-you">
+                <div class="section glass-section" id="section-for-you">
                     <div class="section-header-row">
                         <div>
                             <h2 class="section-title">Made For You</h2>
-                            <p class="section-subtitle">Based on your favorite artists & vibes</p>
+                            <p class="section-subtitle">Based on your favorite artists &amp; vibes</p>
                         </div>
                         <button class="btn-text" id="btn-foryou-play-all">Play All</button>
                     </div>
@@ -302,7 +405,7 @@
                 </div>
 
                 <!-- Trending Hits -->
-                <div class="section" id="section-trending">
+                <div class="section glass-section" id="section-trending">
                     <div class="section-header-row">
                         <h2 class="section-title">Trending Hits</h2>
                         <button class="btn-text" onclick="loadCategoryTracks('trending')">See all</button>
@@ -318,7 +421,7 @@
                 </div>
 
                 <!-- Telugu Hits -->
-                <div class="section" id="section-telugu">
+                <div class="section glass-section" id="section-telugu">
                     <div class="section-header-row">
                         <h2 class="section-title">Telugu Hits</h2>
                         <button class="btn-text" onclick="loadCategoryTracks('telugu')">See all</button>
@@ -334,7 +437,7 @@
                 </div>
 
                 <!-- Bollywood Romance -->
-                <div class="section" id="section-hindi">
+                <div class="section glass-section" id="section-hindi">
                     <div class="section-header-row">
                         <h2 class="section-title">Bollywood Hits</h2>
                         <button class="btn-text" onclick="loadCategoryTracks('hindi')">See all</button>
@@ -350,7 +453,7 @@
                 </div>
 
                 <!-- Global Pop -->
-                <div class="section" id="section-english">
+                <div class="section glass-section" id="section-english">
                     <div class="section-header-row">
                         <h2 class="section-title">Global Hits</h2>
                         <button class="btn-text" onclick="loadCategoryTracks('english')">See all</button>
@@ -366,7 +469,7 @@
                 </div>
 
                 <!-- Chill & Lo-Fi -->
-                <div class="section" id="section-lofi">
+                <div class="section glass-section" id="section-lofi">
                     <div class="section-header-row">
                         <h2 class="section-title">Chill & Lo-Fi Beats</h2>
                         <button class="btn-text" onclick="loadCategoryTracks('lofi')">See all</button>
@@ -444,6 +547,9 @@
                         <h1 class="page-title">Your Library</h1>
                         <p class="page-subtitle">Your playlists, liked songs, and listening history</p>
                     </div>
+                    <button type="button" class="btn btn-ghost btn-sm" id="btn-library-lossless-settings">
+                        Audio &amp; Lossless
+                    </button>
                 </div>
 
                 <div class="library-tabs">
@@ -789,6 +895,7 @@
 
                 <!-- Extra Controls (Right) -->
                 <div class="player-extra">
+                    <span class="badge player-quality-badge hidden" id="player-quality-badge"></span>
                     <span class="time-display">
                         <span id="time-current">0:00</span>
                         <span class="time-sep">/</span>
@@ -799,6 +906,9 @@
                     </button>
                     <button class="btn-icon" id="btn-lyrics" title="Song Lyrics">
                         <i data-lucide="quote"></i>
+                    </button>
+                    <button class="btn-icon" id="btn-siug" title="Siug Mode (Sing Along)">
+                        <i data-lucide="mic"></i>
                     </button>
                     <button class="btn-icon" id="btn-queue" title="Queue">
                         <i data-lucide="list-music"></i>
@@ -844,6 +954,7 @@
                 <span id="lyrics-artist">Artist</span>
             </div>
             <div class="lyrics-header-actions">
+                <button type="button" class="btn-siug-pill" id="btn-siug-mode" title="Toggle Siug Sing-Along Mode" aria-pressed="false">Siug</button>
                 <span class="badge" id="lyrics-badge">Lyrics</span>
             </div>
         </div>
@@ -878,6 +989,30 @@
             </div>
             <div class="lyrics-content" id="lyrics-content">
                 <p class="lyrics-placeholder">Play a song to view lyrics</p>
+            </div>
+        </div>
+
+        <!-- Siug (Sing-Along / Karaoke) Minimal Control Bar -->
+        <div class="siug-control-bar hidden" id="siug-control-bar">
+            <div class="siug-status-row">
+                <span class="siug-status-label" id="siug-status-label">Siug Active — Vocals Suppressed</span>
+                <span class="siug-countdown hidden" id="siug-countdown"></span>
+            </div>
+            <div class="siug-controls-row">
+                <button type="button" class="btn-icon siug-play-btn" id="btn-siug-play" title="Play / Pause">
+                    <i data-lucide="play" id="icon-siug-play"></i>
+                </button>
+                <label class="siug-guide-control" for="siug-vocal-guide">
+                    <span class="siug-guide-label">Vocal Guide</span>
+                    <input type="range" id="siug-vocal-guide" class="siug-guide-slider" min="0" max="45" value="0" step="1">
+                    <span class="siug-guide-val" id="siug-vocal-guide-val">0%</span>
+                </label>
+                <button type="button" class="siug-chip-btn active" id="btn-siug-deep" aria-pressed="true" title="Toggle Deep Vocal Isolation">Deep Cut</button>
+                <div class="siug-sync-group" role="group" aria-label="Lyrics Timing Trim">
+                    <button type="button" class="siug-chip-btn" id="btn-siug-sync-minus" title="Lyrics earlier by 0.2s">-0.2s</button>
+                    <button type="button" class="siug-chip-btn" id="btn-siug-sync-plus" title="Lyrics later by 0.2s">+0.2s</button>
+                </div>
+                <button type="button" class="siug-chip-btn siug-exit-btn" id="btn-siug-exit" title="Exit Siug Mode">Exit Siug</button>
             </div>
         </div>
 
@@ -944,6 +1079,10 @@
 
                 <!-- Action Items List -->
                 <div class="lyrics-sheet-actions">
+                    <button class="lyrics-sheet-item" id="lyrics-sheet-siug">
+                        <i data-lucide="mic"></i>
+                        <span id="lyrics-sheet-siug-text">Siug Mode: Off</span>
+                    </button>
                     <button class="lyrics-sheet-item" id="lyrics-sheet-queue">
                         <i data-lucide="list-music"></i>
                         <span id="lyrics-sheet-queue-text">View Queue / Up Next</span>
@@ -999,15 +1138,18 @@
             caches.keys().then((keys) => keys.forEach((k) => caches.delete(k)));
         }
     </script>
-    <script src="/static/js/app.js?v=14.0"></script>
-    <script src="/static/js/auth.js?v=14.0"></script>
-    <script src="/static/js/player.js?v=14.0"></script>
-    <script src="/static/js/library.js?v=14.0"></script>
-    <script src="/static/js/extract.js?v=14.0"></script>
-    <script src="/static/js/lyrics.js?v=14.0"></script>
-    <script src="/static/js/local_import.js?v=14.0"></script>
-    <script src="/static/js/visualizer.js?v=14.0"></script>
-    <script src="/static/js/cast.js?v=14.0"></script>
+    <script src="/static/js/app.js?v=15.0"></script>
+    <script src="/static/js/auth.js?v=15.0"></script>
+    <script src="/static/js/audio_dsp.js?v=15.0"></script>
+    <script src="/static/js/musickit_engine.js?v=15.0"></script>
+    <script src="/static/js/providers.js?v=15.0"></script>
+    <script src="/static/js/player.js?v=15.0"></script>
+    <script src="/static/js/library.js?v=15.0"></script>
+    <script src="/static/js/extract.js?v=15.0"></script>
+    <script src="/static/js/lyrics.js?v=15.0"></script>
+    <script src="/static/js/local_import.js?v=15.0"></script>
+    <script src="/static/js/visualizer.js?v=15.0"></script>
+    <script src="/static/js/cast.js?v=15.0"></script>
 
     <script>
         document.addEventListener('DOMContentLoaded', () => {

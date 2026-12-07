@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import random
+import secrets
 import socket
 import ssl
 import struct
@@ -1062,6 +1062,13 @@ async def send_dlna_command(device_id: str, action: str, payload: Optional[Dict[
     if not target_url:
         return {"ok": False, "error": "Target DLNA control URL unavailable"}
 
+    from urllib.parse import urlparse
+    parsed_target = urlparse(target_url)
+    if parsed_target.scheme not in ("http", "https") or not parsed_target.hostname:
+        return {"ok": False, "error": "Invalid DLNA control URL"}
+    if parsed_target.hostname in ("localhost", "127.0.0.1", "::1"):
+        return {"ok": False, "error": "Refusing loopback DLNA control URL"}
+
     envelope = (
         '<?xml version="1.0" encoding="utf-8"?>'
         '<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" '
@@ -1088,7 +1095,8 @@ async def send_dlna_command(device_id: str, action: str, payload: Optional[Dict[
 
         return {"ok": True, "action": soap_action}
     except Exception as e:
-        return {"ok": False, "error": str(e)}
+        logger.debug(f"DLNA SOAP command error ({soap_action}): {e}")
+        return {"ok": False, "error": f"DLNA {soap_action} failed"}
 
 
 async def discover_lan_devices(force: bool = False) -> List[Dict[str, Any]]:
@@ -1164,10 +1172,10 @@ class WaveConnectHub:
 
     def _generate_pair_code(self) -> str:
         for _ in range(30):
-            code = f"{random.randint(1000, 9999)}"
+            code = f"{1000 + secrets.randbelow(9000)}"
             if code not in self._code_index:
                 return code
-        return f"{random.randint(10000, 99999)}"
+        return f"{10000 + secrets.randbelow(90000)}"
 
     async def register(
         self,

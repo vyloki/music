@@ -114,12 +114,12 @@ async def send_cast_command(req: CastCommandRequest):
 @router.websocket("/ws")
 async def cast_websocket(
     websocket: WebSocket,
-    device_id: Optional[str] = Query(default=None),
-    name: str = Query(default="Wave Player"),
-    device_type: str = Query(default="computer"),
-    role: str = Query(default="both"),
-    room: str = Query(default="default"),
-    code: Optional[str] = Query(default=None),
+    device_id: Optional[str] = Query(default=None, max_length=128),
+    name: str = Query(default="Wave Player", max_length=64),
+    device_type: str = Query(default="computer", max_length=32),
+    role: str = Query(default="both", max_length=32),
+    room: str = Query(default="default", max_length=64),
+    code: Optional[str] = Query(default=None, max_length=16),
 ):
     """Real-time Wave Connect WebSocket channel for TV/desktop/mobile device discovery & sync."""
     await websocket.accept()

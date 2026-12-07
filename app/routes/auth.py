@@ -24,6 +24,7 @@ from app.utils.security import (
     create_refresh_token,
     decode_token,
     get_current_user,
+    validate_safe_id,
 )
 from app.services.youtube_service import get_video_info
 from app.config import settings
@@ -73,6 +74,12 @@ async def register(data: UserRegister, db=Depends(get_db)):
     - Hashes password with bcrypt
     - Returns JWT access + refresh tokens
     """
+    if db is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Database service unavailable",
+        )
+
     # Check if email already exists
     existing_email = await db.users.find_one({"email": data.email})
     if existing_email:
@@ -146,6 +153,12 @@ async def login(data: UserLogin, db=Depends(get_db)):
     Authenticate a user with email and password.
     Returns JWT access + refresh tokens on success.
     """
+    if db is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Database service unavailable",
+        )
+
     # Find user by email
     user = await db.users.find_one({"email": data.email})
     if not user:
@@ -186,6 +199,12 @@ async def refresh_token(data: RefreshTokenRequest, db=Depends(get_db)):
     Use a valid refresh token to get a new access token.
     Rotates the refresh token and invalidates the previous one.
     """
+    if db is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Database service unavailable",
+        )
+
     # Decode the refresh token
     payload = decode_token(data.refresh_token)
 
@@ -253,16 +272,19 @@ async def logout(data: Optional[RefreshTokenRequest] = None, db=Depends(get_db))
     """Revoke refresh token on sign out."""
     if data and data.refresh_token and db is not None:
         try:
-            await db.revoked_tokens.update_one(
-                {"token": data.refresh_token},
-                {
-                    "$set": {
-                        "token": data.refresh_token,
-                        "revoked_at": datetime.now(timezone.utc),
-                    }
-                },
-                upsert=True,
-            )
+            payload = decode_token(data.refresh_token)
+            if payload.get("type") == "refresh":
+                await db.revoked_tokens.update_one(
+                    {"token": data.refresh_token},
+                    {
+                        "$set": {
+                            "token": data.refresh_token,
+                            "user_id": payload.get("sub"),
+                            "revoked_at": datetime.now(timezone.utc),
+                        }
+                    },
+                    upsert=True,
+                )
         except Exception:
             pass
     return MessageResponse(message="Successfully signed out")
@@ -338,10 +360,18 @@ async def toggle_like(
     db=Depends(get_db)
 ):
     """Toggle like/unlike on a track with full track metadata preservation."""
+    video_id = validate_safe_id(video_id, "video_id")
+    if db is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Database service unavailable",
+        )
+
     liked_tracks = user.get("liked_tracks", [])
     liked_songs = user.get("liked_songs", [])
     user_id_str = str(user["_id"])
-    track_data = body.get("track") if (body and isinstance(body, dict)) else None
+    raw_track = body.get("track") if (body and isinstance(body, dict)) else None
+    track_data = raw_track if isinstance(raw_track, dict) else None
 
     is_currently_liked = (
         video_id in liked_tracks or
@@ -392,17 +422,19 @@ async def toggle_like(
                     if stream_cached:
                         track_data = stream_cached
 
-            title = (track_data.get("title") or track_data.get("track_name") or "Liked Song") if track_data else "Liked Song"
-            artist = (track_data.get("artist") or "") if track_data else ""
-            movie = (track_data.get("movie") or "") if track_data else ""
-            language = (track_data.get("language") or "") if track_data else ""
-            thumbnail = (track_data.get("thumbnail") or track_data.get("album_art") or "") if track_data else ""
-            duration = int((track_data.get("duration") or 0)) if track_data else 0
+            title = str((track_data.get("title") or track_data.get("track_name") or "Liked Song") if track_data else "Liked Song")[:300]
+            artist = str((track_data.get("artist") or "") if track_data else "")[:200]
+            movie = str((track_data.get("movie") or "") if track_data else "")[:200]
+            language = str((track_data.get("language") or "") if track_data else "")[:64]
+            thumbnail = str((track_data.get("thumbnail") or track_data.get("album_art") or "") if track_data else "")[:512]
+            try:
+                duration = max(0, int((track_data.get("duration") or 0))) if track_data else 0
+            except (TypeError, ValueError):
+                duration = 0
             is_extracted = bool(track_data.get("is_extracted") or video_id.startswith("ext_")) if track_data else video_id.startswith("ext_")
-            platform = (track_data.get("platform") or "YouTube") if track_data else "YouTube"
+            platform = str((track_data.get("platform") or "YouTube") if track_data else "YouTube")[:64]
 
-            song_doc = {
-                "user_id": user_id_str,
+            sanitized_track = {
                 "video_id": video_id,
                 "title": title,
                 "track_name": title,
@@ -414,17 +446,12 @@ async def toggle_like(
                 "duration": duration,
                 "is_extracted": is_extracted,
                 "platform": platform,
-                "track": track_data or {
-                    "video_id": video_id,
-                    "title": title,
-                    "artist": artist,
-                    "movie": movie,
-                    "language": language,
-                    "thumbnail": thumbnail,
-                    "duration": duration,
-                    "is_extracted": is_extracted,
-                    "platform": platform
-                },
+            }
+
+            song_doc = {
+                "user_id": user_id_str,
+                **sanitized_track,
+                "track": sanitized_track,
                 "liked_at": datetime.now(timezone.utc),
             }
 
@@ -450,6 +477,12 @@ async def unlike_track(
     Unlike a track using standard DELETE REST method.
     Pulls track from user's liked collections using $pull and removes from liked_songs.
     """
+    video_id = validate_safe_id(video_id, "video_id")
+    if db is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Database service unavailable",
+        )
     user_id_str = str(user["_id"])
     if db is not None:
         await db.users.update_one(

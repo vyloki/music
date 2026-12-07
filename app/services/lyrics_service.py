@@ -223,13 +223,17 @@ def calculate_auto_sync_offset(
     video_dur: float = 0.0,
     lrc_dur: float = 0.0,
     first_line_time: float = 0.0,
+    is_art_track: bool = False,
 ) -> float:
     """
     Wave Auto-Sync Model:
-    Automatically detects channel intro bumpers (e.g. Saregama, Aditya Music, Sun Pictures, T-Series)
-    and duration discrepancies between YouTube official music videos and studio album tracks.
-    Returns the exact seconds to shift lyric timestamps forward so singing perfectly synchronizes.
+    Studio Art Tracks (YouTube Music / lossless masters) get 0.0s exact sync because they have
+    no channel intro logo ads or movie dialogues.
+    Fallback YouTube videos automatically detect channel intro bumpers and opening-scene deltas.
     """
+    if is_art_track:
+        return 0.0
+
     text = f"{uploader or ''} {channel or ''} {title or ''}".lower()
 
     # 1. Check duration delta if both durations are available
@@ -323,6 +327,7 @@ async def fetch_web_lyrics(
     duration: int = 0,
     channel: str = "",
     uploader: str = "",
+    is_art_track: bool = False,
 ) -> Optional[dict]:
     """
     Multi-source fallback scraper for authentic localized lyrics (Paatly, BharatLyrics, TeluguLyrics).
@@ -373,6 +378,7 @@ async def fetch_web_lyrics(
                                     video_dur=float(duration),
                                     lrc_dur=float(duration),
                                     first_line_time=1.0,
+                                    is_art_track=is_art_track,
                                 )
                                 # Generate pacing timestamps across duration
                                 dur_val = float(duration) if duration > 0 else 210.0
@@ -409,6 +415,7 @@ async def get_lyrics(
     video_id: str = "",
     channel: str = "",
     uploader: str = "",
+    is_art_track: bool = False,
 ) -> Optional[dict]:
     """
     Fetch lyrics using multi-tier query fallback:
@@ -514,6 +521,7 @@ async def get_lyrics(
                         video_dur=float(duration),
                         lrc_dur=float(parsed.get("duration", 0)),
                         first_line_time=first_line_t,
+                        is_art_track=is_art_track,
                     )
                     if auto_offset > 0 and parsed["synced_lyrics"]:
                         for line in parsed["synced_lyrics"]:
@@ -538,6 +546,7 @@ async def get_lyrics(
             duration=duration,
             channel=channel,
             uploader=uploader,
+            is_art_track=is_art_track,
         )
         if web_res:
             return web_res

@@ -142,6 +142,24 @@ const Extract = {
                         : 'Audio extracted successfully!',
                     'success'
                 );
+                try {
+                    const entry = {
+                        id: data.track.video_id || `local_${Date.now()}`,
+                        url,
+                        title: data.track.title || data.track.track_name || 'Extracted Track',
+                        artist: data.track.artist || 'Unknown Artist',
+                        movie: data.track.movie || '',
+                        language: data.track.language || '',
+                        thumbnail: data.track.thumbnail || data.track.album_art || '',
+                        duration: data.track.duration || 0,
+                        platform: data.platform || data.track.platform || 'Web Link',
+                        mode: data.mode || this.selectedMode,
+                        track: data.track,
+                    };
+                    let list = JSON.parse(localStorage.getItem('wave_extract_history') || '[]');
+                    list = [entry, ...list.filter(i => !(i.url === entry.url && i.mode === entry.mode))].slice(0, 15);
+                    localStorage.setItem('wave_extract_history', JSON.stringify(list));
+                } catch (e) {}
                 this.loadHistory();
             } else {
                 throw new Error(data?.error || 'Could not extract audio from this link.');
@@ -185,7 +203,7 @@ const Extract = {
         resultContainer.innerHTML = `
             <div class="extract-result-card">
                 <div class="extract-result-art">
-                    <img src="${track.thumbnail || track.album_art || ''}"
+                    <img src="${escapeHtml(track.thumbnail || track.album_art || '')}"
                          alt="${title}"
                          loading="lazy"
                          onerror="this.src='https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=500&auto=format&fit=crop&q=60'">
@@ -313,12 +331,17 @@ const Extract = {
             if (raw) historyItems = JSON.parse(raw);
         } catch (e) {}
 
-        // 2. Fetch from backend API
+        // 2. Fetch from backend API only when authenticated
+        const hasAuthSession = (typeof Auth !== 'undefined' && typeof Auth.hasSession === 'function')
+            ? Auth.hasSession()
+            : Boolean(typeof AppState !== 'undefined' && AppState.isAuthenticated && localStorage.getItem('wave_access_token'));
         try {
-            const data = await API.get('/api/extract/history?limit=15');
-            if (data && Array.isArray(data.history) && data.history.length > 0) {
-                historyItems = data.history;
-                localStorage.setItem('wave_extract_history', JSON.stringify(historyItems));
+            if (hasAuthSession) {
+                const data = await API.get('/api/extract/history?limit=15');
+                if (data && Array.isArray(data.history) && data.history.length > 0) {
+                    historyItems = data.history;
+                    localStorage.setItem('wave_extract_history', JSON.stringify(historyItems));
+                }
             }
         } catch (e) {} finally {
             this._isLoadingHistory = false;
@@ -361,10 +384,14 @@ const Extract = {
 
             const safeTrackJson = JSON.stringify(track).replace(/"/g, '&quot;');
 
+            const safeThumb = escapeHtml(item.thumbnail || '');
+            const safeVid = escapeHtml(track.video_id || '');
+            const safeItemId = escapeHtml(String(item.id || index));
+
             return `
                 <div class="extract-history-item" onclick="Extract.playTrack(Extract.getHistoryTrack(${index}))">
                     <div class="track-row-art">
-                        <img src="${item.thumbnail || ''}" alt="" loading="lazy" onerror="this.style.display='none'">
+                        <img src="${safeThumb}" alt="" loading="lazy" onerror="this.style.display='none'">
                     </div>
                     <div class="track-row-info">
                         <div class="track-row-title">
@@ -379,14 +406,14 @@ const Extract = {
                             <i data-lucide="download"></i>
                         </button>
                         <button class="btn-icon btn-like ${typeof Library !== 'undefined' && Library.isLiked(track.video_id) ? 'liked' : ''}"
-                                onclick="event.stopPropagation(); Library.toggleLike('${track.video_id}', ${safeTrackJson})"
+                                onclick="event.stopPropagation(); Library.toggleLike('${safeVid}', ${safeTrackJson})"
                                 title="Like">
                             <i data-lucide="heart" ${typeof Library !== 'undefined' && Library.isLiked(track.video_id) ? 'style="fill: var(--color-error); color: var(--color-error);"' : ''}></i>
                         </button>
-                        <button class="btn-icon" onclick="event.stopPropagation(); Library.openAddToPlaylistModal('${track.video_id}', ${safeTrackJson})" title="Add to playlist">
+                        <button class="btn-icon" onclick="event.stopPropagation(); Library.openAddToPlaylistModal('${safeVid}', ${safeTrackJson})" title="Add to playlist">
                             <i data-lucide="plus"></i>
                         </button>
-                        <button class="btn-icon" onclick="event.stopPropagation(); Extract.deleteHistoryItem('${item.id || index}')" title="Delete from history">
+                        <button class="btn-icon" onclick="event.stopPropagation(); Extract.deleteHistoryItem('${safeItemId}')" title="Delete from history">
                             <i data-lucide="trash-2"></i>
                         </button>
                     </div>
@@ -406,8 +433,13 @@ const Extract = {
     },
 
     async deleteHistoryItem(id) {
+        const hasAuthSession = (typeof Auth !== 'undefined' && typeof Auth.hasSession === 'function')
+            ? Auth.hasSession()
+            : Boolean(typeof AppState !== 'undefined' && AppState.isAuthenticated && localStorage.getItem('wave_access_token'));
         try {
-            await API.delete(`/api/extract/history/${id}`);
+            if (hasAuthSession) {
+                await API.delete(`/api/extract/history/${encodeURIComponent(id)}`);
+            }
         } catch (e) {}
 
         try {
@@ -421,8 +453,13 @@ const Extract = {
     },
 
     async clearHistory() {
+        const hasAuthSession = (typeof Auth !== 'undefined' && typeof Auth.hasSession === 'function')
+            ? Auth.hasSession()
+            : Boolean(typeof AppState !== 'undefined' && AppState.isAuthenticated && localStorage.getItem('wave_access_token'));
         try {
-            await API.delete('/api/extract/history');
+            if (hasAuthSession) {
+                await API.delete('/api/extract/history');
+            }
         } catch (e) {}
 
         try {

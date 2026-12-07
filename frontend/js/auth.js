@@ -160,10 +160,16 @@ const Auth = {
 
     _refreshPromise: null,
 
+    hasSession() {
+        return Boolean(AppState.isAuthenticated && localStorage.getItem('wave_access_token'));
+    },
+
     async refreshToken() {
         const refreshToken = localStorage.getItem('wave_refresh_token');
         if (!refreshToken) {
-            this.logout();
+            if (AppState.isAuthenticated || localStorage.getItem('wave_access_token')) {
+                this.logout();
+            }
             return false;
         }
 
@@ -200,6 +206,9 @@ const Auth = {
 
     logout() {
         const refreshToken = localStorage.getItem('wave_refresh_token');
+        const wasAuthenticated = Boolean(
+            AppState.isAuthenticated || refreshToken || localStorage.getItem('wave_access_token')
+        );
         if (refreshToken) {
             fetch(`${API.baseUrl || ''}/api/auth/logout`, {
                 method: 'POST',
@@ -219,7 +228,9 @@ const Auth = {
         document.getElementById('top-user-avatar')?.setAttribute('aria-expanded', 'false');
 
         this.showAuthModal();
-        showToast('Logged out', 'info');
+        if (wasAuthenticated) {
+            showToast('Logged out', 'info');
+        }
     },
 
     showAuthModal() {
@@ -242,8 +253,12 @@ const Auth = {
 
         const topAvatarCircleEl = document.querySelector('#top-user-avatar .user-avatar-circle');
         const topInitialEl = document.getElementById('top-user-initial');
-        if (topAvatarCircleEl && user.avatar_url) {
-            topAvatarCircleEl.innerHTML = `<img src="${user.avatar_url}" alt="Avatar" style="width:100%;height:100%;object-fit:cover;border-radius:50%;">`;
+        if (topAvatarCircleEl && typeof user.avatar_url === 'string' && /^https?:\/\//i.test(user.avatar_url.trim())) {
+            const avatarImg = document.createElement('img');
+            avatarImg.src = user.avatar_url.trim();
+            avatarImg.alt = 'Avatar';
+            avatarImg.style.cssText = 'width:100%;height:100%;object-fit:cover;border-radius:50%;';
+            topAvatarCircleEl.replaceChildren(avatarImg);
         } else if (topInitialEl) {
             topInitialEl.textContent = displayName.trim().charAt(0).toUpperCase() || 'W';
         }

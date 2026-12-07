@@ -13,6 +13,7 @@ from typing import Optional, Dict, Any, List
 from datetime import datetime, timezone, timedelta
 from app.services.youtube_service import _parse_track_metadata, search_youtube
 from app.database import database
+from app.utils.security import validate_public_http_url
 
 logger = logging.getLogger(__name__)
 
@@ -91,9 +92,22 @@ async def extract_from_url(
         }
 
     clean_url = url.strip()
-    # Basic URL schema validation
+    # Reject explicit non-HTTP(S) schemes before normalizing bare domains
+    if "://" in clean_url and not re.match(r"^https?://", clean_url, flags=re.IGNORECASE):
+        return {
+            "success": False,
+            "error": "Only public http/https links are supported."
+        }
     if not re.match(r"^https?://", clean_url, flags=re.IGNORECASE):
         clean_url = f"https://{clean_url}"
+
+    try:
+        clean_url = validate_public_http_url(clean_url)
+    except ValueError as ve:
+        return {
+            "success": False,
+            "error": str(ve)
+        }
 
     extraction_id = _generate_extraction_id(clean_url)
     db = database.db
@@ -116,7 +130,7 @@ async def extract_from_url(
             return {"_error": "Could not extract audio from this link. Make sure the link is public and valid."}
         except Exception as e:
             logger.warning(f"Extraction error for {clean_url}: {e}")
-            return {"_error": f"Extraction failed: {str(e)}"}
+            return {"_error": "Could not extract audio from this link. Make sure the link is public and valid."}
 
     loop = asyncio.get_running_loop()
     info = await loop.run_in_executor(None, _run_ytdlp)
@@ -140,20 +154,28 @@ async def extract_from_url(
     extractor = info.get("extractor") or ""
     platform = _detect_platform(clean_url, extractor)
 
-    # Resolve direct audio stream URL
+    # Resolve direct audio stream URL with perceptual codec scoring (Opus > AAC > other)
     stream_url = info.get("url")
+    selected_fmt = info
     if not stream_url and info.get("formats"):
-        # Select best audio format
         audio_formats = [
             f for f in info["formats"]
-            if f.get("vcodec") == "none" or (f.get("acodec") and f.get("acodec") != "none")
+            if f.get("url") and (f.get("vcodec") == "none" or (f.get("acodec") and f.get("acodec") != "none"))
         ]
         if audio_formats:
-            # Sort by audio bitrate
-            audio_formats.sort(key=lambda f: f.get("abr") or 0, reverse=True)
-            stream_url = audio_formats[0].get("url")
+            def _perceptual_score(f: dict) -> float:
+                abr = float(f.get("abr") or f.get("tbr") or 0)
+                acodec = (f.get("acodec") or "").lower()
+                mult = 1.25 if "opus" in acodec else (1.1 if "mp4a" in acodec else 1.0)
+                audio_only = 1000.0 if f.get("vcodec") == "none" else 0.0
+                return audio_only + abr * mult
+
+            audio_formats.sort(key=_perceptual_score, reverse=True)
+            selected_fmt = audio_formats[0]
+            stream_url = selected_fmt.get("url")
         else:
-            stream_url = info["formats"][-1].get("url")
+            selected_fmt = info["formats"][-1]
+            stream_url = selected_fmt.get("url")
 
     # Resolve thumbnail
     thumbnail = info.get("thumbnail") or ""
@@ -300,8 +322,9 @@ async def extract_from_url(
         except Exception as e:
             logger.debug(f"Stream/song cache save error: {e}")
 
-    # === STEP 4: PERSIST EXTRACTION HISTORY ===
-    await save_extraction_history(user_id, clean_url, final_track, mode)
+    # === STEP 4: PERSIST EXTRACTION HISTORY (authenticated users only) ===
+    if user_id:
+        await save_extraction_history(user_id, clean_url, final_track, mode)
 
     return {
         "success": True,
@@ -360,13 +383,13 @@ async def get_extraction_history(
     limit: int = 20,
     projection: Optional[dict] = None,
 ) -> List[dict]:
-    """Retrieve extraction history for a user."""
+    """Retrieve extraction history for an authenticated user."""
     db = database.db
-    if db is None:
+    if db is None or not user_id:
         return []
 
     try:
-        query = {"user_id": user_id} if user_id else {"session_id": "guest"}
+        query = {"user_id": user_id}
         cursor = db.link_history.find(query, projection).sort("extracted_at", -1).limit(limit)
         items = await cursor.to_list(limit)
 
@@ -400,16 +423,14 @@ async def delete_extraction_history(
     item_id: str,
     user_id: Optional[str] = None
 ) -> bool:
-    """Delete a single extraction history item."""
+    """Delete a single extraction history item owned by user_id."""
     from bson import ObjectId
     db = database.db
-    if db is None:
+    if db is None or not user_id or not ObjectId.is_valid(item_id):
         return False
 
     try:
-        query = {"_id": ObjectId(item_id)}
-        if user_id:
-            query["user_id"] = user_id
+        query = {"_id": ObjectId(item_id), "user_id": user_id}
         res = await db.link_history.delete_one(query)
         return res.deleted_count > 0
     except Exception as e:
@@ -420,14 +441,13 @@ async def delete_extraction_history(
 async def clear_extraction_history(
     user_id: Optional[str] = None
 ) -> bool:
-    """Clear all extraction history for a user."""
+    """Clear all extraction history for an authenticated user."""
     db = database.db
-    if db is None:
+    if db is None or not user_id:
         return False
 
     try:
-        query = {"user_id": user_id} if user_id else {"session_id": "guest"}
-        await db.link_history.delete_many(query)
+        await db.link_history.delete_many({"user_id": user_id})
         return True
     except Exception as e:
         logger.debug(f"Failed to clear history: {e}")

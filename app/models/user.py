@@ -3,9 +3,10 @@ Wave - User Data Models
 Pydantic models for user registration, login, profile, and DB representation.
 """
 
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel, EmailStr, Field, field_validator
 from typing import Optional, List
 from datetime import datetime
+import re
 
 
 # --- Request Models (what the client sends) ---
@@ -54,8 +55,33 @@ class UserProfileUpdate(BaseModel):
         default=None,
         max_length=50
     )
-    avatar_url: Optional[str] = None
+    avatar_url: Optional[str] = Field(default=None, max_length=512)
     settings: Optional[dict] = None
+
+    @field_validator("avatar_url")
+    @classmethod
+    def validate_avatar_url(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        cleaned = v.strip()
+        if not cleaned:
+            return None
+        if not re.match(r"^https?://", cleaned, flags=re.IGNORECASE):
+            raise ValueError("avatar_url must use http:// or https://")
+        if any(ch in cleaned for ch in ('"', "'", "<", ">", "\n", "\r", "\t", " ")):
+            raise ValueError("avatar_url contains invalid characters")
+        return cleaned
+
+    @field_validator("settings")
+    @classmethod
+    def validate_settings(cls, v: Optional[dict]) -> Optional[dict]:
+        if v is None:
+            return None
+        allowed_keys = {"theme", "quality", "language_preference", "autoplay", "crossfade"}
+        filtered = {k: val for k, val in v.items() if k in allowed_keys}
+        if len(str(filtered)) > 2048:
+            raise ValueError("settings payload too large")
+        return filtered
 
 
 # --- Response Models (what the server returns) ---

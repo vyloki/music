@@ -4,8 +4,13 @@ Password hashing (bcrypt), JWT token creation/validation, and auth dependencies.
 """
 
 import asyncio
+import ipaddress
+import re
+import socket
+import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Optional
+from urllib.parse import urlparse
 from jose import JWTError, jwt
 import bcrypt
 from fastapi import Depends, HTTPException, status
@@ -76,6 +81,7 @@ def create_access_token(
         "sub": user_id,
         "username": username,
         "type": "access",
+        "jti": uuid.uuid4().hex,
         "exp": expire,
         "iat": datetime.now(timezone.utc),
     }
@@ -98,6 +104,7 @@ def create_refresh_token(
     payload = {
         "sub": user_id,
         "type": "refresh",
+        "jti": uuid.uuid4().hex,
         "exp": expire,
         "iat": datetime.now(timezone.utc),
     }
@@ -206,3 +213,86 @@ async def get_optional_user(
         return await get_current_user(credentials, db)
     except HTTPException:
         return None
+
+
+# --- Input & SSRF Validation Helpers ---
+
+_SAFE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+_BLOCKED_HOSTNAMES = {
+    "localhost",
+    "localhost.localdomain",
+    "ip6-localhost",
+    "ip6-loopback",
+    "metadata.google.internal",
+    "metadata",
+}
+
+
+def validate_safe_id(value: str, label: str = "identifier") -> str:
+    """Validate path/resource IDs against NoSQL operator injection and path traversal."""
+    if not value or not isinstance(value, str) or not _SAFE_ID_RE.match(value):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Invalid {label} format",
+        )
+    return value
+
+
+def _is_forbidden_ip(ip_obj) -> bool:
+    """Return True if an IP address is private, loopback, link-local, multicast, or reserved."""
+    return bool(
+        ip_obj.is_private
+        or ip_obj.is_loopback
+        or ip_obj.is_link_local
+        or ip_obj.is_multicast
+        or ip_obj.is_reserved
+        or ip_obj.is_unspecified
+    )
+
+
+def validate_public_http_url(url: str) -> str:
+    """Validate that a URL uses http(s) and does not resolve to localhost or private/metadata IPs."""
+    if not url or not isinstance(url, str):
+        raise ValueError("Invalid URL")
+
+    candidate = url.strip()
+    if len(candidate) > 2048:
+        raise ValueError("URL exceeds maximum length")
+
+    parsed = urlparse(candidate)
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.hostname:
+        raise ValueError("Only public http/https URLs are supported")
+
+    if parsed.username or parsed.password:
+        raise ValueError("URLs with embedded credentials are not allowed")
+
+    hostname = parsed.hostname.strip().lower().rstrip(".")
+    if (
+        hostname in _BLOCKED_HOSTNAMES
+        or hostname.endswith(".localhost")
+        or hostname.endswith(".local")
+        or hostname.endswith(".internal")
+    ):
+        raise ValueError("Local or internal hostnames are not allowed")
+
+    try:
+        ip_literal = ipaddress.ip_address(hostname)
+        if _is_forbidden_ip(ip_literal):
+            raise ValueError("Private or loopback IP addresses are not allowed")
+        return candidate
+    except ValueError as exc:
+        if "not allowed" in str(exc):
+            raise
+
+    try:
+        addr_info = socket.getaddrinfo(hostname, None)
+        for item in addr_info:
+            ip_str = item[4][0].split("%")[0]
+            ip_obj = ipaddress.ip_address(ip_str)
+            if _is_forbidden_ip(ip_obj):
+                raise ValueError("URL resolves to a private or internal IP address")
+    except socket.gaierror:
+        # Unresolvable hostnames cannot connect to internal networks; let upstream fetch handle gracefully
+        pass
+
+    return candidate

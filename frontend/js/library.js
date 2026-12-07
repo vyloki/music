@@ -69,8 +69,15 @@ const Library = {
     _loadPlaylistsPromise: null,
     _playlistsCacheTime: 0,
 
+    _hasAuthSession() {
+        if (typeof Auth !== 'undefined' && typeof Auth.hasSession === 'function') {
+            return Auth.hasSession();
+        }
+        return Boolean(AppState.isAuthenticated && localStorage.getItem('wave_access_token'));
+    },
+
     async loadPlaylistsNav(force = false) {
-        if (!AppState.isAuthenticated) return;
+        if (!this._hasAuthSession()) return;
 
         const now = Date.now();
         if (!force && this.playlists && this.playlists.length > 0 && (now - this._playlistsCacheTime < 15000)) {
@@ -110,7 +117,7 @@ const Library = {
         }
 
         container.innerHTML = this.playlists.map(p => `
-            <li onclick="Library.viewPlaylist('${p.id}')">
+            <li onclick="Library.viewPlaylist('${escapeHtml(p.id)}')">
                 <i data-lucide="music-2"></i>
                 <span>${escapeHtml(p.name)}</span>
             </li>
@@ -177,20 +184,22 @@ const Library = {
 
     async renderLikedTab(container) {
         let tracks = [];
-        try {
-            // 1. Try fetching from backend API
-            const res = await API.get('/api/auth/liked');
-            if (res && Array.isArray(res.tracks)) {
-                tracks = res.tracks;
+        if (this._hasAuthSession()) {
+            try {
+                // 1. Fetch from backend API only when authenticated
+                const res = await API.get('/api/auth/liked');
+                if (res && Array.isArray(res.tracks)) {
+                    tracks = res.tracks;
+                    try {
+                        localStorage.setItem('wave_liked_tracks', JSON.stringify(tracks));
+                    } catch (e) {}
+                }
+            } catch (err) {
+                // 2. Fallback to localStorage on transient network error
                 try {
-                    localStorage.setItem('wave_liked_tracks', JSON.stringify(tracks));
+                    tracks = JSON.parse(localStorage.getItem('wave_liked_tracks') || '[]');
                 } catch (e) {}
             }
-        } catch (err) {
-            // 2. Fallback to localStorage for guest or offline mode
-            try {
-                tracks = JSON.parse(localStorage.getItem('wave_liked_tracks') || '[]');
-            } catch (e) {}
         }
 
         if (!tracks || tracks.length === 0) {
@@ -232,12 +241,14 @@ const Library = {
                             <span class="track-movie">${artist}</span>
                         `);
 
+                        const safeVideoId = escapeHtml(track.video_id || '');
+                        const safeThumb = escapeHtml(track.thumbnail || track.album_art || '');
                         const safeTrackJson = JSON.stringify(track).replace(/"/g, '&quot;');
 
                         return `
                         <div class="track-row" onclick="Library.playLikedIndex(${i})">
                             <div class="track-row-art">
-                                <img src="${track.thumbnail || track.album_art || ''}" alt="" onerror="this.style.display='none'">
+                                <img src="${safeThumb}" alt="" onerror="this.style.display='none'">
                             </div>
                             <div class="track-row-info">
                                 <div class="track-row-title">${name}</div>
@@ -245,13 +256,13 @@ const Library = {
                             </div>
                             <div class="track-row-duration">${formatDuration(track.duration)}</div>
                             <div class="track-row-actions">
-                                <button class="btn-icon" onclick="event.stopPropagation(); downloadSong('${track.video_id}', '${name}', '${movie || artist}')" title="Download">
+                                <button class="btn-icon" onclick="event.stopPropagation(); downloadSong('${safeVideoId}', '${name}', '${movie || artist}')" title="Download">
                                     <i data-lucide="download"></i>
                                 </button>
-                                <button class="btn-icon btn-like liked" onclick="event.stopPropagation(); Library.unlikeTrack('${track.video_id}')" title="Unlike">
+                                <button class="btn-icon btn-like liked" onclick="event.stopPropagation(); Library.unlikeTrack('${safeVideoId}')" title="Unlike">
                                     <i data-lucide="heart" style="fill: var(--color-error); color: var(--color-error);"></i>
                                 </button>
-                                <button class="btn-icon" onclick="event.stopPropagation(); Library.openAddToPlaylistModal('${track.video_id}', ${safeTrackJson})" title="Add to playlist">
+                                <button class="btn-icon" onclick="event.stopPropagation(); Library.openAddToPlaylistModal('${safeVideoId}', ${safeTrackJson})" title="Add to playlist">
                                     <i data-lucide="plus"></i>
                                 </button>
                             </div>
@@ -274,9 +285,9 @@ const Library = {
                     <p style="font-size: 12px; color: var(--text-tertiary); margin-top: 4px;">Custom mix of your favorites</p>
                 </div>
                 ${this.playlists.map(p => `
-                    <div class="playlist-card" onclick="Library.viewPlaylist('${p.id}')">
+                    <div class="playlist-card" onclick="Library.viewPlaylist('${escapeHtml(p.id)}')">
                         <div class="playlist-card-cover">
-                            ${p.cover_url ? `<img src="${p.cover_url}" alt="">` : `<i data-lucide="list-music"></i>`}
+                            ${p.cover_url ? `<img src="${escapeHtml(p.cover_url)}" alt="">` : `<i data-lucide="list-music"></i>`}
                         </div>
                         <div class="playlist-card-title">${escapeHtml(p.name)}</div>
                         <div class="playlist-card-count">${p.track_count} ${p.track_count === 1 ? 'song' : 'songs'}</div>
@@ -304,22 +315,35 @@ const Library = {
 
     async renderHistoryTab(container) {
         try {
-            const data = await API.get('/api/history?limit=40');
-            if (data && data.history && data.history.length > 0) {
-                this.historyTracks = data.history;
+            let historyItems = [];
+            if (this._hasAuthSession()) {
+                const data = await API.get('/api/history?limit=40');
+                if (data && Array.isArray(data.history)) {
+                    historyItems = data.history;
+                }
+            }
+            if (historyItems.length === 0) {
+                try {
+                    const raw = localStorage.getItem('wave_recently_played');
+                    if (raw) historyItems = JSON.parse(raw);
+                } catch (e) {}
+            }
+
+            if (historyItems && historyItems.length > 0) {
+                this.historyTracks = historyItems;
                 container.innerHTML = `
                     <div class="section-header-row">
-                        <span style="font-size: 13px; color: var(--text-tertiary);">${data.history.length} recently played songs</span>
+                        <span style="font-size: 13px; color: var(--text-tertiary);">${historyItems.length} recently played songs</span>
                         <button class="btn btn-ghost" onclick="Library.clearHistory()"><i data-lucide="trash-2"></i> Clear History</button>
                     </div>
                     <div class="track-list">
-                        ${data.history.map((item, i) => {
+                        ${historyItems.map((item, i) => {
                             const meta = typeof getTrackMetadata === 'function' ? getTrackMetadata(item) : { title: item.title, movie: '', language: '', artist: item.artist, subtitle: item.artist };
                             const sub = meta.movie ? (meta.language ? `${meta.movie} • ${meta.language}` : meta.movie) : (meta.language ? `${meta.artist} • ${meta.language}` : meta.artist);
                             return `
                             <div class="track-row" onclick="Library.playHistoryTrack(${i})">
                                 <div class="track-row-art">
-                                    <img src="${item.thumbnail || ''}" alt="" onerror="this.style.display='none'">
+                                    <img src="${escapeHtml(item.thumbnail || item.album_art || '')}" alt="" onerror="this.style.display='none'">
                                 </div>
                                 <div class="track-row-info">
                                     <div class="track-row-title">${escapeHtml(meta.title)}</div>
@@ -348,6 +372,11 @@ const Library = {
     // ============================================
 
     openCreatePlaylistModal() {
+        if (!this._hasAuthSession()) {
+            showToast('Sign in to create playlists', 'info');
+            if (typeof Auth !== 'undefined') Auth.showAuthModal();
+            return;
+        }
         document.getElementById('playlist-name-input').value = '';
         document.getElementById('playlist-desc-input').value = '';
         document.getElementById('playlist-modal')?.classList.remove('hidden');
@@ -383,6 +412,11 @@ const Library = {
     // ============================================
 
     async viewPlaylist(playlistId) {
+        if (!this._hasAuthSession()) {
+            showToast('Sign in to view playlists', 'info');
+            if (typeof Auth !== 'undefined') Auth.showAuthModal();
+            return;
+        }
         this.currentPlaylistId = playlistId;
         navigateTo('playlist-detail');
 
@@ -408,10 +442,12 @@ const Library = {
                             ${data.tracks.map((track, i) => {
                                 const meta = typeof getTrackMetadata === 'function' ? getTrackMetadata(track) : { title: track.title, movie: '', language: '', artist: track.artist, subtitle: track.artist };
                                 const sub = meta.movie ? (meta.language ? `${meta.movie} • ${meta.language}` : meta.movie) : (meta.language ? `${meta.artist} • ${meta.language}` : meta.artist);
+                                const safePid = escapeHtml(playlistId);
+                                const safeVid = escapeHtml(track.video_id || '');
                                 return `
                                 <div class="track-row" onclick="Library.playPlaylistIndex(${i})">
                                     <div class="track-row-art">
-                                        <img src="${track.thumbnail || ''}" alt="" onerror="this.style.display='none'">
+                                        <img src="${escapeHtml(track.thumbnail || track.album_art || '')}" alt="" onerror="this.style.display='none'">
                                     </div>
                                     <div class="track-row-info">
                                         <div class="track-row-title">${escapeHtml(meta.title)}</div>
@@ -419,7 +455,7 @@ const Library = {
                                     </div>
                                     <div class="track-row-duration">${formatDuration(track.duration)}</div>
                                     <div class="track-row-actions">
-                                        <button class="btn-icon" onclick="event.stopPropagation(); Library.removeTrackFromPlaylist('${playlistId}', '${track.video_id}')" title="Remove from playlist">
+                                        <button class="btn-icon" onclick="event.stopPropagation(); Library.removeTrackFromPlaylist('${safePid}', '${safeVid}')" title="Remove from playlist">
                                             <i data-lucide="trash"></i>
                                         </button>
                                     </div>
@@ -481,6 +517,11 @@ const Library = {
     // ============================================
 
     async openAddToPlaylistModal(videoId, trackData) {
+        if (!this._hasAuthSession()) {
+            showToast('Sign in to save tracks to playlists', 'info');
+            if (typeof Auth !== 'undefined') Auth.showAuthModal();
+            return;
+        }
         this.selectedTrackForPlaylist = trackData || { video_id: videoId };
 
         const modal = document.getElementById('add-to-playlist-modal');
@@ -502,7 +543,7 @@ const Library = {
         }
 
         listContainer.innerHTML = this.playlists.map(p => `
-            <div class="add-playlist-item" onclick="Library.addSelectedTrackTo('${p.id}', '${escapeHtml(p.name)}')">
+            <div class="add-playlist-item" onclick="Library.addSelectedTrackTo('${escapeHtml(p.id)}', '${escapeHtml(p.name)}')">
                 <div style="font-weight: 600; font-size: 14px;">${escapeHtml(p.name)}</div>
                 <div style="font-size: 12px; color: var(--text-tertiary);">${p.track_count} songs</div>
             </div>
@@ -559,16 +600,33 @@ const Library = {
         let isNowLiked = false;
         const currentTrack = track || (typeof Player !== 'undefined' && Player.currentTrack?.video_id === videoId ? Player.currentTrack : { video_id: videoId });
 
-        try {
-            // Send API request to persist in DB
-            const res = await API.post(`/api/auth/like/${videoId}`, { track: currentTrack });
-            if (res && typeof res.is_liked === 'boolean') {
-                isNowLiked = res.is_liked;
-            } else if (res && res.message) {
-                isNowLiked = res.message.toLowerCase().includes('liked') && !res.message.toLowerCase().includes('unliked');
+        if (this._hasAuthSession()) {
+            try {
+                // Send API request to persist in DB only when authenticated
+                const res = await API.post(`/api/auth/like/${encodeURIComponent(videoId)}`, { track: currentTrack });
+                if (res && typeof res.is_liked === 'boolean') {
+                    isNowLiked = res.is_liked;
+                } else if (res && res.message) {
+                    isNowLiked = res.message.toLowerCase().includes('liked') && !res.message.toLowerCase().includes('unliked');
+                }
+            } catch (err) {
+                // Guest / Offline fallback toggle
+                let localLiked = [];
+                try {
+                    localLiked = JSON.parse(localStorage.getItem('wave_liked_tracks') || '[]');
+                } catch (e) {}
+
+                const existingIdx = localLiked.findIndex(t => t.video_id === videoId);
+                if (existingIdx >= 0) {
+                    localLiked.splice(existingIdx, 1);
+                    isNowLiked = false;
+                } else {
+                    localLiked.unshift(currentTrack);
+                    isNowLiked = true;
+                }
+                localStorage.setItem('wave_liked_tracks', JSON.stringify(localLiked));
             }
-        } catch (err) {
-            // Guest / Offline fallback toggle
+        } else {
             let localLiked = [];
             try {
                 localLiked = JSON.parse(localStorage.getItem('wave_liked_tracks') || '[]');
@@ -660,7 +718,11 @@ const Library = {
     async clearHistory() {
         if (!confirm('Clear your entire listening history?')) return;
         try {
-            await API.delete('/api/history');
+            if (this._hasAuthSession()) {
+                await API.delete('/api/history');
+            }
+            localStorage.removeItem('wave_recently_played');
+            this.historyTracks = [];
             showToast('History cleared', 'info');
             this.renderTabContent();
         } catch {
