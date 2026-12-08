@@ -77,9 +77,34 @@ class UserProfileUpdate(BaseModel):
     def validate_settings(cls, v: Optional[dict]) -> Optional[dict]:
         if v is None:
             return None
-        allowed_keys = {"theme", "quality", "language_preference", "autoplay", "crossfade"}
+        allowed_keys = {
+            "theme",
+            "quality",
+            "language_preference",
+            "autoplay",
+            "crossfade",
+            "lyrics_font",
+            "lyrics_favorite_fonts",
+        }
         filtered = {k: val for k, val in v.items() if k in allowed_keys}
-        if len(str(filtered)) > 2048:
+        if "lyrics_font" in filtered:
+            font_val = filtered["lyrics_font"]
+            if not isinstance(font_val, str) or not re.match(r"^[a-z0-9_-]{1,64}$", font_val):
+                raise ValueError("lyrics_font must be a valid font identifier")
+        if "lyrics_favorite_fonts" in filtered:
+            favs = filtered["lyrics_favorite_fonts"]
+            if not isinstance(favs, list):
+                raise ValueError("lyrics_favorite_fonts must be a list")
+            cleaned_favs = []
+            seen = set()
+            for item in favs[:100]:
+                if not isinstance(item, str) or not re.match(r"^[a-z0-9_-]{1,64}$", item):
+                    raise ValueError("lyrics_favorite_fonts contains an invalid font identifier")
+                if item not in seen:
+                    seen.add(item)
+                    cleaned_favs.append(item)
+            filtered["lyrics_favorite_fonts"] = cleaned_favs
+        if len(str(filtered)) > 4096:
             raise ValueError("settings payload too large")
         return filtered
 
@@ -98,7 +123,9 @@ class UserResponse(BaseModel):
     settings: dict = Field(default_factory=lambda: {
         "theme": "sand",
         "quality": "high",
-        "language_preference": []
+        "language_preference": [],
+        "lyrics_font": "default",
+        "lyrics_favorite_fonts": [],
     })
 
 

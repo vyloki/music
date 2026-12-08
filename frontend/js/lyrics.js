@@ -7,6 +7,41 @@
  * without requiring manual user calibration.
  */
 
+const LYRICS_FONTS_CATALOG = [
+    { id: 'default', name: 'Wave Default', category: 'Default', family: 'var(--font-heading)' },
+    { id: 'figtree', name: 'Figtree', category: 'Sans', family: "'Figtree', sans-serif" },
+    { id: 'inter', name: 'Inter', category: 'Sans', family: "'Inter', sans-serif" },
+    { id: 'plus-jakarta', name: 'Plus Jakarta Sans', category: 'Sans', family: "'Plus Jakarta Sans', sans-serif" },
+    { id: 'poppins', name: 'Poppins', category: 'Sans', family: "'Poppins', sans-serif" },
+    { id: 'montserrat', name: 'Montserrat', category: 'Sans', family: "'Montserrat', sans-serif" },
+    { id: 'raleway', name: 'Raleway', category: 'Sans', family: "'Raleway', sans-serif" },
+    { id: 'outfit', name: 'Outfit', category: 'Sans', family: "'Outfit', sans-serif" },
+    { id: 'space-grotesk', name: 'Space Grotesk', category: 'Sans', family: "'Space Grotesk', sans-serif" },
+    { id: 'dm-sans', name: 'DM Sans', category: 'Sans', family: "'DM Sans', sans-serif" },
+    { id: 'nunito', name: 'Nunito', category: 'Rounded', family: "'Nunito', sans-serif" },
+    { id: 'quicksand', name: 'Quicksand', category: 'Rounded', family: "'Quicksand', sans-serif" },
+    { id: 'bricolage-grotesque', name: 'Bricolage Grotesque', category: 'Display', family: "'Bricolage Grotesque', sans-serif" },
+    { id: 'newsreader', name: 'Newsreader', category: 'Serif', family: "'Newsreader', Georgia, serif" },
+    { id: 'playfair-display', name: 'Playfair Display', category: 'Serif', family: "'Playfair Display', Georgia, serif" },
+    { id: 'lora', name: 'Lora', category: 'Serif', family: "'Lora', Georgia, serif" },
+    { id: 'merriweather', name: 'Merriweather', category: 'Serif', family: "'Merriweather', Georgia, serif" },
+    { id: 'cormorant-garamond', name: 'Cormorant Garamond', category: 'Serif', family: "'Cormorant Garamond', Georgia, serif" },
+    { id: 'fraunces', name: 'Fraunces', category: 'Serif', family: "'Fraunces', Georgia, serif" },
+    { id: 'instrument-serif', name: 'Instrument Serif', category: 'Serif', family: "'Instrument Serif', Georgia, serif" },
+    { id: 'cinzel', name: 'Cinzel', category: 'Serif', family: "'Cinzel', Georgia, serif" },
+    { id: 'georgia', name: 'Georgia', category: 'Serif', family: "Georgia, 'Times New Roman', serif" },
+    { id: 'dancing-script', name: 'Dancing Script', category: 'Script', family: "'Dancing Script', cursive" },
+    { id: 'caveat', name: 'Caveat', category: 'Handwritten', family: "'Caveat', cursive" },
+    { id: 'pacifico', name: 'Pacifico', category: 'Script', family: "'Pacifico', cursive" },
+    { id: 'satisfy', name: 'Satisfy', category: 'Script', family: "'Satisfy', cursive" },
+    { id: 'kaushan-script', name: 'Kaushan Script', category: 'Script', family: "'Kaushan Script', cursive" },
+    { id: 'indie-flower', name: 'Indie Flower', category: 'Handwritten', family: "'Indie Flower', cursive" },
+    { id: 'syne', name: 'Syne', category: 'Display', family: "'Syne', sans-serif" },
+    { id: 'bebas-neue', name: 'Bebas Neue', category: 'Display', family: "'Bebas Neue', sans-serif" },
+    { id: 'jetbrains-mono', name: 'JetBrains Mono', category: 'Mono', family: "'JetBrains Mono', monospace" },
+    { id: 'space-mono', name: 'Space Mono', category: 'Mono', family: "'Space Mono', monospace" },
+];
+
 const Lyrics = {
     syncedLines: [],
     activeIndex: -1,
@@ -16,13 +51,23 @@ const Lyrics = {
     isUserScrolling: false,
     userScrollTimeout: null,
     _initializedEvents: false,
+    fonts: LYRICS_FONTS_CATALOG,
+    selectedFontId: 'default',
+    favoriteFontIds: [],
+    fontSearchQuery: '',
+    _fontDropdownOpen: false,
+    _fontEventsInitialized: false,
+    _activeUserScope: 'guest',
 
     init() {
+        this._initFontControls();
+        this.syncWithCurrentUser();
+
         if (this._initializedEvents) return;
         this._initializedEvents = true;
 
-        const bodyEl = document.getElementById('lyrics-body');
-        if (bodyEl) {
+        const scrollEl = document.getElementById('lyrics-content') || document.getElementById('lyrics-body');
+        if (scrollEl) {
             const handleUserScroll = () => {
                 this.isUserScrolling = true;
                 if (this.userScrollTimeout) {
@@ -34,10 +79,328 @@ const Lyrics = {
                 }, 3000);
             };
 
-            bodyEl.addEventListener('touchstart', handleUserScroll, { passive: true });
-            bodyEl.addEventListener('touchmove', handleUserScroll, { passive: true });
-            bodyEl.addEventListener('wheel', handleUserScroll, { passive: true });
+            scrollEl.addEventListener('touchstart', handleUserScroll, { passive: true });
+            scrollEl.addEventListener('touchmove', handleUserScroll, { passive: true });
+            scrollEl.addEventListener('wheel', handleUserScroll, { passive: true });
         }
+    },
+
+    _findFontById(fontId) {
+        return this.fonts.find(f => f.id === fontId) || null;
+    },
+
+    _getCurrentUserScope() {
+        if (typeof AppState !== 'undefined' && AppState.isAuthenticated && AppState.user && AppState.user.id) {
+            return `user_${String(AppState.user.id)}`;
+        }
+        return 'guest';
+    },
+
+    _getFontStorageKey(scope) {
+        return `wave_lyrics_font_prefs_${scope || this._getCurrentUserScope()}`;
+    },
+
+    syncWithCurrentUser() {
+        const scope = this._getCurrentUserScope();
+        this._activeUserScope = scope;
+
+        let fontId = 'default';
+        let favorites = [];
+        let loadedFromServer = false;
+
+        if (scope !== 'guest' && typeof AppState !== 'undefined' && AppState.user && AppState.user.settings && typeof AppState.user.settings === 'object') {
+            const settings = AppState.user.settings;
+            if (typeof settings.lyrics_font === 'string' && this._findFontById(settings.lyrics_font)) {
+                fontId = settings.lyrics_font;
+                loadedFromServer = true;
+            }
+            if (Array.isArray(settings.lyrics_favorite_fonts)) {
+                favorites = settings.lyrics_favorite_fonts.filter(id => Boolean(this._findFontById(id)));
+                loadedFromServer = true;
+            }
+        }
+
+        if (!loadedFromServer) {
+            try {
+                const raw = localStorage.getItem(this._getFontStorageKey(scope));
+                if (raw) {
+                    const parsed = JSON.parse(raw);
+                    if (parsed && typeof parsed.fontId === 'string' && this._findFontById(parsed.fontId)) {
+                        fontId = parsed.fontId;
+                    }
+                    if (parsed && Array.isArray(parsed.favoriteFontIds)) {
+                        favorites = parsed.favoriteFontIds.filter(id => Boolean(this._findFontById(id)));
+                    }
+                }
+            } catch (e) {}
+        } else {
+            try {
+                localStorage.setItem(
+                    this._getFontStorageKey(scope),
+                    JSON.stringify({ fontId, favoriteFontIds: favorites })
+                );
+            } catch (e) {}
+        }
+
+        const deduped = [];
+        const seen = new Set();
+        for (const id of favorites) {
+            if (!seen.has(id)) {
+                seen.add(id);
+                deduped.push(id);
+            }
+        }
+
+        this.selectedFontId = fontId;
+        this.favoriteFontIds = deduped;
+        this.applySelectedFont();
+        this.renderFontDropdown();
+    },
+
+    _initFontControls() {
+        if (this._fontEventsInitialized) return;
+        this._fontEventsInitialized = true;
+
+        const btn = document.getElementById('btn-lyrics-fonts');
+        const dropdown = document.getElementById('lyrics-fonts-dropdown');
+        const wrapper = document.getElementById('lyrics-fonts-wrapper');
+        const searchInput = document.getElementById('lyrics-fonts-search');
+        const listEl = document.getElementById('lyrics-fonts-list');
+
+        btn?.addEventListener('click', (e) => {
+            e.stopPropagation();
+            if (this._fontDropdownOpen) {
+                this.closeFontDropdown();
+            } else {
+                this.openFontDropdown();
+            }
+        });
+
+        dropdown?.addEventListener('click', (e) => {
+            e.stopPropagation();
+        });
+
+        searchInput?.addEventListener('input', (e) => {
+            this.fontSearchQuery = e.target.value || '';
+            this.renderFontDropdown();
+        });
+
+        searchInput?.addEventListener('click', (e) => {
+            e.stopPropagation();
+        });
+
+        listEl?.addEventListener('click', (e) => {
+            const likeBtn = e.target.closest('.lyrics-font-like-btn');
+            if (likeBtn) {
+                e.stopPropagation();
+                const fontId = likeBtn.getAttribute('data-font-id');
+                if (fontId) this.toggleFavoriteFont(fontId);
+                return;
+            }
+
+            const selectBtn = e.target.closest('.lyrics-font-select');
+            if (selectBtn) {
+                const fontId = selectBtn.getAttribute('data-font-id');
+                if (fontId) this.selectFont(fontId);
+            }
+        });
+
+        document.addEventListener('click', (e) => {
+            if (this._fontDropdownOpen && wrapper && !wrapper.contains(e.target)) {
+                this.closeFontDropdown();
+            }
+        });
+
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape' && this._fontDropdownOpen) {
+                this.closeFontDropdown();
+            }
+        });
+    },
+
+    openFontDropdown() {
+        const dropdown = document.getElementById('lyrics-fonts-dropdown');
+        const btn = document.getElementById('btn-lyrics-fonts');
+        const searchInput = document.getElementById('lyrics-fonts-search');
+        if (!dropdown || !btn) return;
+
+        this.fontSearchQuery = '';
+        if (searchInput) searchInput.value = '';
+        this.renderFontDropdown();
+
+        dropdown.classList.remove('hidden');
+        btn.setAttribute('aria-expanded', 'true');
+        this._fontDropdownOpen = true;
+
+        if (searchInput && window.innerWidth > 768) {
+            setTimeout(() => searchInput.focus(), 10);
+        }
+    },
+
+    closeFontDropdown() {
+        const dropdown = document.getElementById('lyrics-fonts-dropdown');
+        const btn = document.getElementById('btn-lyrics-fonts');
+        if (dropdown) dropdown.classList.add('hidden');
+        if (btn) btn.setAttribute('aria-expanded', 'false');
+        this._fontDropdownOpen = false;
+    },
+
+    applySelectedFont() {
+        const font = this._findFontById(this.selectedFontId) || this.fonts[0];
+        const family = font ? font.family : 'var(--font-heading)';
+
+        const overlay = document.getElementById('lyrics-overlay');
+        if (overlay) {
+            overlay.style.setProperty('--lyrics-font-family', family);
+        }
+        const contentEl = document.getElementById('lyrics-content');
+        if (contentEl) {
+            contentEl.style.setProperty('--lyrics-font-family', family);
+        }
+        const drawerSnippet = document.getElementById('drawer-lyrics-snippet');
+        if (drawerSnippet) {
+            drawerSnippet.style.fontFamily = family;
+        }
+
+        const triggerBtn = document.getElementById('btn-lyrics-fonts');
+        if (triggerBtn && font) {
+            triggerBtn.title = `Lyrics Fonts (${font.name})`;
+        }
+    },
+
+    selectFont(fontId) {
+        const font = this._findFontById(fontId);
+        if (!font) return;
+
+        this.selectedFontId = font.id;
+        this.applySelectedFont();
+        this.renderFontDropdown();
+        this.closeFontDropdown();
+        this._persistFontPreferences({ lyrics_font: font.id });
+    },
+
+    toggleFavoriteFont(fontId) {
+        const font = this._findFontById(fontId);
+        if (!font) return;
+
+        const idx = this.favoriteFontIds.indexOf(font.id);
+        if (idx >= 0) {
+            this.favoriteFontIds.splice(idx, 1);
+        } else {
+            this.favoriteFontIds.unshift(font.id);
+        }
+
+        this.renderFontDropdown();
+        this._persistFontPreferences({ lyrics_favorite_fonts: [...this.favoriteFontIds] });
+    },
+
+    async _persistFontPreferences(partialSettings) {
+        const scope = this._getCurrentUserScope();
+        try {
+            localStorage.setItem(
+                this._getFontStorageKey(scope),
+                JSON.stringify({
+                    fontId: this.selectedFontId,
+                    favoriteFontIds: [...this.favoriteFontIds],
+                })
+            );
+        } catch (e) {}
+
+        const isAuthed = typeof Auth !== 'undefined' && typeof Auth.hasSession === 'function' && Auth.hasSession() && typeof AppState !== 'undefined' && AppState.user?.id;
+        if (isAuthed) {
+            const targetUserId = String(AppState.user.id);
+            if (!AppState.user.settings || typeof AppState.user.settings !== 'object') {
+                AppState.user.settings = {};
+            }
+            AppState.user.settings.lyrics_font = this.selectedFontId;
+            AppState.user.settings.lyrics_favorite_fonts = [...this.favoriteFontIds];
+            try {
+                localStorage.setItem('wave_user', JSON.stringify(AppState.user));
+            } catch (e) {}
+
+            try {
+                const updatedUser = await API.put('/api/auth/profile', { settings: partialSettings });
+                if (updatedUser && AppState?.user?.id && String(AppState.user.id) === targetUserId) {
+                    AppState.user = updatedUser;
+                    try {
+                        localStorage.setItem('wave_user', JSON.stringify(updatedUser));
+                    } catch (e) {}
+                }
+            } catch (e) {
+                console.debug('Lyrics font preference sync failed:', e);
+            }
+        }
+    },
+
+    _renderFontItemHtml(font, isFavorite) {
+        const isActive = font.id === this.selectedFontId;
+        const esc = typeof escapeHtml === 'function' ? escapeHtml : (s) => String(s || '');
+        const safeId = esc(font.id);
+        const safeName = esc(font.name);
+        const safeCategory = esc(font.category);
+        const safeFamily = esc(font.family);
+        const likeLabel = isFavorite ? `Remove ${safeName} from favourites` : `Add ${safeName} to favourites`;
+
+        return `
+            <div class="lyrics-font-item${isActive ? ' active' : ''}" data-font-id="${safeId}">
+                <button
+                    type="button"
+                    class="lyrics-font-select"
+                    data-font-id="${safeId}"
+                    role="menuitemradio"
+                    aria-checked="${isActive ? 'true' : 'false'}"
+                >
+                    <span class="lyrics-font-name" style="font-family: ${safeFamily};">${safeName}</span>
+                    <span class="lyrics-font-meta">${isActive ? 'Active' : safeCategory}</span>
+                </button>
+                <button
+                    type="button"
+                    class="lyrics-font-like-btn${isFavorite ? ' liked' : ''}"
+                    data-font-id="${safeId}"
+                    aria-label="${likeLabel}"
+                    aria-pressed="${isFavorite ? 'true' : 'false'}"
+                    title="${likeLabel}"
+                >
+                    <svg viewBox="0 0 24 24" aria-hidden="true">
+                        <path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z"/>
+                    </svg>
+                </button>
+            </div>
+        `;
+    },
+
+    renderFontDropdown() {
+        const listEl = document.getElementById('lyrics-fonts-list');
+        if (!listEl) return;
+
+        const query = (this.fontSearchQuery || '').trim().toLowerCase();
+        const matchesQuery = (font) => {
+            if (!query) return true;
+            return font.name.toLowerCase().includes(query) || font.category.toLowerCase().includes(query);
+        };
+
+        const favSet = new Set(this.favoriteFontIds);
+        const favoriteFonts = this.favoriteFontIds
+            .map(id => this._findFontById(id))
+            .filter(f => f && matchesQuery(f));
+        const otherFonts = this.fonts.filter(f => !favSet.has(f.id) && matchesQuery(f));
+
+        if (favoriteFonts.length === 0 && otherFonts.length === 0) {
+            const esc = typeof escapeHtml === 'function' ? escapeHtml : (s) => String(s || '');
+            listEl.innerHTML = `<div class="lyrics-fonts-empty">No fonts match "${esc(this.fontSearchQuery.trim())}"</div>`;
+            return;
+        }
+
+        let html = '';
+        if (favoriteFonts.length > 0) {
+            html += '<div class="lyrics-fonts-section-label">Favourites</div>';
+            html += favoriteFonts.map(f => this._renderFontItemHtml(f, true)).join('');
+        }
+        if (otherFonts.length > 0) {
+            html += `<div class="lyrics-fonts-section-label">${favoriteFonts.length > 0 ? 'All Fonts' : 'Available Fonts'}</div>`;
+            html += otherFonts.map(f => this._renderFontItemHtml(f, false)).join('');
+        }
+        listEl.innerHTML = html;
     },
 
     async loadLyrics(track) {
@@ -51,18 +414,29 @@ const Lyrics = {
         // Update header & artwork
         const titleEl = document.getElementById('lyrics-track-name');
         const artistEl = document.getElementById('lyrics-artist');
-        if (titleEl) titleEl.textContent = track.track_name || track.title || 'Unknown';
-        if (artistEl) artistEl.textContent = track.artist || 'Unknown Artist';
+        const meta = typeof getTrackMetadata === 'function' ? getTrackMetadata(track) : null;
+        const rawArtist = (track.artist && !/^unknown(\s+artist)?$/i.test(track.artist.trim()))
+            ? track.artist.trim()
+            : (meta?.artist || meta?.subtitle || (track.subtitle && !/^unknown(\s+artist)?$/i.test(track.subtitle.trim()) ? track.subtitle.trim() : ''));
+        if (titleEl) titleEl.textContent = meta?.title || track.track_name || track.title || '';
+        if (artistEl) {
+            artistEl.textContent = rawArtist;
+            artistEl.classList.toggle('hidden', !rawArtist);
+        }
 
         const artImg = document.getElementById('lyrics-art-img');
         const artFrame = document.getElementById('lyrics-art-frame');
         const art = track.thumbnail || track.album_art || '';
         if (artImg) {
+            artImg.onerror = () => {
+                artImg.removeAttribute('src');
+                artFrame?.classList.remove('has-art');
+            };
             if (art) {
                 artImg.src = art;
                 artFrame?.classList.add('has-art');
             } else {
-                artImg.src = '';
+                artImg.removeAttribute('src');
                 artFrame?.classList.remove('has-art');
             }
         }
@@ -115,6 +489,7 @@ const Lyrics = {
             );
 
             const res = await API.get(`/api/lyrics/${track.video_id}?title=${title}&artist=${artist}&movie=${movie}&duration=${duration}&language=${language}&channel=${channel}${isArt ? '&art_track=true' : ''}`);
+            if (this.currentTrackId !== track.video_id) return;
             loadingEl?.classList.add('hidden');
 
             if (res && res.has_synced && res.synced && res.synced.length > 0) {
@@ -150,6 +525,7 @@ const Lyrics = {
         const contentEl = document.getElementById('lyrics-content');
         if (!contentEl) return;
 
+        this.applySelectedFont();
         contentEl.innerHTML = this.syncedLines.map((line, index) => `
             <div class="lyrics-line" id="lyric-line-${index}" onclick="Lyrics.seekToLine(${index})">
                 ${escapeHtml(line.text)}
@@ -263,11 +639,18 @@ const Lyrics = {
     },
 
     scrollToElement(el) {
-        const container = document.getElementById('lyrics-body');
+        const container = document.getElementById('lyrics-content') || document.getElementById('lyrics-body');
         if (!container || !el) return;
 
-        const containerHeight = container.clientHeight;
-        const targetTop = el.offsetTop - (containerHeight / 2) + (el.clientHeight / 2);
+        const overlay = document.getElementById('lyrics-overlay');
+        const playerBar = document.getElementById('player-bar');
+        const isDesktopStandard = window.innerWidth > 768 && overlay && !overlay.classList.contains('siug-active');
+        const occludedBottom = (isDesktopStandard && playerBar) ? (playerBar.offsetHeight + 18) : 0;
+        const visibleHeight = Math.max(120, container.clientHeight - occludedBottom);
+
+        const containerRect = container.getBoundingClientRect();
+        const elRect = el.getBoundingClientRect();
+        const targetTop = container.scrollTop + (elRect.top - containerRect.top) - (visibleHeight / 2) + (elRect.height / 2);
 
         container.scrollTo({
             top: Math.max(0, targetTop),

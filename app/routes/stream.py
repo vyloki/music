@@ -340,7 +340,7 @@ async def stream_info(
         "asr": asr,
         "bit_depth": 0,
         "is_lossless": False,
-        "quality_label": format_quality_label(acodec, abr, asr),
+        "quality_label": format_quality_label(acodec, abr, asr, ext=info.get("ext") or ""),
         "duration": info.get("duration", 0),
         "filesize": info.get("filesize") or info.get("content_length"),
     }

@@ -84,9 +84,10 @@ class UltraLeanAdversarialTestSuite(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("slot", tc, "slot is dead bloat")
         self.assertNotIn("icon", tc, "icon is dead bloat")
 
-        # 2. Track shelves contract
-        for section in ["trending", "mood_mix", "for_you", "telugu"]:
+        # 2. Track shelves contract (all core shelves must be populated when feed succeeds)
+        for section in ["mood_mix", "for_you", "trending", "telugu", "hindi", "english", "lofi"]:
             tracks = data.get(section, [])
+            self.assertIsInstance(tracks, list)
             if tracks:
                 track = tracks[0]
                 self.assertIn("id", track)
@@ -105,6 +106,45 @@ class UltraLeanAdversarialTestSuite(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn("duration", track, "duration is not displayed on cards")
                 self.assertNotIn("movie", track, "movie is synthesized into subtitle")
                 self.assertNotIn("language", track, "language is synthesized into subtitle")
+
+    async def test_home_feed_preserves_lean_trending_and_rejects_incomplete_cache(self):
+        """Regression test: lean tracks from get_trending_tracks must not be dropped by strict_official, and incomplete cached feeds must be bypassed."""
+        from unittest.mock import AsyncMock, patch
+        from app.services import recommendation_service as rec
+        from app.utils.cache import home_feed_cache
+
+        lean_sample = [{"id": "abc12345678", "title": "Vachindamma", "subtitle": "Geetha Govindam • Telugu"}]
+        raw_sample = [{"video_id": "xyz98765432", "title": "Official Song", "artist": "Aditya Music", "duration": 200, "is_official": True}]
+
+        # 1. Lean tracks must pass _is_valid_feed_track, while lean junk titles must still be rejected
+        self.assertTrue(rec._is_valid_feed_track(lean_sample[0]))
+        self.assertFalse(rec._is_valid_feed_track({"id": "bad1", "title": "Non Stop Jukebox Hits", "subtitle": "Mixed"}))
+
+        # 2. Incomplete cached feeds must fail _is_complete_home_feed
+        self.assertFalse(rec._is_complete_home_feed({"mood_mix": lean_sample, "trending": []}))
+
+        home_feed_cache.clear()
+        home_feed_cache.set("home_feed:anon", {
+            "time_context": {"greeting": "Evening", "title": "Vibes", "subtitle": "Sub"},
+            "categories": [],
+            "mood_mix": lean_sample,
+            "for_you": lean_sample,
+            "trending": [],
+            "telugu": [],
+            "hindi": [],
+            "english": [],
+            "lofi": [],
+        }, ttl=60.0)
+
+        try:
+            with patch.object(rec.database, "db", None), \
+                 patch.object(rec, "search_youtube", new=AsyncMock(return_value=raw_sample)), \
+                 patch.object(rec, "get_trending_tracks", new=AsyncMock(return_value=lean_sample)):
+                feed = await rec.get_home_feed(None)
+                for sec in ("mood_mix", "for_you", "trending", "telugu", "hindi", "english", "lofi"):
+                    self.assertGreater(len(feed.get(sec, [])), 0, f"Expected populated shelf for {sec}")
+        finally:
+            home_feed_cache.clear()
 
     # =========================================================================
     # 2. ADVERSARIAL INPUT FUZZING & BOUNDARY TESTING

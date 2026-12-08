@@ -20,14 +20,41 @@ const Auth = {
                 if (typeof loadHomeRecentlyPlayed === 'function') {
                     loadHomeRecentlyPlayed();
                 }
+                if (typeof Lyrics !== 'undefined' && typeof Lyrics.syncWithCurrentUser === 'function') {
+                    Lyrics.syncWithCurrentUser();
+                }
+                this.refreshUserProfile();
             } catch {
                 this.showAuthModal();
             }
         } else {
             this.showAuthModal();
+            if (typeof Lyrics !== 'undefined' && typeof Lyrics.syncWithCurrentUser === 'function') {
+                Lyrics.syncWithCurrentUser();
+            }
         }
 
         this.bindEvents();
+    },
+
+    async refreshUserProfile() {
+        if (!this.hasSession() || !AppState.user?.id) return;
+        const targetUserId = String(AppState.user.id);
+        try {
+            const freshUser = await API.get('/api/auth/me');
+            if (freshUser && freshUser.id && AppState.isAuthenticated && AppState.user?.id && String(AppState.user.id) === targetUserId) {
+                AppState.user = freshUser;
+                try {
+                    localStorage.setItem('wave_user', JSON.stringify(freshUser));
+                } catch (e) {}
+                this.updateUI();
+                if (typeof Lyrics !== 'undefined' && typeof Lyrics.syncWithCurrentUser === 'function') {
+                    Lyrics.syncWithCurrentUser();
+                }
+            }
+        } catch (e) {
+            // Keep locally cached profile if offline or temporarily unreachable
+        }
     },
 
     bindEvents() {
@@ -156,6 +183,10 @@ const Auth = {
 
         AppState.user = data.user;
         AppState.isAuthenticated = true;
+
+        if (typeof Lyrics !== 'undefined' && typeof Lyrics.syncWithCurrentUser === 'function') {
+            Lyrics.syncWithCurrentUser();
+        }
     },
 
     _refreshPromise: null,
@@ -227,6 +258,11 @@ const Auth = {
         document.getElementById('profile-dropdown')?.classList.add('hidden');
         document.getElementById('top-user-avatar')?.setAttribute('aria-expanded', 'false');
 
+        if (typeof Lyrics !== 'undefined') {
+            if (typeof Lyrics.closeFontDropdown === 'function') Lyrics.closeFontDropdown();
+            if (typeof Lyrics.syncWithCurrentUser === 'function') Lyrics.syncWithCurrentUser();
+        }
+
         this.showAuthModal();
         if (wasAuthenticated) {
             showToast('Logged out', 'info');
@@ -279,8 +315,8 @@ const Auth = {
 
             const entries = list.slice(0, 10).map(t => ({
                 video_id: t.video_id,
-                title: t.title || t.track_name || 'Unknown',
-                artist: t.artist || 'Unknown',
+                title: t.title || t.track_name || '',
+                artist: /^unknown(\s+artist)?$/i.test(String(t.artist || '').trim()) ? '' : (t.artist || ''),
                 thumbnail: t.thumbnail || t.album_art || '',
                 duration: t.duration || 0,
                 movie: t.movie || '',

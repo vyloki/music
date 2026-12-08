@@ -147,7 +147,7 @@ const Extract = {
                         id: data.track.video_id || `local_${Date.now()}`,
                         url,
                         title: data.track.title || data.track.track_name || 'Extracted Track',
-                        artist: data.track.artist || 'Unknown Artist',
+                        artist: /^unknown(\s+artist)?$/i.test(String(data.track.artist || '').trim()) ? '' : (data.track.artist || ''),
                         movie: data.track.movie || '',
                         language: data.track.language || '',
                         thumbnail: data.track.thumbnail || data.track.album_art || '',
@@ -182,7 +182,8 @@ const Extract = {
         if (!resultContainer) return;
 
         const title = escapeHtml(track.title || track.track_name || 'Extracted Song');
-        const artist = escapeHtml(track.artist || 'Unknown Artist');
+        const rawArtist = /^unknown(\s+artist)?$/i.test(String(track.artist || '').trim()) ? '' : (track.artist || '');
+        const artist = escapeHtml(rawArtist);
         const movie = escapeHtml(track.movie || '');
         const language = escapeHtml(track.language || '');
         const durationStr = formatDuration(track.duration || 0);
@@ -372,7 +373,8 @@ const Extract = {
             };
 
             const title = escapeHtml(item.title || 'Extracted Track');
-            const artist = escapeHtml(item.artist || 'Unknown Artist');
+            const rawArtist = /^unknown(\s+artist)?$/i.test(String(item.artist || '').trim()) ? '' : (item.artist || '');
+            const artist = escapeHtml(rawArtist);
             const movie = escapeHtml(item.movie || '');
             const language = escapeHtml(item.language || '');
             const durationStr = formatDuration(item.duration || 0);

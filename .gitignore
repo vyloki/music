@@ -34,6 +34,11 @@ Thumbs.db
 
 # Cache
 .cache/
+models/siug/*.onnx
+
+# Playwright
+.playwright/
+.playwright-mcp/
 
 # Node
 node_modules/

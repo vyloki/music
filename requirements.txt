@@ -1,17 +1,20 @@
 # Wave - Music Streaming App Dependencies
 
-# Web Framework
+# Web Framework & ASGI Server
 fastapi>=0.115.2
 uvicorn[standard]>=0.30.0
+websockets>=13.0
+python-multipart>=0.0.9
 
-# MongoDB Async Driver
-motor>=3.6.0
-pymongo>=4.10.0
+# MongoDB Async Driver & SRV DNS
+motor>=3.7.0
+pymongo[srv]>=4.10.0
+dnspython>=2.6.0
 certifi>=2024.2.2
 
-# Authentication
+# Authentication & Encryption
 python-jose[cryptography]>=3.3.0
-passlib[bcrypt]>=1.7.4
+cryptography>=42.0.0
 bcrypt>=4.0.0
 
 # Data Validation
@@ -20,9 +23,15 @@ pydantic-settings>=2.8.0
 email-validator>=2.0.0
 
 # YouTube Audio Extraction & Music Catalog
-yt-dlp>=2025.1.0
+yt-dlp[default,curl-cffi]>=2026.12.6
+yt-dlp-ejs>=0.9.0
+pytubefix>=11.4.0
 ytmusicapi>=1.10.0
 imageio-ffmpeg>=0.5.0
+
+# AI Vocal Separation (Siug Karaoke Engine)
+onnxruntime>=1.32.0
+numpy>=2.0.0
 
 # HTTP Client (for external APIs)
 httpx>=0.28.0

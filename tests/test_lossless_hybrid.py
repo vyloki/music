@@ -45,10 +45,48 @@ class TestLosslessHybrid(unittest.TestCase):
         aac_opts = get_stream_opts("aac")
         self.assertIn("acodec^=opus", opus_opts["format"])
         self.assertNotIn("ios", opus_opts["extractor_args"]["youtube"]["player_client"])
+        self.assertTrue(opus_opts.get("ignore_no_formats_error"))
         self.assertIn("ext=m4a", aac_opts["format"])
         self.assertEqual(_stream_cache_key("abc123", "opus"), "abc123:opus")
         self.assertEqual(_stream_cache_key("abc123", "aac"), "abc123:aac")
         self.assertEqual(_stream_cache_key("abc123", "auto"), "abc123")
+
+    def test_get_stream_url_retries_fallback_clients_on_format_error(self):
+        """Regression test: if primary web/mweb/android clients raise format unavailable, retry with ios/tv fallback."""
+        from app.services import youtube_service as yts
+
+        calls = []
+
+        class FakeYDL:
+            def __init__(self, opts):
+                self.opts = opts
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def extract_info(self, url, download=False):
+                clients = (self.opts.get("extractor_args") or {}).get("youtube", {}).get("player_client", ["default"])
+                calls.append(clients)
+                if len(calls) == 1:
+                    raise Exception("ERROR: [youtube] L70qHh3Vzdc: Requested format is not available")
+                return {
+                    "duration": 283,
+                    "title": "Avunanavaa",
+                    "formats": [
+                        {"url": "https://cdn.example.com/audio.m4a", "ext": "m4a", "acodec": "mp4a.40.2", "vcodec": "none", "abr": 128},
+                    ],
+                }
+
+        with patch.object(yts.yt_dlp, "YoutubeDL", FakeYDL):
+            res = asyncio.run(yts.get_stream_url("L70qHh3Vzdc", codec="opus"))
+
+        self.assertIsNotNone(res)
+        self.assertEqual(res["url"], "https://cdn.example.com/audio.m4a")
+        self.assertEqual(res["ext"], "m4a")
+        self.assertEqual(len(calls), 2)
 
     def test_providers_route_reads_mongodb_underscore_id(self):
         self.assertEqual(_extract_user_id({"_id": "507f1f77bcf86cd799439011"}), "507f1f77bcf86cd799439011")

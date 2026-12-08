@@ -317,6 +317,28 @@ async def get_song_radio(
     return final_list
 
 
+CORE_FEED_SECTIONS = ("trending", "telugu", "hindi", "english", "lofi")
+
+
+def _is_valid_feed_track(track: Any) -> bool:
+    """Validate both raw YouTube track dicts and already-serialized lean tracks."""
+    if not isinstance(track, dict):
+        return False
+    # Lean tracks ({id, title, subtitle}) were already vetted by strict_official before serialization.
+    if "id" in track and "title" in track and not any(
+        k in track for k in ("artist", "uploader", "channel", "video_id", "is_official")
+    ):
+        return bool(track.get("id")) and not is_compilation_or_junk(str(track.get("title") or ""), 0)
+    return is_valid_single_song(track, strict_official=True)
+
+
+def _is_complete_home_feed(feed_data: Optional[Dict[str, Any]]) -> bool:
+    """Return True only when all core home feed shelves contain at least one track."""
+    if not isinstance(feed_data, dict):
+        return False
+    return all(bool(feed_data.get(sec)) for sec in CORE_FEED_SECTIONS)
+
+
 # =====================================================================
 # 3. PERSONALIZED CONTEXTUAL HOME FEED
 # =====================================================================
@@ -332,7 +354,7 @@ async def get_personalized_home_feed(user_id: Optional[str] = None) -> dict:
     """
     cache_key = f"home_feed:{user_id or 'anon'}"
     cached = home_feed_cache.get(cache_key)
-    if cached is not None:
+    if cached is not None and _is_complete_home_feed(cached):
         return cached
 
     time_ctx = get_time_of_day_context()
@@ -415,11 +437,11 @@ async def get_personalized_home_feed(user_id: Optional[str] = None) -> dict:
 
     mood_tracks = [t for t in results[0] if is_valid_single_song(t, strict_official=True)] if isinstance(results[0], list) else []
     for_you_tracks = [t for t in results[1] if is_valid_single_song(t, strict_official=True)] if isinstance(results[1], list) else []
-    trending_tracks = [t for t in results[2] if is_valid_single_song(t, strict_official=True)] if isinstance(results[2], list) else []
-    telugu_tracks = [t for t in results[3] if is_valid_single_song(t, strict_official=True)] if isinstance(results[3], list) else []
-    hindi_tracks = [t for t in results[4] if is_valid_single_song(t, strict_official=True)] if isinstance(results[4], list) else []
-    english_tracks = [t for t in results[5] if is_valid_single_song(t, strict_official=True)] if isinstance(results[5], list) else []
-    lofi_tracks = [t for t in results[6] if is_valid_single_song(t, strict_official=True)] if isinstance(results[6], list) else []
+    trending_tracks = [t for t in results[2] if _is_valid_feed_track(t)] if isinstance(results[2], list) else []
+    telugu_tracks = [t for t in results[3] if _is_valid_feed_track(t)] if isinstance(results[3], list) else []
+    hindi_tracks = [t for t in results[4] if _is_valid_feed_track(t)] if isinstance(results[4], list) else []
+    english_tracks = [t for t in results[5] if _is_valid_feed_track(t)] if isinstance(results[5], list) else []
+    lofi_tracks = [t for t in results[6] if _is_valid_feed_track(t)] if isinstance(results[6], list) else []
 
     # Fallback to regional hits if personalized mood/for_you query timed out
     if not mood_tracks:
@@ -439,7 +461,8 @@ async def get_personalized_home_feed(user_id: Optional[str] = None) -> dict:
         "categories": CATEGORIES,
         "preferred_language": preferred_lang,
     })
-    home_feed_cache.set(cache_key, feed_data, ttl=1800.0)
+    ttl = 1800.0 if _is_complete_home_feed(feed_data) else 60.0
+    home_feed_cache.set(cache_key, feed_data, ttl=ttl)
     return feed_data
 
 
@@ -454,7 +477,7 @@ async def get_trending_tracks(category: str = "trending", limit: int = 15) -> Li
     # 1. Fast in-memory L1 check (< 0.01ms)
     l1_cached = trending_l1_cache.get(cache_key)
     if l1_cached is not None:
-        return l1_cached
+        return [dict(t) for t in l1_cached]
 
     db = database.db
 
@@ -466,11 +489,11 @@ async def get_trending_tracks(category: str = "trending", limit: int = 15) -> Li
                 "cached_at": {"$gt": datetime.now(timezone.utc) - timedelta(hours=24)}
             })
             if cached and cached.get("tracks"):
-                valid_cached = [t for t in cached["tracks"] if is_valid_single_song(t, strict_official=True)]
+                valid_cached = [t for t in cached["tracks"] if _is_valid_feed_track(t)]
                 if len(valid_cached) >= min(limit, 5):
-                    res = valid_cached[:limit]
+                    res = to_lean_tracks(valid_cached, limit=limit)
                     trending_l1_cache.set(cache_key, res, ttl=3600.0)
-                    return res
+                    return [dict(t) for t in res]
         except Exception:
             pass
 
@@ -515,7 +538,7 @@ async def get_home_feed(user_id: Optional[str] = None) -> Dict[str, Any]:
     cache_key = f"home_feed:{user_id or 'anon'}"
     # 1. Fast L1 RAM cache check (< 0.1ms)
     cached = home_feed_cache.get(cache_key)
-    if cached is not None:
+    if cached is not None and _is_complete_home_feed(cached):
         return cached
 
     db = database.db
@@ -529,15 +552,17 @@ async def get_home_feed(user_id: Optional[str] = None) -> Dict[str, Any]:
             })
             if cached_doc and cached_doc.get("feed_data"):
                 feed_data = to_lean_feed(cached_doc["feed_data"])
-                home_feed_cache.set(cache_key, feed_data, ttl=1800.0)
-                return feed_data
+                if _is_complete_home_feed(feed_data):
+                    home_feed_cache.set(cache_key, feed_data, ttl=1800.0)
+                    return feed_data
         except Exception:
             pass
 
     feed_data = await get_personalized_home_feed(user_id)
     if feed_data:
-        home_feed_cache.set(cache_key, feed_data, ttl=1800.0)
-        if db is not None:
+        is_complete = _is_complete_home_feed(feed_data)
+        home_feed_cache.set(cache_key, feed_data, ttl=1800.0 if is_complete else 60.0)
+        if db is not None and is_complete:
             try:
                 await db.recommendation_cache.update_one(
                     {"_id": doc_key},

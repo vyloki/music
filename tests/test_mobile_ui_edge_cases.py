@@ -77,6 +77,17 @@ class TestMobileUIEdgeCases(unittest.TestCase):
         play_body = self.js_player.split("async play(track) {")[1].split("playViaYTBridge(track")[0]
         self.assertIn("this._currentLoadingId = null;", play_body)
 
+    def test_single_click_playback_and_fallback_race_guards(self):
+        """Verify synchronous stream URL resolution, unlockAudio src guard, and onError YTBridge guard."""
+        self.assertIn("buildStreamUrlSync(track)", self.js_player)
+        self.assertIn("this.buildStreamUrlSync(track) || await this.buildStreamUrl(track)", self.js_player)
+        unlock_body = self.js_player.split("const unlockAudio = () => {")[1].split("window.addEventListener('click'")[0]
+        self.assertIn("this.audio.src === silentWav", unlock_body)
+        self.assertIn("this.ensureYTBridge()", unlock_body)
+        on_error_body = self.js_player.split("onError(e) {")[1].split("updateTrackUI(track)")[0]
+        self.assertIn("this.activeEngine === 'yt'", on_error_body)
+        self.assertIn("!this.audio?.getAttribute('src')", on_error_body)
+
     def test_track_cards_have_aria_role_button(self):
         """Verify track cards rendered in app.js declare role='button' and keyboard event handlers."""
         render_block = self.js_app.split("function renderTrackCards")[1].split("function playSingleTrack")[0]

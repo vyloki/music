@@ -13,9 +13,11 @@ from datetime import datetime, timezone, timedelta
 import re
 import json
 
+from difflib import SequenceMatcher
 from app.database import database
 from app.services.http_client import get_http_client
 from app.utils.serializers import clean_spotify_title
+from app.utils.cache import TTLCache
 
 logger = logging.getLogger(__name__)
 
@@ -338,6 +340,7 @@ STREAM_OPTS = {
         }
     },
     "ignoreerrors": False,
+    "ignore_no_formats_error": True,
     "no_color": True,
     "socket_timeout": 15,
 }
@@ -374,6 +377,23 @@ def detect_language(raw_title: str, uploader: str, query: str = "") -> str:
     for k, v in lang_map.items():
         if re.search(r"\b" + k + r"\b", combined):
             return v
+
+    # Native script detection on title/uploader text
+    title_upl = f"{raw_title} {uploader}"
+    if any("\u0C00" <= ch <= "\u0C7F" for ch in title_upl):
+        return "Telugu"
+    if any("\u0B80" <= ch <= "\u0BFF" for ch in title_upl):
+        return "Tamil"
+    if any("\u0D00" <= ch <= "\u0D7F" for ch in title_upl):
+        return "Malayalam"
+    if any("\u0C80" <= ch <= "\u0CFF" for ch in title_upl):
+        return "Kannada"
+    if any("\u0900" <= ch <= "\u097F" for ch in title_upl):
+        return "Hindi"
+    if any("\u0A00" <= ch <= "\u0A7F" for ch in title_upl):
+        return "Punjabi"
+    if any("\u0980" <= ch <= "\u09FF" for ch in title_upl):
+        return "Bengali"
 
     upl_lower = uploader.lower()
     if any(k in upl_lower for k in ["think music telugu", "aditya music", "mango music", "lahari", "saregama telugu", "zee music telugu", "madhura", "t-series telugu"]):
@@ -529,7 +549,9 @@ def _parse_track_metadata(raw_title: str, uploader: str, query: str = "") -> dic
     title = re.sub(r"\[(?:Telugu|Tamil|Hindi|Malayalam|Kannada|Punjabi|English)\]", "", title, flags=re.IGNORECASE).strip()
 
     movie = movie_from_tag
-    artist = uploader or "Unknown Artist"
+    artist = uploader or ""
+    if artist.strip().lower() in ("unknown", "unknown artist"):
+        artist = ""
     is_artist_track = False
 
     # Check if format is "Artist - Song" (e.g. "Ed Sheeran - Shape of You")
@@ -550,10 +572,17 @@ def _parse_track_metadata(raw_title: str, uploader: str, query: str = "") -> dic
                 if candidate_artist and not any(kw in candidate_artist.lower() for kw in ["t-series", "channel", "video", "subscribe"]):
                     artist = candidate_artist
 
+    clean_title = clean_spotify_title(title or raw_title)
+
     if not movie and not is_artist_track and query:
-        q_words = [w for w in query.split() if w.lower() not in ["songs", "song", "video", "audio", "telugu", "tamil", "hindi", "mp3", "all", "best", "hits"]]
-        if q_words:
-            movie = " ".join(w.capitalize() for w in q_words)
+        has_real_artist = bool(artist and artist.strip().lower() not in ("unknown", "unknown artist", "wave music"))
+        q_words = [w for w in query.split() if w.lower() not in ["songs", "song", "video", "audio", "telugu", "tamil", "hindi", "malayalam", "kannada", "punjabi", "english", "mp3", "all", "best", "hits"]]
+        q_clean = " ".join(w.capitalize() for w in q_words)
+        if not has_real_artist and q_clean and q_clean.lower() != clean_title.lower():
+            movie = q_clean
+
+    if movie and movie.strip().lower() == clean_title.lower() and artist and artist.strip().lower() not in ("unknown", "unknown artist", "wave music"):
+        movie = ""
 
     if artist.endswith(" - Topic"):
         artist = artist.replace(" - Topic", "")
@@ -564,8 +593,6 @@ def _parse_track_metadata(raw_title: str, uploader: str, query: str = "") -> dic
         subtitle = f"{movie} • {language}" if language else movie
     else:
         subtitle = f"{artist} • {language}" if language else artist
-
-    clean_title = clean_spotify_title(title or raw_title)
 
     return {
         "title": clean_title,
@@ -681,13 +708,16 @@ def _extract_track_from_ytmusic(item: dict, query: str = "", source: str = "ytmu
         for a in (item.get("artists") or [])
         if isinstance(a, dict) and a.get("name")
     ]
-    artist_str = ", ".join(artists_list) if artists_list else "Unknown Artist"
+    artist_str = ", ".join(artists_list) if artists_list else ""
 
     album_obj = item.get("album")
     album_name = album_obj.get("name", "").strip() if isinstance(album_obj, dict) else ""
 
     meta = _parse_track_metadata(raw_title, artist_str, query)
-    movie = meta["movie"] or clean_spotify_title(album_name) if album_name else meta["movie"]
+    clean_title = meta["title"] or clean_spotify_title(raw_title)
+    movie = meta["movie"] or (clean_spotify_title(album_name) if album_name else "")
+    if movie and movie.strip().lower() == clean_title.lower() and artist_str:
+        movie = ""
     language = meta["language"] or detect_language(f"{raw_title} {album_name}", artist_str, query)
     subtitle = f"{movie} • {language}" if movie and language else (movie or (f"{artist_str} • {language}" if language else artist_str))
 
@@ -874,7 +904,7 @@ async def get_video_info(video_id: str) -> Optional[dict]:
                         "track_name": cached.get("track_name") or cached.get("title") or "Unknown Song",
                         "movie": cached.get("movie", ""),
                         "language": cached.get("language", ""),
-                        "artist": cached.get("artist", "Unknown Artist"),
+                        "artist": "" if str(cached.get("artist", "")).strip().lower() in ("unknown", "unknown artist") else cached.get("artist", ""),
                         "subtitle": cached.get("subtitle", ""),
                         "album": cached.get("album") or cached.get("movie") or "",
                         "duration": int(cached.get("duration") or 0),
@@ -958,42 +988,73 @@ async def get_stream_url(video_id: str, codec: str = "auto") -> Optional[dict]:
         audio_only.sort(key=_score, reverse=True)
         return audio_only[0]
 
+    def _build_stream_result(info: dict, chosen: dict) -> dict:
+        acodec = (chosen.get("acodec") or info.get("acodec") or "").lower().strip()
+        ext = (chosen.get("ext") or info.get("ext") or "mp4").lower().strip()
+        if acodec in ("", "none", "unknown"):
+            if ext in ("webm", "opus"):
+                acodec = "opus"
+            elif ext in ("m4a", "mp4", "aac"):
+                acodec = "aac"
+            else:
+                acodec = ""
+        duration_sec = int(info.get("duration") or 0)
+        filesize = chosen.get("filesize") or chosen.get("filesize_approx") or info.get("filesize")
+        abr = int(round(float(chosen.get("abr") or info.get("abr") or 0)))
+        if abr <= 0 and filesize and duration_sec > 0:
+            abr = max(1, int(round((int(filesize) * 8) / (duration_sec * 1000))))
+        asr = int(chosen.get("asr") or info.get("asr") or 0)
+        detected_family = "opus" if "opus" in acodec or ext == "webm" else "aac"
+        return {
+            "url": chosen["url"],
+            "format": chosen.get("format") or info.get("format", ""),
+            "ext": ext,
+            "acodec": acodec,
+            "abr": abr,
+            "asr": asr,
+            "codec_family": detected_family,
+            "filesize": filesize,
+            "duration": duration_sec,
+            "title": info.get("title", ""),
+            "expires_at": datetime.now(timezone.utc),
+        }
+
+    def _extract_with_opts(url: str, ydl_opts: dict) -> Optional[dict]:
+        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            info = ydl.extract_info(url, download=False)
+            if not info:
+                return None
+            formats = info.get("formats") or []
+            chosen = _pick_best_audio_format(formats, codec_norm) if formats else None
+            if not chosen and info.get("url"):
+                chosen = info
+            if chosen and chosen.get("url"):
+                return _build_stream_result(info, chosen)
+        return None
+
     def _extract():
         url = f"https://www.youtube.com/watch?v={video_id}"
-        opts = get_stream_opts(codec_norm)
-        try:
-            with yt_dlp.YoutubeDL(opts) as ydl:
-                info = ydl.extract_info(url, download=False)
-                if info:
-                    formats = info.get("formats") or []
-                    chosen = _pick_best_audio_format(formats, codec_norm) if formats else None
-                    if not chosen and info.get("url"):
-                        chosen = info
-                    if chosen and chosen.get("url"):
-                        acodec = (chosen.get("acodec") or info.get("acodec") or "").lower()
-                        ext = (chosen.get("ext") or info.get("ext") or "mp4").lower()
-                        duration_sec = int(info.get("duration") or 0)
-                        filesize = chosen.get("filesize") or chosen.get("filesize_approx") or info.get("filesize")
-                        abr = int(round(float(chosen.get("abr") or info.get("abr") or 0)))
-                        if abr <= 0 and filesize and duration_sec > 0:
-                            abr = max(1, int(round((int(filesize) * 8) / (duration_sec * 1000))))
-                        asr = int(chosen.get("asr") or info.get("asr") or 0)
-                        detected_family = "opus" if "opus" in acodec or ext == "webm" else "aac"
-                        return {
-                            "url": chosen["url"],
-                            "format": chosen.get("format") or info.get("format", ""),
-                            "ext": ext,
-                            "acodec": acodec,
-                            "abr": abr,
-                            "asr": asr,
-                            "codec_family": detected_family,
-                            "filesize": filesize,
-                            "duration": duration_sec,
-                            "title": info.get("title", ""),
-                            "expires_at": datetime.now(timezone.utc),
-                        }
-        except Exception as e:
-            logger.error(f"Stream extraction error for {video_id} ({codec_norm}): {e}")
+        primary_opts = get_stream_opts(codec_norm)
+        fallback_ios_tv = {
+            **dict(STREAM_OPTS),
+            "format": "bestaudio/best",
+            "extractor_args": {"youtube": {"player_client": ["ios", "tv", "web_safari", "android_vr"]}},
+        }
+        fallback_default = {
+            **{k: v for k, v in STREAM_OPTS.items() if k != "extractor_args"},
+            "format": "bestaudio/best",
+        }
+        last_err = None
+        for idx, opts in enumerate((primary_opts, fallback_ios_tv, fallback_default)):
+            try:
+                extracted = _extract_with_opts(url, opts)
+                if extracted:
+                    return extracted
+            except Exception as e:
+                last_err = e
+                logger.debug(f"Stream extraction attempt {idx + 1} failed for {video_id} ({codec_norm}): {e}")
+        if last_err is not None:
+            logger.error(f"Stream extraction error for {video_id} ({codec_norm}): {last_err}")
         return None
 
     loop = asyncio.get_running_loop()
@@ -1150,45 +1211,358 @@ async def get_related_videos(video_id: str, max_results: int = 10) -> List[dict]
     return await loop.run_in_executor(_ytdlp_executor, _get_related)
 
 
+_NON_ORIGINAL_VERSION_RE = re.compile(
+    r"\b("
+    r"cover|remix|lofi|lo-fi|mashup|karaoke|instrumental|unplugged|live|"
+    r"slowed|reverb|8d|3d|bgm|ringtone|tribute|parody|acoustic|"
+    r"piano|guitar|violin|flute|carnatic|flip|nightcore|status|"
+    r"whatsapp|dialogue|dialogues|made popular by|reprise|version by|"
+    r"multilanguage|multi language|jukebox|full album|compilation|mix"
+    r")\b",
+    re.IGNORECASE,
+)
+
+_NON_INDIAN_LANGUAGES = {
+    "english", "spanish", "korean", "japanese", "french",
+    "german", "italian", "portuguese", "arabic",
+}
+
+_LANGUAGE_NAMES_RE = re.compile(
+    r"\b(telugu|tamil|hindi|malayalam|kannada|punjabi|english|bengali|marathi|gujarati|bhojpuri)\b",
+    re.IGNORECASE,
+)
+
+_album_meta_cache = TTLCache(maxsize=500, default_ttl=86400.0)
+
+
+def _normalize_lang_match_text(text: str, strip_languages: bool = True) -> str:
+    """Normalize a track title or movie/album name for strict comparison."""
+    if not text:
+        return ""
+    s = clean_spotify_title(text)
+    s = re.sub(r"\((?:feat|ft|with)\.?[^)]*\)", "", s, flags=re.IGNORECASE)
+    s = re.sub(r"\[(?:feat|ft|with)\.?[^\]]*\]", "", s, flags=re.IGNORECASE)
+    s = re.sub(r"\(original\s+(?:motion\s+picture\s+)?soundtrack\)", "", s, flags=re.IGNORECASE)
+    s = re.sub(r"\[original\s+(?:motion\s+picture\s+)?soundtrack\]", "", s, flags=re.IGNORECASE)
+    s = re.sub(r"\boriginal\s+(?:motion\s+picture\s+)?soundtrack\b", "", s, flags=re.IGNORECASE)
+    s = re.sub(r"\bpart[\s\-]*0*(\d+)\b", r"part \1", s, flags=re.IGNORECASE)
+    s = re.sub(r"\b(?:ost|soundtrack|vol\.?\s*\d+|volume\s*\d+)\b", "", s, flags=re.IGNORECASE)
+    if strip_languages:
+        s = _LANGUAGE_NAMES_RE.sub("", s)
+    s = re.sub(r"[^a-z0-9\s]", " ", s.lower())
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def _normalize_movie_name(movie: str) -> str:
+    """Normalize a movie/album name while stripping edition/language/part-01 noise."""
+    if not movie:
+        return ""
+    m_from = re.search(r'from\s*["\'\“\‘]([^"\'\”\’]+)["\'\”\’]', movie, re.IGNORECASE)
+    if m_from:
+        movie = m_from.group(1)
+    s = _normalize_lang_match_text(movie, strip_languages=True)
+    # Collapse trailing "part 1" for cases like "Pushpa - The Rise" vs "Pushpa The Rise Part - 01"
+    s = re.sub(r"\bpart\s+1\b", "", s).strip()
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def _titles_match(title_a: str, title_b: str) -> bool:
+    """Return True if two normalized song titles refer to the same song."""
+    na = _normalize_lang_match_text(title_a)
+    nb = _normalize_lang_match_text(title_b)
+    if not na or not nb:
+        return False
+    if na == nb or na.replace(" ", "") == nb.replace(" ", ""):
+        return True
+    ta = set(na.split())
+    tb = set(nb.split())
+    if not ta or not tb:
+        return False
+    jaccard = len(ta & tb) / len(ta | tb)
+    if jaccard >= 0.75:
+        return True
+    return SequenceMatcher(None, na, nb).ratio() >= 0.84
+
+
+def _movies_match(movie_a: str, movie_b: str) -> bool:
+    """Return True if two movie/album names refer to the same film."""
+    ma = _normalize_movie_name(movie_a)
+    mb = _normalize_movie_name(movie_b)
+    if not ma or not mb:
+        return False
+    # Prevent matching sequel "2"/"3" with part 1
+    nums_a = set(re.findall(r"\b[2-9]\b", ma))
+    nums_b = set(re.findall(r"\b[2-9]\b", mb))
+    if nums_a != nums_b:
+        return False
+    if ma == mb or ma.replace(" ", "") == mb.replace(" ", ""):
+        return True
+    ta = set(ma.split())
+    tb = set(mb.split())
+    if ta and tb and (len(ta & tb) / len(ta | tb)) >= 0.75:
+        return True
+    if len(ma) >= 4 and len(mb) >= 4 and (ma in mb or mb in ma):
+        return True
+    return SequenceMatcher(None, ma, mb).ratio() >= 0.85
+
+
+def _artists_overlap(artist_a: str, artist_b: str) -> bool:
+    """Return True if two artist strings share at least one artist name."""
+    if not artist_a or not artist_b:
+        return False
+    split_re = re.compile(r"[,&|/]+")
+    set_a = {a.strip().lower() for a in split_re.split(artist_a) if len(a.strip()) >= 2}
+    set_b = {b.strip().lower() for b in split_re.split(artist_b) if len(b.strip()) >= 2}
+    if not set_a or not set_b:
+        return False
+    for a in set_a:
+        for b in set_b:
+            if a == b or (len(a) >= 4 and len(b) >= 4 and (a in b or b in a)):
+                return True
+    return False
+
+
+def _title_phonetic_overlap(title_a: str, title_b: str) -> bool:
+    """Check if translated titles share a strong consonant/prefix stem (e.g. Naatu/Naacho)."""
+    na = re.sub(r"\s+", "", _normalize_lang_match_text(title_a))
+    nb = re.sub(r"\s+", "", _normalize_lang_match_text(title_b))
+    if len(na) < 4 or len(nb) < 4:
+        return False
+    return na[:4] == nb[:4] or SequenceMatcher(None, na, nb).ratio() >= 0.55
+
+
+def _is_non_original_version(title: str, album: str = "") -> bool:
+    """Return True if title or album indicates a cover, remix, lofi, karaoke, or fan edit."""
+    return bool(
+        _NON_ORIGINAL_VERSION_RE.search(title or "")
+        or _NON_ORIGINAL_VERSION_RE.search(album or "")
+    )
+
+
+def _get_album_metadata_sync(album_id: str) -> Optional[dict]:
+    """Fetch and cache lightweight album language + track-title set from YTMusic."""
+    if not album_id:
+        return None
+    cached = _album_meta_cache.get(album_id)
+    if cached is not None:
+        return cached
+    yt = _get_ytmusic()
+    if yt is None:
+        return None
+    try:
+        alb = yt.get_album(album_id) or {}
+        alb_title = alb.get("title") or ""
+        alb_artists = ", ".join(
+            a.get("name", "") for a in (alb.get("artists") or []) if isinstance(a, dict) and a.get("name")
+        )
+        # Do NOT pass Wikipedia film description here: YTMusic copies the original-language
+        # film synopsis (e.g. "Telugu-language film") onto dubbed Hindi/Tamil/Kannada albums.
+        alb_lang = detect_language(alb_title, alb_artists, query="")
+        track_titles = {
+            _normalize_lang_match_text(t.get("title") or "")
+            for t in (alb.get("tracks") or [])
+            if t.get("title")
+        }
+        track_titles.discard("")
+        meta = {
+            "language": alb_lang,
+            "track_titles": track_titles,
+        }
+        _album_meta_cache.set(album_id, meta)
+        return meta
+    except Exception as e:
+        logger.debug(f"Album metadata lookup failed for {album_id}: {e}")
+        return None
+
+
+def _get_song_context_sync(video_id: str) -> dict:
+    """Fetch duration, artist, album_id, and language for the current track from YTMusic."""
+    yt = _get_ytmusic()
+    if yt is None or not video_id:
+        return {}
+    try:
+        song = yt.get_song(video_id) or {}
+        vd = song.get("videoDetails") or {}
+        title = vd.get("title") or ""
+        author = vd.get("author") or ""
+        duration = int(vd.get("lengthSeconds") or 0)
+        album_id = ""
+        # Check watch playlist for album browseId if available
+        try:
+            wp = yt.get_watch_playlist(videoId=video_id, limit=1) or {}
+            tracks = wp.get("tracks") or []
+            if tracks and isinstance(tracks[0].get("album"), dict):
+                album_id = tracks[0]["album"].get("id") or ""
+        except Exception:
+            pass
+        return {
+            "title": title,
+            "artist": author,
+            "duration": duration,
+            "album_id": album_id,
+            "language": detect_language(title, author, query=""),
+        }
+    except Exception:
+        return {}
+
+
 async def get_language_versions(
     track_name: str,
     movie: str = "",
     current_video_id: str = "",
+    artist: str = "",
+    current_language: str = "",
+    duration: int = 0,
 ) -> List[dict]:
     """
-    Search YouTube for this song in multiple languages and return one best match per language.
-    Uses asyncio.gather with Semaphore(3) to cap concurrent searches.
-    Languages checked: Telugu, Tamil, Hindi, Malayalam, Kannada.
+    Discover genuine, official multi-language versions of a song across Indian languages
+    (Telugu, Tamil, Hindi, Malayalam, Kannada).
+    Strictly validates song/movie identity, officiality, duration parity, and target language
+    without allowing search query keywords to poison language detection.
     """
+    clean_track = clean_spotify_title(track_name)
+    if not clean_track or clean_track.lower() in ("song", "unknown", "playing..."):
+        return []
+
+    raw_movie = (movie or "").strip()
+    norm_track = _normalize_lang_match_text(clean_track)
+    norm_movie = _normalize_movie_name(raw_movie)
+    has_distinct_movie = bool(norm_movie and norm_movie != norm_track)
+    effective_movie = raw_movie if has_distinct_movie else ""
+
+    own_detected_lang = (current_language or "").strip() or detect_language(
+        f"{track_name} {raw_movie}", artist, query=""
+    )
+    if own_detected_lang and own_detected_lang.lower() in _NON_INDIAN_LANGUAGES:
+        return []
+
+    loop = asyncio.get_running_loop()
+    cur_ctx = {}
+    if current_video_id and (not duration or not artist or has_distinct_movie):
+        try:
+            cur_ctx = await asyncio.wait_for(
+                loop.run_in_executor(_ytdlp_executor, _get_song_context_sync, current_video_id),
+                timeout=3.0,
+            )
+        except Exception:
+            cur_ctx = {}
+
+    cur_dur = int(duration or cur_ctx.get("duration") or 0)
+    cur_artist = artist or cur_ctx.get("artist") or ""
+    cur_album_id = cur_ctx.get("album_id") or ""
+    cur_album_meta = None
+    if cur_album_id:
+        cur_album_meta = await loop.run_in_executor(
+            _ytdlp_executor, _get_album_metadata_sync, cur_album_id
+        )
+        if not own_detected_lang and cur_album_meta and cur_album_meta.get("language"):
+            own_detected_lang = cur_album_meta["language"]
+
+    if own_detected_lang and own_detected_lang.lower() in _NON_INDIAN_LANGUAGES:
+        return []
+
     languages = ["Telugu", "Tamil", "Hindi", "Malayalam", "Kannada"]
-    base_query = f"{track_name} {movie}".strip()
+    base_query = f"{clean_track} {effective_movie}".strip() if effective_movie else clean_track
     sem = asyncio.Semaphore(3)
 
-    async def _search_one_language(lang: str) -> Optional[dict]:
+    def _search_ytm_candidates_sync(search_q: str) -> List[tuple]:
+        yt = _get_ytmusic()
+        if yt is None:
+            return []
+        try:
+            raw_items = yt.search(search_q, filter="songs", limit=8) or []
+            out = []
+            for item in raw_items:
+                # CRITICAL: pass query="" so detect_language uses ONLY the candidate's own metadata
+                cand = _extract_track_from_ytmusic(item, query="", source="ytmusic")
+                if cand and cand.get("video_id"):
+                    alb = item.get("album")
+                    alb_id = alb.get("id", "") if isinstance(alb, dict) else ""
+                    alb_name = alb.get("name", "") if isinstance(alb, dict) else ""
+                    out.append((cand, item.get("title") or "", alb_id, alb_name))
+            return out
+        except Exception as e:
+            logger.debug(f"YTMusic language version search failed for '{search_q}': {e}")
+            return []
+
+    async def _search_one_language(lang: str) -> List[dict]:
+        if own_detected_lang and own_detected_lang.lower() == lang.lower():
+            return []
+
         async with sem:
             query = f"{base_query} {lang} song"
             try:
-                # Fast timeout of 3.5s and max_results=3 for snappy resolution
-                results = await asyncio.wait_for(
-                    search_youtube(query, max_results=3),
-                    timeout=3.5,
+                raw_candidates = await asyncio.wait_for(
+                    loop.run_in_executor(_ytdlp_executor, _search_ytm_candidates_sync, query),
+                    timeout=4.0,
                 )
-                for r in results:
-                    vid = r.get("video_id", "")
-                    # Skip the current playing song's own video
-                    if vid and vid != current_video_id:
-                        detected_lang = r.get("language", "")
-                        # Only return if language matches or is close
-                        if not detected_lang or detected_lang.lower() == lang.lower():
-                            r["language"] = lang  # Force the language we searched for
-                            return r
             except asyncio.TimeoutError:
-                logger.debug(f"Language version search timed out (3.5s) for {lang}")
+                logger.debug(f"Language version search timed out (4.0s) for {lang}")
+                return []
             except Exception as e:
                 logger.debug(f"Language version search failed for {lang}: {e}")
-            return None
+                return []
 
-    # Fan out all language searches in parallel capped by semaphore
+            valid_matches: List[dict] = []
+            for rank, (cand, raw_title, alb_id, alb_name) in enumerate(raw_candidates):
+                vid = cand.get("video_id", "")
+                if not vid or vid == current_video_id:
+                    continue
+                if _is_non_original_version(raw_title, alb_name):
+                    continue
+                if not is_valid_single_song(cand, strict_official=True):
+                    continue
+
+                cand_dur = int(cand.get("duration") or 0)
+                if cur_dur > 0 and cand_dur > 0 and abs(cand_dur - cur_dur) > 18:
+                    continue
+
+                cand_title = cand.get("track_name") or cand.get("title") or ""
+                cand_album = alb_name or cand.get("movie") or cand.get("album") or ""
+                cand_artist = cand.get("artist") or ""
+                same_title = _titles_match(clean_track, cand_title)
+
+                # Own-metadata language check (never poisoned by search query)
+                cand_own_lang = detect_language(
+                    f"{raw_title} {alb_name}", cand_artist, query=""
+                )
+                if not cand_own_lang and has_distinct_movie and alb_id and rank <= 5:
+                    alb_meta = await loop.run_in_executor(
+                        _ytdlp_executor, _get_album_metadata_sync, alb_id
+                    )
+                    if alb_meta and alb_meta.get("language"):
+                        cand_own_lang = alb_meta["language"]
+
+                # Strictly require confirmed target language from the candidate's own metadata;
+                # never guess or force a language onto an unlabeled track.
+                if cand_own_lang.lower() != lang.lower():
+                    continue
+
+                if has_distinct_movie:
+                    if not _movies_match(effective_movie, cand_album):
+                        continue
+                    if cur_album_id and alb_id and alb_id == cur_album_id:
+                        # Different song in the exact same single-language album -> skip
+                        continue
+                    if not same_title:
+                        # Translated title (e.g. Chuttamalle -> Dheere Dheere / Paththavaikkum, Kesariya -> Kumkumala)
+                        if cur_dur <= 0 or cand_dur <= 0 or abs(cand_dur - cur_dur) > 15:
+                            continue
+                        if rank > 5 and not (_artists_overlap(cur_artist, cand_artist) or _title_phonetic_overlap(clean_track, cand_title)):
+                            continue
+                else:
+                    # Single / non-movie song: must match title AND artist/official source
+                    if not same_title:
+                        continue
+                    if not (_artists_overlap(cur_artist, cand_artist) or is_official_music_source(cand_artist, raw_title)):
+                        continue
+
+                cand_copy = dict(cand)
+                cand_copy["language"] = lang
+                valid_matches.append(cand_copy)
+
+            return valid_matches
+
     tasks = [_search_one_language(lang) for lang in languages]
     results = await asyncio.gather(*tasks, return_exceptions=True)
 
@@ -1197,21 +1571,23 @@ async def get_language_versions(
     if current_video_id:
         seen_ids.add(current_video_id)
 
-    for i, r in enumerate(results):
-        if r and isinstance(r, dict):
-            vid = r.get("video_id", "")
-            if vid and vid not in seen_ids:
-                seen_ids.add(vid)
-                versions.append({
-                    "language": languages[i],
-                    "video_id": vid,
-                    "title": r.get("track_name") or r.get("title", ""),
-                    "thumbnail": r.get("thumbnail", ""),
-                    "artist": r.get("artist", ""),
-                    "duration": r.get("duration", 0),
-                    "movie": r.get("movie", ""),
-                    "subtitle": r.get("subtitle", ""),
-                })
+    for i, candidates_for_lang in enumerate(results):
+        if isinstance(candidates_for_lang, list):
+            for r in candidates_for_lang:
+                vid = r.get("video_id", "")
+                if vid and vid not in seen_ids:
+                    seen_ids.add(vid)
+                    versions.append({
+                        "language": languages[i],
+                        "video_id": vid,
+                        "title": r.get("track_name") or r.get("title", ""),
+                        "thumbnail": r.get("thumbnail", ""),
+                        "artist": r.get("artist", ""),
+                        "duration": r.get("duration", 0),
+                        "movie": r.get("movie", ""),
+                        "subtitle": r.get("subtitle", ""),
+                    })
+                    break
 
     return versions
 

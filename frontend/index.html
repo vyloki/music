@@ -24,6 +24,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Bricolage+Grotesque:wght@500;700&family=Caveat:wght@500;700&family=Cinzel:wght@500;700&family=Cormorant+Garamond:wght@500;600;700&family=DM+Sans:wght@400;600;700&family=Dancing+Script:wght@500;700&family=Fraunces:opsz,wght@9..144,500;9..144,700&family=Indie+Flower&family=Instrument+Serif&family=JetBrains+Mono:wght@400;600;700&family=Kaushan+Script&family=Lora:wght@500;600;700&family=Merriweather:wght@400;700&family=Montserrat:wght@500;600;700&family=Nunito:wght@500;700&family=Outfit:wght@500;700&family=Pacifico&family=Playfair+Display:wght@500;600;700&family=Poppins:wght@500;600;700&family=Quicksand:wght@500;700&family=Raleway:wght@500;600;700&family=Satisfy&family=Space+Grotesk:wght@500;700&family=Space+Mono:wght@400;700&family=Syne:wght@600;700&display=swap" rel="stylesheet">
 
     <!-- Lucide Icons -->
     <script src="https://unpkg.com/lucide@latest/dist/umd/lucide.min.js"></script>
@@ -328,6 +329,26 @@
             <!-- ===== HOME PAGE ===== -->
             <section id="page-home" class="page active">
                 <div class="hero-stage">
+                    <img
+                        class="hero-stage-bg hero-stage-bg--light"
+                        src="/static/assets/hero/hero-light-1080.webp"
+                        srcset="/static/assets/hero/hero-light-640.webp 640w, /static/assets/hero/hero-light-1080.webp 1080w, /static/assets/hero/hero-light-1920.webp 1920w"
+                        sizes="(max-width: 768px) 100vw, 1280px"
+                        alt=""
+                        aria-hidden="true"
+                        decoding="async"
+                        fetchpriority="high"
+                    >
+                    <img
+                        class="hero-stage-bg hero-stage-bg--dark"
+                        src="/static/assets/hero/hero-dark-1080.webp"
+                        srcset="/static/assets/hero/hero-dark-640.webp 640w, /static/assets/hero/hero-dark-1080.webp 1080w, /static/assets/hero/hero-dark-1920.webp 1920w"
+                        sizes="(max-width: 768px) 100vw, 1280px"
+                        alt=""
+                        aria-hidden="true"
+                        decoding="async"
+                        fetchpriority="high"
+                    >
                     <div class="hero-stage-inner">
                         <h1 class="page-title">Good <span id="greeting-time">day</span></h1>
                         <p class="page-subtitle">Discover and play your favorite songs worldwide</p>
@@ -336,11 +357,6 @@
                             <button type="button" class="btn-hero-pill" id="btn-hero-play-mix" onclick="document.getElementById('btn-mood-play-all')?.click()">Play Mix</button>
                         </div>
                     </div>
-                </div>
-
-                <!-- Genre & Mood Filter Pills -->
-                <div class="category-pills" id="home-categories">
-                    <!-- Rendered dynamically -->
                 </div>
 
                 <!-- Recently Played -->
@@ -895,7 +911,6 @@
 
                 <!-- Extra Controls (Right) -->
                 <div class="player-extra">
-                    <span class="badge player-quality-badge hidden" id="player-quality-badge"></span>
                     <span class="time-display">
                         <span id="time-current">0:00</span>
                         <span class="time-sep">/</span>
@@ -954,8 +969,39 @@
                 <span id="lyrics-artist">Artist</span>
             </div>
             <div class="lyrics-header-actions">
-                <button type="button" class="btn-siug-pill" id="btn-siug-mode" title="Toggle Siug Sing-Along Mode" aria-pressed="false">Siug</button>
-                <span class="badge" id="lyrics-badge">Lyrics</span>
+                <div class="lyrics-fonts-wrapper" id="lyrics-fonts-wrapper">
+                    <button
+                        type="button"
+                        class="btn-lyrics-fonts"
+                        id="btn-lyrics-fonts"
+                        aria-haspopup="true"
+                        aria-expanded="false"
+                        aria-controls="lyrics-fonts-dropdown"
+                        title="Lyrics Fonts"
+                    >
+                        <span class="lyrics-fonts-btn-label">Lyrics Fonts</span>
+                        <i data-lucide="chevron-down" class="lyrics-fonts-chevron"></i>
+                    </button>
+                    <div
+                        class="lyrics-fonts-dropdown hidden"
+                        id="lyrics-fonts-dropdown"
+                        role="menu"
+                        aria-label="Lyrics Fonts"
+                    >
+                        <div class="lyrics-fonts-search-wrap">
+                            <input
+                                type="search"
+                                id="lyrics-fonts-search"
+                                class="lyrics-fonts-search"
+                                placeholder="Search fonts..."
+                                autocomplete="off"
+                                spellcheck="false"
+                                aria-label="Search lyrics fonts"
+                            >
+                        </div>
+                        <div class="lyrics-fonts-list" id="lyrics-fonts-list"></div>
+                    </div>
+                </div>
             </div>
         </div>
 
@@ -972,9 +1018,10 @@
             </div>
         </div>
 
-        <!-- Sub-bar containing Language Switcher (Desktop / Fallback) -->
+        <!-- Sub-bar containing Language Switcher & Siug Toggle -->
         <div class="lyrics-toolbar" id="lyrics-toolbar">
             <div class="lyrics-lang-bar hidden" id="lyrics-lang-switcher"></div>
+            <button type="button" class="btn-siug-pill" id="btn-siug-mode" title="Toggle Siug Sing-Along Mode" aria-pressed="false">Siug</button>
         </div>
 
         <!-- Lyrics Body Container (Scrollable lines with spotlight highlight) -->
@@ -1138,12 +1185,12 @@
             caches.keys().then((keys) => keys.forEach((k) => caches.delete(k)));
         }
     </script>
-    <script src="/static/js/app.js?v=15.0"></script>
+    <script src="/static/js/app.js?v=15.1"></script>
     <script src="/static/js/auth.js?v=15.0"></script>
     <script src="/static/js/audio_dsp.js?v=15.0"></script>
     <script src="/static/js/musickit_engine.js?v=15.0"></script>
     <script src="/static/js/providers.js?v=15.0"></script>
-    <script src="/static/js/player.js?v=15.0"></script>
+    <script src="/static/js/player.js?v=15.1"></script>
     <script src="/static/js/library.js?v=15.0"></script>
     <script src="/static/js/extract.js?v=15.0"></script>
     <script src="/static/js/lyrics.js?v=15.0"></script>

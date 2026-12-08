@@ -50,9 +50,22 @@ def format_quality_label(
     asr: int = 0,
     bit_depth: int = 0,
     is_lossless: bool = False,
+    ext: str = "",
 ) -> str:
     """Generate a concise, high-contrast typographic quality tag (e.g. 'FLAC 24/96', 'OPUS 160K')."""
-    codec_u = (acodec or "").upper()
+    codec_u = (acodec or "").strip().upper()
+    if codec_u in ("NONE", "UNKNOWN", "N/A", "NA", "NULL", "AUDIO"):
+        codec_u = ""
+    if not codec_u and ext:
+        ext_u = ext.strip().upper().lstrip(".")
+        if ext_u in ("WEBM", "OPUS"):
+            codec_u = "OPUS"
+        elif ext_u in ("M4A", "MP4", "AAC"):
+            codec_u = "AAC"
+        elif ext_u == "MP3":
+            codec_u = "MP3"
+        elif ext_u == "FLAC":
+            codec_u = "FLAC"
     if "OPUS" in codec_u:
         codec_u = "OPUS"
     elif "MP4A" in codec_u or "AAC" in codec_u:

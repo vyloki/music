@@ -54,7 +54,9 @@ def user_to_response(user: dict) -> UserResponse:
         settings=user.get("settings", {
             "theme": "sand",
             "quality": "high",
-            "language_preference": []
+            "language_preference": [],
+            "lyrics_font": "default",
+            "lyrics_favorite_fonts": [],
         }),
     )
 
@@ -114,7 +116,9 @@ async def register(data: UserRegister, db=Depends(get_db)):
         "settings": {
             "theme": "sand",
             "quality": "high",
-            "language_preference": []
+            "language_preference": [],
+            "lyrics_font": "default",
+            "lyrics_favorite_fonts": [],
         }
     }
 
@@ -324,14 +328,13 @@ async def update_profile(
     if data.avatar_url is not None:
         update_fields["avatar_url"] = data.avatar_url
     if data.settings is not None:
-        # Merge settings (don't replace entirely)
-        current_settings = user.get("settings", {})
+        current_settings = user.get("settings")
         if isinstance(current_settings, dict):
-            merged_settings = dict(current_settings)
-            merged_settings.update(data.settings)
+            # Atomic dot-notation $set per key avoids overwriting concurrent setting updates
+            for k, val in data.settings.items():
+                update_fields[f"settings.{k}"] = val
         else:
-            merged_settings = data.settings
-        update_fields["settings"] = merged_settings
+            update_fields["settings"] = data.settings
 
     if update_fields and db is not None:
         update_fields["updated_at"] = datetime.now(timezone.utc)
@@ -341,9 +344,18 @@ async def update_profile(
             return_document=ReturnDocument.AFTER
         )
         if not updated_user:
-            updated_user = {**user, **update_fields}
+            updated_user = dict(user)
     else:
-        updated_user = {**user, **update_fields}
+        updated_user = dict(user)
+        if data.display_name is not None:
+            updated_user["display_name"] = data.display_name
+        if data.avatar_url is not None:
+            updated_user["avatar_url"] = data.avatar_url
+        if data.settings is not None:
+            cur_s = updated_user.get("settings")
+            merged = dict(cur_s) if isinstance(cur_s, dict) else {}
+            merged.update(data.settings)
+            updated_user["settings"] = merged
 
     updated_user["_id"] = str(updated_user["_id"])
     return user_to_response(updated_user)

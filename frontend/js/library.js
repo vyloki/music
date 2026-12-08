@@ -220,11 +220,11 @@ const Library = {
                 <div class="track-list">
                     ${tracks.map((track, i) => {
                         const meta = typeof getTrackMetadata === 'function' ? getTrackMetadata(track) : {
-                            title: track.track_name || track.title || 'Unknown Song',
+                            title: track.track_name || track.title || '',
                             movie: track.movie || '',
                             language: track.language || '',
-                            artist: track.artist || 'Unknown Artist',
-                            subtitle: track.artist || 'Unknown Artist'
+                            artist: /^unknown(\s+artist)?$/i.test(String(track.artist || '').trim()) ? '' : (track.artist || ''),
+                            subtitle: /^unknown(\s+artist)?$/i.test(String(track.artist || '').trim()) ? '' : (track.artist || '')
                         };
                         const name = escapeHtml(meta.title);
                         const movie = escapeHtml(meta.movie);
@@ -248,7 +248,7 @@ const Library = {
                         return `
                         <div class="track-row" onclick="Library.playLikedIndex(${i})">
                             <div class="track-row-art">
-                                <img src="${safeThumb}" alt="" onerror="this.style.display='none'">
+                                <img src="${safeThumb}" alt="" onerror="this.style.display='none';this.parentElement?.classList.add('no-art');">
                             </div>
                             <div class="track-row-info">
                                 <div class="track-row-title">${name}</div>
@@ -305,8 +305,13 @@ const Library = {
             if (typeof playSingleTrack === 'function') {
                 playSingleTrack(item.video_id, {
                     video_id: item.video_id,
+                    track_name: meta.title || item.track_name || item.title,
                     title: meta.title || item.title,
                     artist: meta.artist || item.artist,
+                    movie: meta.movie || item.movie || '',
+                    language: meta.language || item.language || '',
+                    subtitle: meta.subtitle || item.subtitle || '',
+                    duration: item.duration || 0,
                     thumbnail: item.thumbnail
                 });
             }
@@ -343,7 +348,7 @@ const Library = {
                             return `
                             <div class="track-row" onclick="Library.playHistoryTrack(${i})">
                                 <div class="track-row-art">
-                                    <img src="${escapeHtml(item.thumbnail || item.album_art || '')}" alt="" onerror="this.style.display='none'">
+                                    <img src="${escapeHtml(item.thumbnail || item.album_art || '')}" alt="" onerror="this.style.display='none';this.parentElement?.classList.add('no-art');">
                                 </div>
                                 <div class="track-row-info">
                                     <div class="track-row-title">${escapeHtml(meta.title)}</div>
@@ -447,7 +452,7 @@ const Library = {
                                 return `
                                 <div class="track-row" onclick="Library.playPlaylistIndex(${i})">
                                     <div class="track-row-art">
-                                        <img src="${escapeHtml(track.thumbnail || track.album_art || '')}" alt="" onerror="this.style.display='none'">
+                                        <img src="${escapeHtml(track.thumbnail || track.album_art || '')}" alt="" onerror="this.style.display='none';this.parentElement?.classList.add('no-art');">
                                     </div>
                                     <div class="track-row-info">
                                         <div class="track-row-title">${escapeHtml(meta.title)}</div>
@@ -562,8 +567,8 @@ const Library = {
         try {
             await API.post(`/api/playlists/${playlistId}/tracks`, {
                 video_id: track.video_id,
-                title: track.track_name || track.title || 'Unknown',
-                artist: track.artist || 'Unknown',
+                title: track.track_name || track.title || '',
+                artist: /^unknown(\s+artist)?$/i.test(String(track.artist || '').trim()) ? '' : (track.artist || ''),
                 duration: track.duration || 0,
                 thumbnail: track.thumbnail || track.album_art || '',
             });
