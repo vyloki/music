@@ -1,43 +1,46 @@
 # Wave - Music Streaming App Dependencies
 
 # Web Framework & ASGI Server
-fastapi>=0.115.2
-uvicorn[standard]>=0.30.0
-websockets>=13.0
-python-multipart>=0.0.9
+fastapi>=0.162.2,<1.0.0
+uvicorn[standard]>=0.34.3,<1.0.0
+websockets>=17.0,<18.0
+python-multipart>=0.0.22,<1.0.0
 
 # MongoDB Async Driver & SRV DNS
-motor>=3.7.0
-pymongo[srv]>=4.10.0
-dnspython>=2.6.0
-certifi>=2024.2.2
+motor>=3.7.0,<4.0.0
+pymongo>=4.10.0,<5.0.0
+dnspython>=2.6.0,<3.0.0
+certifi>=2026.10.19
 
 # Authentication & Encryption
-python-jose[cryptography]>=3.3.0
+python-jose[cryptography]>=3.4.0,<4.0.0
 cryptography>=42.0.0
-bcrypt>=4.0.0
+bcrypt>=4.3.0,<5.0.0
 
 # Data Validation
-pydantic>=2.10.0
-pydantic-settings>=2.8.0
-email-validator>=2.0.0
+pydantic>=2.11.4,<3.0.0
+pydantic-settings>=2.8.0,<3.0.0
+email-validator>=2.2.0,<3.0.0
 
-# YouTube Audio Extraction & Music Catalog
+# YouTube Audio Extraction, Node.js EJS Runtime & Music Catalog
 yt-dlp[default,curl-cffi]>=2026.12.6
 yt-dlp-ejs>=0.9.0
+curl-cffi>=0.17.0
 pytubefix>=11.4.0
-ytmusicapi>=1.10.0
-imageio-ffmpeg>=0.5.0
+nodejs-wheel-binaries>=22.20.0
+ytmusicapi>=1.12.4,<2.0.0
+imageio-ffmpeg>=0.8.0,<1.0.0
+aiohttp>=3.12.13,<4.0.0
 
 # AI Vocal Separation (Siug Karaoke Engine)
-onnxruntime>=1.32.0
-numpy>=2.0.0
+onnxruntime>=1.32.0,<2.0.0
+numpy>=2.0.0,<3.0.0
 
 # HTTP Client (for external APIs)
-httpx>=0.28.0
+httpx>=0.28.1,<1.0.0
 
 # Environment Variables
-python-dotenv>=1.0.0
+python-dotenv>=1.1.0,<2.0.0
 
 # CORS & Static Files
-aiofiles>=24.0.0
+aiofiles>=24.1.0,<26.0.0

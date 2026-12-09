@@ -15,11 +15,7 @@ const Auth = {
                 AppState.isAuthenticated = true;
                 this.showApp();
                 this.updateUI();
-                this.syncLocalHistoryToCloud();
-                // Re-fetch recently played from cloud now that auth is restored
-                if (typeof loadHomeRecentlyPlayed === 'function') {
-                    loadHomeRecentlyPlayed();
-                }
+                this.syncAndRefreshRecentlyPlayed();
                 if (typeof Lyrics !== 'undefined' && typeof Lyrics.syncWithCurrentUser === 'function') {
                     Lyrics.syncWithCurrentUser();
                 }
@@ -110,15 +106,21 @@ const Auth = {
                 this.saveSession(data);
                 this.showApp();
                 this.updateUI();
-                this.syncLocalHistoryToCloud();
+                if (typeof resetRecentlyPlayedCache === 'function') {
+                    resetRecentlyPlayedCache();
+                }
+                await this.syncLocalHistoryToCloud(true);
                 showToast(`Welcome back, ${data.user.display_name || data.user.username}!`, 'success');
 
                 // Refresh library & home
                 if (typeof Library !== 'undefined') {
-                    Library.loadPlaylistsNav();
+                    Library.loadPlaylistsNav(true);
+                    if (AppState.currentPage === 'library') {
+                        Library.renderTabContent();
+                    }
                 }
                 if (typeof loadHomeRecentlyPlayed === 'function') {
-                    loadHomeRecentlyPlayed();
+                    await loadHomeRecentlyPlayed(true);
                 }
             }
         } catch (error) {
@@ -156,11 +158,20 @@ const Auth = {
                 this.saveSession(data);
                 this.showApp();
                 this.updateUI();
-                this.syncLocalHistoryToCloud();
+                if (typeof resetRecentlyPlayedCache === 'function') {
+                    resetRecentlyPlayedCache();
+                }
+                await this.syncLocalHistoryToCloud(true);
                 showToast(`Welcome to Wave, ${data.user.display_name || data.user.username}!`, 'success');
 
                 if (typeof Library !== 'undefined') {
-                    Library.loadPlaylistsNav();
+                    Library.loadPlaylistsNav(true);
+                    if (AppState.currentPage === 'library') {
+                        Library.renderTabContent();
+                    }
+                }
+                if (typeof loadHomeRecentlyPlayed === 'function') {
+                    await loadHomeRecentlyPlayed(true);
                 }
             }
         } catch (error) {
@@ -254,6 +265,20 @@ const Auth = {
 
         AppState.user = null;
         AppState.isAuthenticated = false;
+        this._hasSyncedHistory = false;
+
+        if (typeof resetRecentlyPlayedCache === 'function') {
+            resetRecentlyPlayedCache();
+        }
+        if (typeof loadHomeRecentlyPlayed === 'function') {
+            loadHomeRecentlyPlayed(true);
+        }
+        if (typeof Library !== 'undefined') {
+            Library.playlists = [];
+            Library.likedTracks = [];
+            Library.historyTracks = [];
+            Library._playlistsCacheTime = 0;
+        }
 
         document.getElementById('profile-dropdown')?.classList.add('hidden');
         document.getElementById('top-user-avatar')?.setAttribute('aria-expanded', 'false');
@@ -302,13 +327,20 @@ const Auth = {
 
     _hasSyncedHistory: false,
 
-    // Sync any guest played tracks to MongoDB Atlas via single atomic batch endpoint
-    async syncLocalHistoryToCloud() {
-        if (this._hasSyncedHistory) return;
+    async syncAndRefreshRecentlyPlayed() {
+        await this.syncLocalHistoryToCloud();
+        if (typeof loadHomeRecentlyPlayed === 'function') {
+            await loadHomeRecentlyPlayed(true);
+        }
+    },
+
+    // Sync guest-only played tracks to MongoDB Atlas once upon login/session restore
+    async syncLocalHistoryToCloud(force = false) {
+        if (this._hasSyncedHistory && !force) return;
         this._hasSyncedHistory = true;
 
         try {
-            const raw = localStorage.getItem('wave_recently_played');
+            const raw = localStorage.getItem('wave_recently_played_guest');
             if (!raw) return;
             const list = JSON.parse(raw);
             if (!Array.isArray(list) || list.length === 0) return;
@@ -318,7 +350,7 @@ const Auth = {
                 title: t.title || t.track_name || '',
                 artist: /^unknown(\s+artist)?$/i.test(String(t.artist || '').trim()) ? '' : (t.artist || ''),
                 thumbnail: t.thumbnail || t.album_art || '',
-                duration: t.duration || 0,
+                duration: parseInt(t.duration, 10) || 0,
                 movie: t.movie || '',
                 language: t.language || '',
                 subtitle: t.subtitle || ''
@@ -326,8 +358,13 @@ const Auth = {
 
             if (entries.length === 0) return;
 
-            await API.post('/api/history/batch', { entries }).catch(() => {});
-        } catch {}
+            const res = await API.post('/api/history/batch', { entries });
+            if (res) {
+                localStorage.removeItem('wave_recently_played_guest');
+            }
+        } catch {
+            this._hasSyncedHistory = false;
+        }
     }
 };
 

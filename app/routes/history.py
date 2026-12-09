@@ -3,12 +3,12 @@ Wave - Listening History Routes
 Track what the user listens to with MongoDB storage and optional authentication.
 """
 
-from fastapi import APIRouter, BackgroundTasks, Depends, Query
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Response, status
 from app.database import get_db
-from app.utils.security import get_optional_user
+from app.utils.security import get_optional_user_or_401
 from app.models.playlist import HistoryEntry, HistoryBatchRequest
 from bson import ObjectId
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import logging
 
 logger = logging.getLogger(__name__)
@@ -56,7 +56,7 @@ async def _record_history_batch(db, user_id: ObjectId, entries: list[HistoryEntr
     try:
         now = datetime.now(timezone.utc)
         docs = []
-        for data in entries:
+        for idx, data in enumerate(entries):
             docs.append({
                 "user_id": user_id,
                 "video_id": data.video_id,
@@ -67,7 +67,8 @@ async def _record_history_batch(db, user_id: ObjectId, entries: list[HistoryEntr
                 "movie": data.movie or "",
                 "language": data.language or "",
                 "subtitle": data.subtitle or "",
-                "played_at": now,
+                # Preserve client list order (entries[0] = most recent)
+                "played_at": now - timedelta(milliseconds=idx),
             })
         if docs:
             await db.listening_history.insert_many(docs, ordered=False)
@@ -92,7 +93,7 @@ async def _record_history_batch(db, user_id: ObjectId, entries: list[HistoryEntr
 async def record_play(
     data: HistoryEntry,
     background_tasks: BackgroundTasks,
-    user: dict = Depends(get_optional_user),
+    user: dict = Depends(get_optional_user_or_401),
     db=Depends(get_db),
 ):
     """Record that a track was played. Works for both authenticated users and guests."""
@@ -107,7 +108,7 @@ async def record_play(
 async def record_play_batch(
     payload: HistoryBatchRequest,
     background_tasks: BackgroundTasks,
-    user: dict = Depends(get_optional_user),
+    user: dict = Depends(get_optional_user_or_401),
     db=Depends(get_db),
 ):
     """Record multiple tracks played in a single atomic request (e.g. on client sync)."""
@@ -120,13 +121,20 @@ async def record_play_batch(
 
 @router.get("", summary="Get recent listening history")
 async def get_history(
+    response: Response,
     limit: int = Query(default=30, ge=1, le=100),
-    user: dict = Depends(get_optional_user),
+    user: dict = Depends(get_optional_user_or_401),
     db=Depends(get_db),
 ):
     """Get the user's recent listening history."""
-    if not user or db is None:
+    response.headers["Cache-Control"] = "no-store"
+    if not user:
         return {"history": []}
+    if db is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Database service unavailable",
+        )
 
     try:
         user_id = ObjectId(user["_id"]) if ObjectId.is_valid(user["_id"]) else user["_id"]
@@ -168,16 +176,21 @@ async def get_history(
         return {"history": history}
     except Exception as e:
         logger.warning(f"History fetch error: {e}")
-        return {"history": []}
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="History temporarily unavailable",
+        )
 
 
 @router.get("/top", summary="Get most played tracks")
 async def get_top(
+    response: Response,
     limit: int = Query(default=20, ge=1, le=50),
-    user: dict = Depends(get_optional_user),
+    user: dict = Depends(get_optional_user_or_401),
     db=Depends(get_db),
 ):
     """Get the user's most frequently played tracks."""
+    response.headers["Cache-Control"] = "no-store"
     if not user or db is None:
         return {"tracks": []}
 
@@ -226,7 +239,7 @@ async def get_top(
 
 @router.delete("", summary="Clear listening history")
 async def clear_history(
-    user: dict = Depends(get_optional_user),
+    user: dict = Depends(get_optional_user_or_401),
     db=Depends(get_db),
 ):
     """Clear the user's entire listening history."""

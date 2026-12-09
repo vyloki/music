@@ -215,6 +215,22 @@ async def get_optional_user(
         return None
 
 
+async def get_optional_user_or_401(
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(
+        security_scheme
+    ),
+    db=Depends(get_db)
+) -> Optional[dict]:
+    """
+    Optional auth dependency that rejects invalid/expired Bearer tokens with 401
+    while still allowing unauthenticated guest requests (no Authorization header).
+    """
+    if credentials is None:
+        return None
+
+    return await get_current_user(credentials, db)
+
+
 # --- Input & SSRF Validation Helpers ---
 
 _SAFE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")

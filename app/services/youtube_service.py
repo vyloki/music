@@ -6,7 +6,10 @@ Search YouTube for songs and extract audio metadata & stream URLs using yt-dlp.
 import yt_dlp
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
+import glob
 import logging
+import os
+import shutil
 import threading
 from typing import Optional, List, Dict
 from datetime import datetime, timezone, timedelta
@@ -328,6 +331,33 @@ SEARCH_OPTS = {
     "socket_timeout": 15,
 }
 
+def _get_node_binary() -> Optional[str]:
+    """Locate a Node.js binary (system PATH or bundled nodejs_wheel) for yt-dlp EJS challenge solving."""
+    found = shutil.which("node")
+    if found:
+        return found
+    try:
+        import nodejs_wheel  # type: ignore
+        pkg_dir = os.path.dirname(nodejs_wheel.__file__)
+        candidate = os.path.join(pkg_dir, "bin", "node")
+        if os.path.exists(candidate):
+            return candidate
+    except Exception:
+        pass
+    site_matches = glob.glob(os.path.join(os.path.dirname(os.path.dirname(yt_dlp.__file__)), "nodejs_wheel", "bin", "node"))
+    if site_matches and os.path.exists(site_matches[0]):
+        return site_matches[0]
+    return None
+
+
+def _base_ytdlp_js_opts() -> dict:
+    """Return js_runtimes config for yt-dlp if Node.js is available."""
+    node_bin = _get_node_binary()
+    if node_bin:
+        return {"js_runtimes": {"node": {"path": node_bin}}}
+    return {}
+
+
 # yt-dlp options for stream URL extraction (default prefers highest perceptual quality Opus/AAC)
 STREAM_OPTS = {
     "quiet": True,
@@ -336,7 +366,7 @@ STREAM_OPTS = {
     "format": "ba[acodec^=opus]/ba[ext=m4a][acodec^=mp4a]/ba[acodec!=none]/bestaudio/ba/b/18/best",
     "extractor_args": {
         "youtube": {
-            "player_client": ["android", "ios", "mweb", "web"],
+            "player_client": ["visionos", "default"],
         }
     },
     "ignoreerrors": False,
@@ -351,16 +381,17 @@ def get_stream_opts(codec: str = "auto") -> dict:
     codec_norm = (codec or "auto").lower().strip()
     if codec_norm == "opus":
         fmt = "ba[acodec^=opus]/ba[ext=webm]/ba[acodec!=none]/bestaudio/ba/b/18/best"
-        clients = ["web", "mweb", "android"]
+        clients = ["visionos", "tv_simply", "default"]
     elif codec_norm == "aac":
         fmt = "ba[ext=m4a][acodec^=mp4a]/ba[ext=m4a]/ba[acodec!=none]/bestaudio/ba/b/18/best"
-        clients = ["ios", "android", "web", "mweb"]
+        clients = ["visionos", "ios", "default"]
     else:
         fmt = STREAM_OPTS["format"]
-        clients = ["web", "android", "mweb", "ios"]
+        clients = ["visionos", "tv_simply", "default"]
     opts = dict(STREAM_OPTS)
     opts["format"] = fmt
     opts["extractor_args"] = {"youtube": {"player_client": clients}}
+    opts.update(_base_ytdlp_js_opts())
     return opts
 
 
@@ -965,10 +996,29 @@ async def get_stream_url(video_id: str, codec: str = "auto") -> Optional[dict]:
         codec_norm = "auto"
 
     def _pick_best_audio_format(formats: list, pref: str) -> Optional[dict]:
+        def _is_direct_progressive(f: dict) -> bool:
+            u = (f.get("url") or "").lower()
+            proto = (f.get("protocol") or "").lower()
+            ext = (f.get("ext") or "").lower()
+            if not u or ext == "mhtml" or "mhtml" in proto:
+                return False
+            if "m3u8" in proto or ".m3u8" in u or "manifest" in u or "http_dash_segments" in proto:
+                return False
+            return True
+
         audio_only = [
             f for f in formats
-            if f.get("url") and (f.get("vcodec") == "none" or (f.get("acodec") and f.get("acodec") != "none"))
+            if _is_direct_progressive(f)
+            and (f.get("vcodec") == "none" or (f.get("acodec") and f.get("acodec") != "none"))
         ]
+        if not audio_only:
+            # Fallback if only non-filtered formats exist
+            audio_only = [
+                f for f in formats
+                if f.get("url")
+                and (f.get("ext") or "").lower() != "mhtml"
+                and (f.get("vcodec") == "none" or (f.get("acodec") and f.get("acodec") != "none"))
+            ]
         if not audio_only:
             return None
 
@@ -977,13 +1027,15 @@ async def get_stream_url(video_id: str, codec: str = "auto") -> Optional[dict]:
             ext = (f.get("ext") or "").lower()
             abr = float(f.get("abr") or f.get("tbr") or 0)
             audio_bonus = 1000.0 if f.get("vcodec") == "none" else 0.0
+            # Strongly prioritize high-quality tier (>= 96 kbps) over 48k/64k low-bitrate streams
+            quality_tier = 500.0 if abr >= 96 else (150.0 if abr >= 64 else 0.0)
             if pref == "opus":
-                codec_bonus = 200.0 if "opus" in acodec else (80.0 if ext == "m4a" else 0.0)
+                codec_bonus = 120.0 if "opus" in acodec else (60.0 if ext == "m4a" or "mp4a" in acodec else 0.0)
             elif pref == "aac":
-                codec_bonus = 200.0 if (ext == "m4a" or "mp4a" in acodec) else 0.0
+                codec_bonus = 120.0 if (ext == "m4a" or "mp4a" in acodec) else (40.0 if "opus" in acodec else 0.0)
             else:
-                codec_bonus = 150.0 if "opus" in acodec else (100.0 if "mp4a" in acodec else 0.0)
-            return audio_bonus + codec_bonus + abr
+                codec_bonus = 100.0 if "opus" in acodec else (80.0 if ("mp4a" in acodec or ext == "m4a") else 0.0)
+            return audio_bonus + quality_tier + codec_bonus + abr
 
         audio_only.sort(key=_score, reverse=True)
         return audio_only[0]
@@ -1016,6 +1068,7 @@ async def get_stream_url(video_id: str, codec: str = "auto") -> Optional[dict]:
             "filesize": filesize,
             "duration": duration_sec,
             "title": info.get("title", ""),
+            "http_headers": dict(chosen.get("http_headers") or info.get("http_headers") or {}),
             "expires_at": datetime.now(timezone.utc),
         }
 
@@ -1032,20 +1085,81 @@ async def get_stream_url(video_id: str, codec: str = "auto") -> Optional[dict]:
                 return _build_stream_result(info, chosen)
         return None
 
+    def _extract_with_pytubefix(url: str) -> Optional[dict]:
+        try:
+            from pytubefix import YouTube
+        except Exception:
+            return None
+        for client in ("ANDROID_VR", "IOS", "ANDROID"):
+            try:
+                yt = YouTube(url, client=client)
+                streams = list(yt.streams.filter(only_audio=True))
+                if not streams:
+                    continue
+
+                def _pt_score(s) -> float:
+                    mime = (s.mime_type or "").lower()
+                    abr_val = 0
+                    try:
+                        abr_val = int(str(s.abr or "0").lower().replace("kbps", "").strip() or 0)
+                    except Exception:
+                        abr_val = 0
+                    quality_tier = 500.0 if abr_val >= 96 else (150.0 if abr_val >= 64 else 0.0)
+                    if codec_norm == "opus":
+                        c_bonus = 120.0 if "webm" in mime else 50.0
+                    elif codec_norm == "aac":
+                        c_bonus = 120.0 if "mp4" in mime else 40.0
+                    else:
+                        c_bonus = 100.0 if "webm" in mime else 80.0
+                    return quality_tier + c_bonus + abr_val
+
+                best = max(streams, key=_pt_score)
+                if not best or not best.url:
+                    continue
+                mime = (best.mime_type or "").lower()
+                is_webm = "webm" in mime
+                ext = "webm" if is_webm else "m4a"
+                acodec = "opus" if is_webm else "aac"
+                abr_val = 0
+                try:
+                    abr_val = int(str(best.abr or "0").lower().replace("kbps", "").strip() or 0)
+                except Exception:
+                    abr_val = 0
+                return {
+                    "url": best.url,
+                    "format": f"pytubefix-{client}-{ext}",
+                    "ext": ext,
+                    "acodec": acodec,
+                    "abr": abr_val,
+                    "asr": 48000 if is_webm else 44100,
+                    "codec_family": "opus" if is_webm else "aac",
+                    "filesize": getattr(best, "filesize", None),
+                    "duration": int(getattr(yt, "length", 0) or 0),
+                    "title": getattr(yt, "title", "") or "",
+                    "http_headers": {},
+                    "expires_at": datetime.now(timezone.utc),
+                }
+            except Exception as e:
+                logger.debug(f"pytubefix fallback ({client}) failed for {video_id}: {e}")
+        return None
+
     def _extract():
         url = f"https://www.youtube.com/watch?v={video_id}"
+        js_opts = _base_ytdlp_js_opts()
         primary_opts = get_stream_opts(codec_norm)
-        fallback_ios_tv = {
+        fallback_tv_safari = {
             **dict(STREAM_OPTS),
+            **js_opts,
             "format": "bestaudio/best",
-            "extractor_args": {"youtube": {"player_client": ["ios", "tv", "web_safari", "android_vr"]}},
+            "extractor_args": {"youtube": {"player_client": ["tv_simply", "web_safari", "mweb"]}},
         }
         fallback_default = {
             **{k: v for k, v in STREAM_OPTS.items() if k != "extractor_args"},
+            **js_opts,
             "format": "bestaudio/best",
         }
         last_err = None
-        for idx, opts in enumerate((primary_opts, fallback_ios_tv, fallback_default)):
+        for idx, opts in enumerate((primary_opts, fallback_tv_safari, fallback_default)):
             try:
                 extracted = _extract_with_opts(url, opts)
                 if extracted:
@@ -1053,6 +1167,12 @@ async def get_stream_url(video_id: str, codec: str = "auto") -> Optional[dict]:
             except Exception as e:
                 last_err = e
                 logger.debug(f"Stream extraction attempt {idx + 1} failed for {video_id} ({codec_norm}): {e}")
+
+        # Secondary engine fallback: pytubefix
+        pt_result = _extract_with_pytubefix(url)
+        if pt_result:
+            return pt_result
+
         if last_err is not None:
             logger.error(f"Stream extraction error for {video_id} ({codec_norm}): {last_err}")
         return None

@@ -42,7 +42,9 @@ const AudioDSP = {
     eqNodes: [],
     limiter: null,
     analyser: null,
+    vocalGuideGainNode: null,
     attachedDecks: new WeakMap(),
+    attachedVocalDecks: new WeakMap(),
     isMobile: false,
 
     FREQUENCIES: [32, 64, 125, 250, 500, 1000, 2000, 4000, 8000, 16000],
@@ -65,6 +67,7 @@ const AudioDSP = {
         enabled: false,
         vocalGuide: 0.0,      // 0.0 (max vocal removal) .. 0.45 (light guide vocal)
         deepIsolation: true,  // Also attenuates centered stereo vocal reverb around 1.15 kHz
+        stemBypass: false,    // True when backend AI stems are playing (bypasses Mid-Side cut while keeping EQ/Limiter)
     },
 
     init() {
@@ -143,6 +146,9 @@ const AudioDSP = {
 
         try {
             this.ctx = new AudioCtx({ latencyHint: 'playback' });
+            if (this.ctx.state === 'suspended') {
+                this.ctx.resume().catch(() => {});
+            }
             this.inputBus = this.ctx.createGain();
             this.preampGain = this.ctx.createGain();
             this.limiter = this.ctx.createDynamicsCompressor();
@@ -315,6 +321,34 @@ const AudioDSP = {
         }
     },
 
+    attachVocalGuideDeck(vocalAudioEl) {
+        if (!vocalAudioEl) return false;
+        if (!this.ensureGraph(true)) return false;
+        if (this.attachedVocalDecks.has(vocalAudioEl)) return true;
+
+        try {
+            if (!this.vocalGuideGainNode) {
+                this.vocalGuideGainNode = this.ctx.createGain();
+                this.vocalGuideGainNode.gain.value = 0.0;
+                this.vocalGuideGainNode.connect(this.ctx.destination);
+            }
+            const source = this.ctx.createMediaElementSource(vocalAudioEl);
+            source.connect(this.vocalGuideGainNode);
+            this.attachedVocalDecks.set(vocalAudioEl, source);
+            return true;
+        } catch (e) {
+            console.debug('AudioDSP vocal guide deck attach skipped:', e);
+            return false;
+        }
+    },
+
+    setVocalGuideDeckGain(gainVal) {
+        const clamped = Math.max(0, Math.min(1.0, Number(gainVal) || 0));
+        if (this.vocalGuideGainNode && this.ctx) {
+            this.vocalGuideGainNode.gain.setTargetAtTime(clamped, this.ctx.currentTime, 0.02);
+        }
+    },
+
     _startMonoDetector() {
         this._stopMonoDetector();
         this._monoHits = 0;
@@ -384,7 +418,7 @@ const AudioDSP = {
 
         // 1. Mid-Side Siug Matrix
         if (this.midDryGain && this.midBassGain && this.midAirGain && this.midMonoNotchGain && this.sideGain && this.sideReverbCut) {
-            if (!this.siug.enabled) {
+            if (!this.siug.enabled || this.siug.stemBypass) {
                 this.midDryGain.gain.setTargetAtTime(1.0, now, 0.025);
                 this.midBassGain.gain.setTargetAtTime(0.0, now, 0.025);
                 this.midAirGain.gain.setTargetAtTime(0.0, now, 0.025);
@@ -445,20 +479,38 @@ const AudioDSP = {
         const next = Boolean(enabled);
         this.siug.enabled = next;
         if (next) {
+            this.ensureGraph(true);
             if (activeDeck) this.attachDeck(activeDeck, true);
             if (standbyDeck) this.attachDeck(standbyDeck, true);
             if (this.ctx && this.ctx.state === 'suspended') {
                 this.ctx.resume().catch(() => {});
             }
             this._monoFallback = false;
-            this._startMonoDetector();
+            if (!this.siug.stemBypass) {
+                this._startMonoDetector();
+            }
         } else {
             this._stopMonoDetector();
             this._monoFallback = false;
+            this.siug.stemBypass = false;
         }
         this.applySettings();
         this._notifySiugStatus();
         return this.siug.enabled;
+    },
+
+    setSiugStemBypass(bypass) {
+        const next = Boolean(bypass);
+        if (this.siug.stemBypass === next) return;
+        this.siug.stemBypass = next;
+        if (next) {
+            this._stopMonoDetector();
+            this._monoFallback = false;
+        } else if (this.siug.enabled) {
+            this._startMonoDetector();
+        }
+        this.applySettings();
+        this._notifySiugStatus();
     },
 
     setSiugVocalGuide(level) {

@@ -246,7 +246,7 @@ const Library = {
                         const safeTrackJson = JSON.stringify(track).replace(/"/g, '&quot;');
 
                         return `
-                        <div class="track-row" onclick="Library.playLikedIndex(${i})">
+                        <div class="track-row" role="button" tabindex="0" onclick="Library.playLikedIndex(${i})" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();Library.playLikedIndex(${i});}">
                             <div class="track-row-art">
                                 <img src="${safeThumb}" alt="" onerror="this.style.display='none';this.parentElement?.classList.add('no-art');">
                             </div>
@@ -321,21 +321,35 @@ const Library = {
     async renderHistoryTab(container) {
         try {
             let historyItems = [];
+            const storageKey = typeof getRecentlyPlayedStorageKey === 'function'
+                ? getRecentlyPlayedStorageKey()
+                : 'wave_recently_played_guest';
+
             if (this._hasAuthSession()) {
-                const data = await API.get('/api/history?limit=40');
-                if (data && Array.isArray(data.history)) {
-                    historyItems = data.history;
-                }
-            }
-            if (historyItems.length === 0) {
                 try {
-                    const raw = localStorage.getItem('wave_recently_played');
+                    const data = await API.get('/api/history?limit=40', { cache: 'no-store' });
+                    if (data && Array.isArray(data.history)) {
+                        historyItems = data.history;
+                        try {
+                            localStorage.setItem(storageKey, JSON.stringify(historyItems.slice(0, 30)));
+                        } catch (e) {}
+                    }
+                } catch (e) {
+                    try {
+                        const raw = localStorage.getItem(storageKey);
+                        if (raw) historyItems = JSON.parse(raw);
+                    } catch (err) {}
+                }
+            } else {
+                try {
+                    const raw = localStorage.getItem(storageKey);
                     if (raw) historyItems = JSON.parse(raw);
                 } catch (e) {}
             }
 
-            if (historyItems && historyItems.length > 0) {
-                this.historyTracks = historyItems;
+            this.historyTracks = Array.isArray(historyItems) ? historyItems : [];
+
+            if (this.historyTracks.length > 0) {
                 container.innerHTML = `
                     <div class="section-header-row">
                         <span style="font-size: 13px; color: var(--text-tertiary);">${historyItems.length} recently played songs</span>
@@ -346,7 +360,7 @@ const Library = {
                             const meta = typeof getTrackMetadata === 'function' ? getTrackMetadata(item) : { title: item.title, movie: '', language: '', artist: item.artist, subtitle: item.artist };
                             const sub = meta.movie ? (meta.language ? `${meta.movie} • ${meta.language}` : meta.movie) : (meta.language ? `${meta.artist} • ${meta.language}` : meta.artist);
                             return `
-                            <div class="track-row" onclick="Library.playHistoryTrack(${i})">
+                            <div class="track-row" role="button" tabindex="0" onclick="Library.playHistoryTrack(${i})" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();Library.playHistoryTrack(${i});}">
                                 <div class="track-row-art">
                                     <img src="${escapeHtml(item.thumbnail || item.album_art || '')}" alt="" onerror="this.style.display='none';this.parentElement?.classList.add('no-art');">
                                 </div>
@@ -450,7 +464,7 @@ const Library = {
                                 const safePid = escapeHtml(playlistId);
                                 const safeVid = escapeHtml(track.video_id || '');
                                 return `
-                                <div class="track-row" onclick="Library.playPlaylistIndex(${i})">
+                                <div class="track-row" role="button" tabindex="0" onclick="Library.playPlaylistIndex(${i})" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();Library.playPlaylistIndex(${i});}">
                                     <div class="track-row-art">
                                         <img src="${escapeHtml(track.thumbnail || track.album_art || '')}" alt="" onerror="this.style.display='none';this.parentElement?.classList.add('no-art');">
                                     </div>
@@ -726,8 +740,19 @@ const Library = {
             if (this._hasAuthSession()) {
                 await API.delete('/api/history');
             }
+            const storageKey = typeof getRecentlyPlayedStorageKey === 'function'
+                ? getRecentlyPlayedStorageKey()
+                : 'wave_recently_played_guest';
+            localStorage.removeItem(storageKey);
+            localStorage.removeItem('wave_recently_played_guest');
             localStorage.removeItem('wave_recently_played');
             this.historyTracks = [];
+            if (typeof resetRecentlyPlayedCache === 'function') {
+                resetRecentlyPlayedCache();
+            }
+            if (typeof loadHomeRecentlyPlayed === 'function') {
+                loadHomeRecentlyPlayed(true);
+            }
             showToast('History cleared', 'info');
             this.renderTabContent();
         } catch {

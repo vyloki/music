@@ -99,6 +99,20 @@ class TestMobileUIEdgeCases(unittest.TestCase):
         """Verify viewport-fit=cover is configured for safe area insets on mobile notch devices."""
         self.assertIn('viewport-fit=cover', self.index_html)
 
+    def test_unlock_audio_does_not_race_direct_song_taps(self):
+        """Verify unlockAudio uses bubble-phase click/touchend (not touchstart/pointerdown) and skips direct play triggers."""
+        unlock_section = self.js_player.split("const unlockAudio = () => {")[1].split("// Background audio recovery")[0]
+        self.assertNotIn("addEventListener('touchstart'", unlock_section)
+        self.assertNotIn("addEventListener('pointerdown'", unlock_section)
+        self.assertIn("isDirectPlayTrigger", unlock_section)
+        self.assertIn("capture: false", unlock_section)
+
+    def test_hover_rules_gated_for_touch_single_tap(self):
+        """Verify .track-row and .track-card hover effects are gated behind @media (hover: hover) and (pointer: fine)."""
+        self.assertIn("@media (hover: hover) and (pointer: fine) {\n    .track-row:hover", self.index_css)
+        self.assertIn("@media (hover: hover) and (pointer: fine) {\n    .track-card:hover", self.index_css)
+        self.assertIn('class="track-row" role="button" tabindex="0"', self.js_app)
+
 
 if __name__ == '__main__':
     unittest.main()

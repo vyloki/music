@@ -172,6 +172,12 @@ const YTBridge = {
 const Player = {
     audio: null,
     _standbyAudio: null,
+    _siugVocalAudio: null,
+    _siugJobToken: 0,
+    _siugPollTimer: null,
+    _siugState: null,
+    _siugAppliedPhase: null,
+    _siugPrewarmedIds: new Set(),
     _prebufferedTrackId: null,
     _supportsOpusWebm: false,
     _supportsAlac: false,
@@ -235,6 +241,19 @@ const Player = {
             this._configureAudioElement(this._standbyAudio, 'wave-standby-audio');
         }
 
+        // Dedicated vocal-guide stem deck for Studio AI Siug Mode
+        let existingSiugVocal = document.getElementById('wave-siug-vocal-audio');
+        if (!existingSiugVocal) {
+            this._siugVocalAudio = document.createElement('audio');
+            this._configureAudioElement(this._siugVocalAudio, 'wave-siug-vocal-audio');
+            this._siugVocalAudio.volume = 0;
+            document.body.appendChild(this._siugVocalAudio);
+        } else {
+            this._siugVocalAudio = existingSiugVocal;
+            this._configureAudioElement(this._siugVocalAudio, 'wave-siug-vocal-audio');
+            this._siugVocalAudio.volume = 0;
+        }
+
         // Detect device codec capabilities once (Opus/WebM vs iOS/Safari AAC/ALAC)
         const ua = navigator.userAgent || '';
         const isAppleWebKit = /iPad|iPhone|iPod/.test(ua) || (/Safari/i.test(ua) && !/Chrome|Chromium|Edg|Android/i.test(ua));
@@ -250,43 +269,76 @@ const Player = {
         this.bindAudioEvents();
         this.setupMediaSession();
 
-        // Unlock audio playback on first user touch / click / pointer interaction
+        // Unlock audio playback on first valid user activation (click / keydown in bubble phase)
+        // Bubble phase ensures direct song clicks run Player.play() first without silentWav interference
         const unlockAudio = () => {
             if (this._unlocked) return;
-            this._unlocked = true;
+
+            const activeEvent = typeof window !== 'undefined' ? window.event : null;
+            const target = activeEvent?.target;
+            const isDirectPlayTrigger = Boolean(
+                target &&
+                typeof target.closest === 'function' &&
+                target.closest(
+                    '.track-card, .track-row, .playlist-result-card, .extract-history-item, ' +
+                    '#btn-play, #btn-lyrics-play, #btn-siug-play, #btn-mood-play-all, ' +
+                    '#btn-foryou-play-all, #btn-hero-play-mix, #btn-play-playlist, #btn-play-artist-all, .btn-primary-sm'
+                )
+            );
 
             try {
                 // Pre-warm YouTube IFrame API on first user gesture so fallback can start immediately
                 this.ensureYTBridge();
-                if (this.audio && !this.audio.getAttribute('src') && !this._currentLoadingId && !this.currentTrack) {
+                if (
+                    !isDirectPlayTrigger &&
+                    this.audio &&
+                    !this.audio.getAttribute('src') &&
+                    !this._currentLoadingId &&
+                    !this.currentTrack
+                ) {
                     // Use a silent 1-sample WAV data URI to prime WebKit / iOS audio session synchronously
                     const silentWav = 'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
                     this.audio.src = silentWav;
                     const p = this.audio.play();
                     if (p !== undefined) {
                         p.then(() => {
+                            this._unlocked = true;
                             if (this.audio && this.audio.src === silentWav) {
                                 this.audio.pause();
                                 this.audio.removeAttribute('src');
                             }
-                        }).catch(() => {});
+                            window.removeEventListener('click', unlockAudio, false);
+                            window.removeEventListener('touchend', unlockAudio, false);
+                            window.removeEventListener('keydown', unlockAudio, false);
+                        }).catch((err) => {
+                            if (this.audio && this.audio.src === silentWav) {
+                                try { this.audio.pause(); } catch (e) {}
+                                this.audio.removeAttribute('src');
+                            }
+                            if (err && err.name !== 'NotAllowedError') {
+                                this._unlocked = true;
+                                window.removeEventListener('click', unlockAudio, false);
+                                window.removeEventListener('touchend', unlockAudio, false);
+                                window.removeEventListener('keydown', unlockAudio, false);
+                            }
+                        });
+                        return;
                     }
                 }
             } catch (e) {
                 console.debug('Audio unlock suppressed:', e);
             }
 
-            window.removeEventListener('click', unlockAudio, true);
-            window.removeEventListener('touchstart', unlockAudio, true);
-            window.removeEventListener('touchend', unlockAudio, true);
-            window.removeEventListener('pointerdown', unlockAudio, true);
-            window.removeEventListener('keydown', unlockAudio, true);
+            if (isDirectPlayTrigger || this._currentLoadingId || this.currentTrack) {
+                this._unlocked = true;
+                window.removeEventListener('click', unlockAudio, false);
+                window.removeEventListener('touchend', unlockAudio, false);
+                window.removeEventListener('keydown', unlockAudio, false);
+            }
         };
-        window.addEventListener('click', unlockAudio, { capture: true, passive: true });
-        window.addEventListener('touchstart', unlockAudio, { capture: true, passive: true });
-        window.addEventListener('touchend', unlockAudio, { capture: true, passive: true });
-        window.addEventListener('pointerdown', unlockAudio, { capture: true, passive: true });
-        window.addEventListener('keydown', unlockAudio, { capture: true, passive: true });
+        window.addEventListener('click', unlockAudio, { capture: false, passive: true });
+        window.addEventListener('touchend', unlockAudio, { capture: false, passive: true });
+        window.addEventListener('keydown', unlockAudio, { capture: false, passive: true });
 
         // Background audio recovery + Wake Lock
         // When user switches back to the app, resume audio if it was playing
@@ -594,6 +646,7 @@ const Player = {
             if (typeof AudioDSP !== 'undefined') {
                 AudioDSP.setSiugVocalGuide(pct / 100);
             }
+            this._syncSiugVocalVolume();
         });
 
         this.elements.siugDeepBtn?.addEventListener('click', (e) => {
@@ -601,6 +654,7 @@ const Player = {
             if (typeof AudioDSP !== 'undefined') {
                 AudioDSP.setSiugDeepIsolation(!AudioDSP.siug.deepIsolation);
             }
+            this._syncSiugVocalVolume();
         });
 
         this.elements.siugSyncMinus?.addEventListener('click', (e) => {
@@ -721,8 +775,39 @@ const Player = {
 
         if (next) {
             this.requestWakeLock();
-        } else if (!this.isPlaying) {
-            this.releaseWakeLock();
+            // Prime & attach vocal guide deck synchronously inside user gesture so iOS/Safari allows async stem playback
+            if (this._siugVocalAudio) {
+                if (typeof AudioDSP !== 'undefined' && typeof AudioDSP.attachVocalGuideDeck === 'function') {
+                    AudioDSP.attachVocalGuideDeck(this._siugVocalAudio);
+                }
+                if (!this._siugVocalAudio.getAttribute('src')) {
+                    try {
+                        const silentWav = 'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
+                        this._siugVocalAudio.src = silentWav;
+                        const vp = this._siugVocalAudio.play();
+                        if (vp !== undefined) {
+                            vp.then(() => {
+                                if (this._siugVocalAudio && this._siugVocalAudio.src === silentWav) {
+                                    this._siugVocalAudio.pause();
+                                    this._siugVocalAudio.removeAttribute('src');
+                                }
+                            }).catch(() => {
+                                if (this._siugVocalAudio && this._siugVocalAudio.src === silentWav) {
+                                    this._siugVocalAudio.removeAttribute('src');
+                                }
+                            });
+                        }
+                    } catch (e) {}
+                }
+            }
+            if (this.currentTrack) {
+                this.startSiugPreparation(this.currentTrack);
+            }
+        } else {
+            this._teardownSiugStems(true);
+            if (!this.isPlaying) {
+                this.releaseWakeLock();
+            }
         }
 
         if (this.elements.siugPlayBtn) {
@@ -735,6 +820,346 @@ const Player = {
         if (typeof safeCreateIcons === 'function' && this.elements.siugControlBar) {
             safeCreateIcons({ nodes: [this.elements.siugControlBar] });
         }
+    },
+
+    getEffectiveTime() {
+        if (this.activeEngine === 'cast' && typeof CastManager !== 'undefined') {
+            return CastManager.remoteState.position || 0;
+        }
+        if (this.activeEngine === 'musickit' && typeof MusicKitEngine !== 'undefined') {
+            return MusicKitEngine.getCurrentTime();
+        }
+        if (this.activeEngine === 'yt' && YTBridge.player?.getCurrentTime) {
+            return YTBridge.player.getCurrentTime();
+        }
+        return (this.audio?.currentTime || 0) + (this._siugState?.stemOffset || 0);
+    },
+
+    getEffectiveDuration() {
+        if (this.activeEngine === 'cast' && typeof CastManager !== 'undefined') {
+            return CastManager.remoteState.duration || this.currentTrack?.duration || 0;
+        }
+        if (this.activeEngine === 'musickit' && typeof MusicKitEngine !== 'undefined') {
+            return MusicKitEngine.getDuration() || this.currentTrack?.duration || 0;
+        }
+        if (this.activeEngine === 'yt' && YTBridge.player?.getDuration) {
+            return YTBridge.player.getDuration() || this.currentTrack?.duration || 0;
+        }
+        if (this._siugState && (this._siugState.mode === 'ai_preview' || this._siugState.mode === 'ai_full')) {
+            return this.currentTrack?.duration || this._siugState.trackDuration || this.audio?.duration || 0;
+        }
+        return this.audio?.duration || this.currentTrack?.duration || 0;
+    },
+
+    _syncSiugVocalVolume() {
+        if (!this._siugVocalAudio) return;
+        const guide = (typeof AudioDSP !== 'undefined') ? (AudioDSP.siug?.vocalGuide || 0) : 0;
+        const isDeep = (typeof AudioDSP !== 'undefined') ? Boolean(AudioDSP.siug?.deepIsolation) : true;
+        // Scale 0..0.45 vocal guide cleanly; in Balanced mode preserve subtle 5% backing presence unless guide > 0
+        const guideGain = guide > 0 ? Math.min(1.0, (guide / 0.45) * 0.72) : (isDeep ? 0.0 : 0.05);
+        const masterGain = Math.max(0, Math.min(1, (this.volume / 100) * guideGain));
+        this._siugVocalAudio.muted = masterGain <= 0.001;
+        this._siugVocalAudio.volume = masterGain;
+        if (typeof AudioDSP !== 'undefined' && typeof AudioDSP.setVocalGuideDeckGain === 'function') {
+            AudioDSP.setVocalGuideDeckGain(guideGain);
+        }
+    },
+
+    _syncSiugVocalPlayback(forceSeek = false) {
+        if (!this._siugVocalAudio || !this._siugState) return;
+        if (this._siugState.mode !== 'ai_preview' && this._siugState.mode !== 'ai_full') return;
+        if (!this._siugVocalAudio.getAttribute('src')) return;
+
+        this._syncSiugVocalVolume();
+        if (!this.audio || this.audio.paused) {
+            if (!this._siugVocalAudio.paused) {
+                try { this._siugVocalAudio.pause(); } catch (e) {}
+            }
+            return;
+        }
+
+        const targetT = this.audio.currentTime || 0;
+        if (forceSeek || Math.abs((this._siugVocalAudio.currentTime || 0) - targetT) > 0.06) {
+            try { this._siugVocalAudio.currentTime = targetT; } catch (e) {}
+        }
+        if (this._siugVocalAudio.paused) {
+            this._siugVocalAudio.play().catch(() => {});
+        }
+    },
+
+    _clearSiugPolling() {
+        if (this._siugPollTimer) {
+            clearInterval(this._siugPollTimer);
+            this._siugPollTimer = null;
+        }
+    },
+
+    _teardownSiugStems(restoreOriginal = true) {
+        this._clearSiugPolling();
+        this._siugJobToken += 1;
+        this._siugAppliedPhase = null;
+        const prevState = this._siugState;
+        this._siugState = null;
+
+        if (this._siugVocalAudio) {
+            try {
+                this._siugVocalAudio.pause();
+                this._siugVocalAudio.removeAttribute('src');
+            } catch (e) {}
+        }
+        if (typeof AudioDSP !== 'undefined' && typeof AudioDSP.setSiugStemBypass === 'function') {
+            AudioDSP.setSiugStemBypass(false);
+        }
+
+        if (restoreOriginal && prevState && (prevState.mode === 'ai_preview' || prevState.mode === 'ai_full')) {
+            const curGlobal = (this.audio?.currentTime || 0) + (prevState.stemOffset || 0);
+            const wasPlaying = this.isPlaying || (this.audio && !this.audio.paused);
+            if (prevState.originalEngine === 'musickit' && this.currentTrack && typeof MusicKitEngine !== 'undefined') {
+                try { this.audio.pause(); this.audio.removeAttribute('src'); } catch (e) {}
+                this.activeEngine = 'musickit';
+                MusicKitEngine.play(this.currentTrack).then(() => {
+                    if (curGlobal > 0) MusicKitEngine.seekTo(curGlobal);
+                    if (!wasPlaying) MusicKitEngine.pause();
+                }).catch(() => {});
+            } else if (prevState.originalSrc && this.audio) {
+                this.activeEngine = 'audio';
+                this._swapDeckStream(prevState.originalSrc, curGlobal, wasPlaying);
+            }
+        }
+    },
+
+    _swapDeckStream(url, targetDeckTime, shouldPlay) {
+        if (!this.audio || !url) return;
+        const trackId = this.currentTrack?.video_id || this.currentTrack?.id;
+        try { this.audio.pause(); } catch (e) {}
+        this.audio.src = url;
+
+        const onReady = () => {
+            if (this.currentTrack && (this.currentTrack.video_id || this.currentTrack.id) !== trackId) return;
+            if (targetDeckTime > 0 && isFinite(targetDeckTime)) {
+                try {
+                    const maxSeek = isFinite(this.audio.duration) ? Math.max(0, this.audio.duration - 0.2) : targetDeckTime;
+                    this.audio.currentTime = Math.min(targetDeckTime, maxSeek);
+                } catch (e) {}
+            }
+            if (shouldPlay) {
+                if (typeof AudioDSP !== 'undefined' && AudioDSP.ctx && AudioDSP.ctx.state === 'suspended') {
+                    AudioDSP.ctx.resume().catch(() => {});
+                }
+                this.audio.play().then(() => {
+                    this.isPlaying = true;
+                    this.onPlayState(true);
+                    this._syncSiugVocalPlayback(true);
+                }).catch(() => {
+                    this.isPlaying = false;
+                    this.onPlayState(false);
+                });
+            }
+        };
+
+        this.audio.addEventListener('loadedmetadata', onReady, { once: true });
+        this.audio.load();
+    },
+
+    _activateSiugStems(instUrl, vocalsUrl, offsetSec, phaseName, trackDuration) {
+        if (!this.siugEnabled || !this.currentTrack || !instUrl || !vocalsUrl) return;
+        const apiBase = (typeof API !== 'undefined' && API.baseUrl) ? API.baseUrl : '';
+        const fullInst = instUrl.startsWith('http') ? instUrl : `${apiBase}${instUrl}`;
+        const fullVocals = vocalsUrl.startsWith('http') ? vocalsUrl : `${apiBase}${vocalsUrl}`;
+
+        const curGlobal = this.getEffectiveTime();
+        const wasPlaying = this.isPlaying || (this.audio && !this.audio.paused);
+        const trackId = this.currentTrack.video_id || this.currentTrack.id;
+
+        if (this.activeEngine === 'yt') {
+            YTBridge.stop();
+        } else if (this.activeEngine === 'musickit' && typeof MusicKitEngine !== 'undefined') {
+            MusicKitEngine.stop();
+        }
+        this.activeEngine = 'audio';
+
+        if (!this._siugState) {
+            this._siugState = {
+                trackId,
+                mode: phaseName === 'preview' ? 'ai_preview' : 'ai_full',
+                phase: phaseName,
+                progress: phaseName === 'ready' ? 100 : 40,
+                previewStart: offsetSec,
+                previewEnd: offsetSec + 36,
+                stemOffset: offsetSec,
+                instUrl: fullInst,
+                vocalsUrl: fullVocals,
+                originalSrc: this.buildStreamUrlSync(this.currentTrack),
+                originalEngine: this.activeEngine,
+                trackDuration: trackDuration || this.currentTrack.duration || 0,
+            };
+        } else {
+            this._siugState.mode = phaseName === 'preview' ? 'ai_preview' : 'ai_full';
+            this._siugState.phase = phaseName;
+            this._siugState.stemOffset = offsetSec;
+            this._siugState.instUrl = fullInst;
+            this._siugState.vocalsUrl = fullVocals;
+            if (trackDuration) this._siugState.trackDuration = trackDuration;
+        }
+
+        if (typeof AudioDSP !== 'undefined' && typeof AudioDSP.setSiugStemBypass === 'function') {
+            AudioDSP.setSiugStemBypass(true);
+            AudioDSP.attachDeck(this.audio, true);
+        }
+
+        const deckTime = Math.max(0, curGlobal - offsetSec);
+        if (this._siugVocalAudio) {
+            if (typeof AudioDSP !== 'undefined' && typeof AudioDSP.attachVocalGuideDeck === 'function') {
+                AudioDSP.attachVocalGuideDeck(this._siugVocalAudio);
+            }
+            try { this._siugVocalAudio.pause(); } catch (e) {}
+            this._siugVocalAudio.src = fullVocals;
+            this._syncSiugVocalVolume();
+            this._siugVocalAudio.addEventListener('loadedmetadata', () => {
+                if (!this._siugState) return;
+                try { this._siugVocalAudio.currentTime = deckTime; } catch (e) {}
+                this._syncSiugVocalPlayback(true);
+            }, { once: true });
+            this._siugVocalAudio.load();
+        }
+
+        this._swapDeckStream(fullInst, deckTime, wasPlaying);
+        this._siugAppliedPhase = phaseName;
+        this.updateSiugStatusUI();
+    },
+
+    async startSiugPreparation(track) {
+        if (!this.siugEnabled || !track) return;
+        const trackId = track.video_id || track.id;
+        if (!trackId) return;
+        if (this.activeEngine === 'cast') {
+            this.updateSiugStatusUI();
+            return;
+        }
+
+        this._clearSiugPolling();
+        const myToken = ++this._siugJobToken;
+        this._siugAppliedPhase = null;
+
+        const apiBase = (typeof API !== 'undefined' && API.baseUrl) ? API.baseUrl : '';
+        const origSrc = this.buildStreamUrlSync(track);
+        const origEngine = this.activeEngine;
+        const curSec = Math.max(0, this.getEffectiveTime() || 0);
+
+        this._siugState = {
+            trackId,
+            resolvedTrackId: trackId,
+            mode: 'dsp',
+            phase: 'preparing',
+            progress: 5,
+            previewStart: 0,
+            previewEnd: 0,
+            stemOffset: 0,
+            instUrl: null,
+            vocalsUrl: null,
+            originalSrc: origSrc,
+            originalEngine: origEngine,
+            trackDuration: track.duration || 0,
+        };
+        this.updateSiugStatusUI();
+
+        const applyStatusPayload = (data) => {
+            if (!data || this._siugJobToken !== myToken || !this.siugEnabled) return;
+            if ((this.currentTrack?.video_id || this.currentTrack?.id) !== trackId) return;
+
+            this._siugState.resolvedTrackId = data.track_id || this._siugState.resolvedTrackId;
+            this._siugState.phase = data.phase || data.status;
+            this._siugState.progress = Number(data.progress || 0);
+            this._siugState.previewStart = Number(data.preview_start || 0);
+            this._siugState.previewEnd = Number(data.preview_end || 0);
+            if (data.duration) this._siugState.trackDuration = Number(data.duration);
+
+            if (data.phase === 'ready' && data.inst_url && data.vocals_url && this._siugAppliedPhase !== 'ready') {
+                this._clearSiugPolling();
+                this._activateSiugStems(data.inst_url, data.vocals_url, 0, 'ready', data.duration);
+                this._prewarmNextSiugTrack();
+                return;
+            }
+
+            if (data.phase === 'preview' && data.preview_inst_url && data.preview_vocals_url && this._siugAppliedPhase !== 'preview' && this._siugAppliedPhase !== 'ready') {
+                const nowT = this.getEffectiveTime();
+                if (nowT >= data.preview_start - 0.5 && nowT < data.preview_end - 3.0) {
+                    this._activateSiugStems(data.preview_inst_url, data.preview_vocals_url, data.preview_start, 'preview', data.duration);
+                }
+            }
+
+            if (data.phase === 'error') {
+                this._clearSiugPolling();
+            }
+            this.updateSiugStatusUI();
+        };
+
+        try {
+            let initialData = null;
+            if (track.isLocal) {
+                let fileBlob = track._localRef?.file || null;
+                if (!fileBlob && track.objectUrl) {
+                    const r = await fetch(track.objectUrl);
+                    fileBlob = await r.blob();
+                }
+                if (!fileBlob) return;
+                const fd = new FormData();
+                fd.append('file', fileBlob, track.title ? `${track.title}.audio` : 'local.audio');
+                fd.append('start_sec', String(curSec));
+                const headers = {};
+                if (typeof Auth !== 'undefined' && Auth.token) {
+                    headers['Authorization'] = `Bearer ${Auth.token}`;
+                }
+                const resp = await fetch(`${apiBase}/api/siug/separate-upload`, { method: 'POST', body: fd, headers });
+                if (resp.ok) initialData = await resp.json();
+            } else {
+                const meta = typeof getTrackMetadata === 'function' ? getTrackMetadata(track) : null;
+                const resp = await API.post(`/api/siug/prepare/${encodeURIComponent(trackId)}`, {
+                    title: (meta?.title) || track.track_name || track.title || '',
+                    artist: (meta?.artist) || track.artist || '',
+                    start_sec: curSec,
+                });
+                initialData = resp;
+            }
+
+            if (this._siugJobToken !== myToken) return;
+            if (initialData) {
+                applyStatusPayload(initialData);
+                if (initialData.phase === 'ready' || initialData.phase === 'error') return;
+            }
+
+            const pollId = this._siugState.resolvedTrackId || trackId;
+            this._siugPollTimer = setInterval(async () => {
+                if (this._siugJobToken !== myToken || !this.siugEnabled) {
+                    this._clearSiugPolling();
+                    return;
+                }
+                try {
+                    const st = await API.get(`/api/siug/status/${encodeURIComponent(pollId)}`);
+                    applyStatusPayload(st);
+                } catch (e) {}
+            }, 900);
+        } catch (err) {
+            console.debug('Siug AI preparation fallback to instant DSP:', err);
+        }
+    },
+
+    _prewarmNextSiugTrack() {
+        if (!this.siugEnabled || this.queue.length === 0) return;
+        const nextIdx = this.queueIndex + 1 < this.queue.length
+            ? this.queueIndex + 1
+            : (this.repeatMode === 'all' ? 0 : -1);
+        if (nextIdx < 0) return;
+        const nextTrack = this.queue[nextIdx];
+        const nextId = nextTrack?.video_id || nextTrack?.id;
+        if (!nextId || nextTrack.isLocal || this._siugPrewarmedIds.has(nextId)) return;
+        this._siugPrewarmedIds.add(nextId);
+        const meta = typeof getTrackMetadata === 'function' ? getTrackMetadata(nextTrack) : null;
+        API.post(`/api/siug/prepare/${encodeURIComponent(nextId)}`, {
+            title: (meta?.title) || nextTrack.track_name || nextTrack.title || '',
+            artist: (meta?.artist) || nextTrack.artist || '',
+            start_sec: 0,
+        }).catch(() => {});
     },
 
     updateSiugStatusUI() {
@@ -764,18 +1189,35 @@ const Player = {
             statusEl.textContent = 'Siug Off';
             return;
         }
-        if (this.activeEngine === 'musickit') {
-            statusEl.textContent = 'Apple Music DRM stream — live vocal suppression unavailable';
-        } else if (this.activeEngine === 'cast') {
+        if (this.activeEngine === 'cast') {
             statusEl.textContent = 'Casting to TV — switch to local device for vocal removal';
+            return;
+        }
+        if (this._siugState?.mode === 'ai_full') {
+            statusEl.textContent = 'Siug Studio AI — Pure Instrumental + Vocal Stem';
+            return;
+        }
+        if (this._siugState?.mode === 'ai_preview') {
+            const pct = Math.min(99, Math.max(0, this._siugState.progress || 40));
+            statusEl.textContent = `Siug Studio AI Preview — Finishing Full Track (${pct}%)`;
+            return;
+        }
+
+        const isError = this._siugState?.phase === 'error';
+        const aiProgress = this._siugState && !isError && this._siugState.phase !== 'idle'
+            ? ` • Studio AI ${Math.min(99, Math.max(1, this._siugState.progress || 5))}%`
+            : '';
+
+        if (this.activeEngine === 'musickit') {
+            statusEl.textContent = isError ? 'Siug Instant DSP Active' : `Resolving Studio AI Karaoke${aiProgress || '...'}`;
         } else if (this.activeEngine === 'yt') {
-            statusEl.textContent = 'YouTube embed fallback — live vocal suppression unavailable';
+            statusEl.textContent = isError ? 'Siug Active (Stream fallback unavailable for this track)' : `Upgrading stream for Studio AI Karaoke${aiProgress || '...'}`;
         } else if (typeof AudioDSP !== 'undefined' && AudioDSP._monoFallback) {
-            statusEl.textContent = 'Siug Active — Mono track detected (Spectral Formant Notch)';
+            statusEl.textContent = `Siug Instant DSP (Formant Notch)${aiProgress}`;
         } else if (typeof AudioDSP !== 'undefined' && AudioDSP.siug?.deepIsolation) {
-            statusEl.textContent = 'Siug Active — Deep Mid-Side Vocal Removal + Bass Keep';
+            statusEl.textContent = `Siug Instant DSP — Deep Isolation${aiProgress}`;
         } else {
-            statusEl.textContent = 'Siug Active — Balanced Mid-Side Vocal Removal';
+            statusEl.textContent = `Siug Instant DSP — Balanced${aiProgress}`;
         }
     },
 
@@ -929,21 +1371,8 @@ const Player = {
                 }
             }
 
-            const curTime = (this.activeEngine === 'cast' && typeof CastManager !== 'undefined')
-                ? (CastManager.remoteState.position || 0)
-                : (this.activeEngine === 'musickit' && typeof MusicKitEngine !== 'undefined')
-                    ? MusicKitEngine.getCurrentTime()
-                    : ((this.activeEngine === 'yt' && YTBridge.player?.getCurrentTime)
-                        ? YTBridge.player.getCurrentTime()
-                        : (this.audio?.currentTime || 0));
-
-            const dur = (this.activeEngine === 'cast' && typeof CastManager !== 'undefined')
-                ? (CastManager.remoteState.duration || this.currentTrack?.duration || 0)
-                : (this.activeEngine === 'musickit' && typeof MusicKitEngine !== 'undefined')
-                    ? (MusicKitEngine.getDuration() || this.currentTrack?.duration || 0)
-                    : ((this.activeEngine === 'yt' && YTBridge.player?.getDuration)
-                        ? YTBridge.player.getDuration()
-                        : (this.audio?.duration || this.currentTrack?.duration || 0));
+            const curTime = this.getEffectiveTime();
+            const dur = this.getEffectiveDuration();
 
             if (dur > 0) {
                 const percent = (curTime / dur) * 100;
@@ -1041,9 +1470,14 @@ const Player = {
             try { this.audio.pause(); } catch (e) {}
             this.activeEngine = 'cast';
             this._currentLoadingId = null;
+            this.saveToLocalHistory(track);
+            this.postPlayTracking(track, prevTrackId);
             await CastManager.playTrack(track, 0);
             return;
         }
+
+        // Reset any previous Siug stem state before switching tracks
+        this._teardownSiugStems(false);
 
         // Reset previous playing engine
         if (this.activeEngine === 'yt') {
@@ -1103,6 +1537,16 @@ const Player = {
 
         if (typeof AudioDSP !== 'undefined' && (!AudioDSP.isMobile || AudioDSP.siug?.enabled)) {
             AudioDSP.attachDeck(this.audio, Boolean(AudioDSP.siug?.enabled));
+            if (AudioDSP.ctx && AudioDSP.ctx.state === 'suspended') {
+                AudioDSP.ctx.resume().catch(() => {});
+            }
+        }
+
+        if (!streamSrc) {
+            this._currentLoadingId = null;
+            this.isPlaying = false;
+            this.onPlayState(false);
+            return;
         }
 
         // Safely pause prior playback before assigning new src to eliminate WebKit AbortError
@@ -1119,6 +1563,9 @@ const Player = {
             this.postPlayTracking(track, prevTrackId);
             this.checkAndPrefetchRadio(track);
             this._currentLoadingId = null;
+            if (this.siugEnabled) {
+                this.startSiugPreparation(track);
+            }
         };
 
         const onPlaybackFailed = (error) => {
@@ -1199,6 +1646,9 @@ const Player = {
         this.onPlayState(true);
         YTBridge.play(track.video_id);
         this.postPlayTracking(track, prevTrackId);
+        if (this.siugEnabled) {
+            this.startSiugPreparation(track);
+        }
     },
 
     postPlayTracking(track, prevTrackId) {
@@ -1222,6 +1672,7 @@ const Player = {
                 title: (meta?.title) || track.track_name || track.title || '',
                 artist: (meta?.artist) || (/^unknown(\s+artist)?$/i.test(String(track.artist || '').trim()) ? '' : (track.artist || '')),
                 thumbnail: track.thumbnail || track.album_art || '',
+                duration: parseInt(track.duration, 10) || 0,
                 movie: (meta?.movie) || track.movie || '',
                 language: (meta?.language) || track.language || '',
                 subtitle: (meta?.subtitle) || track.subtitle || '',
@@ -1526,11 +1977,15 @@ const Player = {
         // Native audio paused state is the single source of truth
         const isPaused = this.audio.paused;
         if (isPaused) {
+            if (typeof AudioDSP !== 'undefined' && AudioDSP.ctx && AudioDSP.ctx.state === 'suspended') {
+                AudioDSP.ctx.resume().catch(() => {});
+            }
             const playPromise = this.audio.play();
             if (playPromise !== undefined) {
                 playPromise.then(() => {
                     this.isPlaying = true;
                     this.onPlayState(true);
+                    this._syncSiugVocalPlayback(true);
                 }).catch((err) => {
                     console.warn('Audio play error, falling back to YTBridge:', err);
                     if (this.currentTrack) {
@@ -1540,9 +1995,13 @@ const Player = {
             } else {
                 this.isPlaying = true;
                 this.onPlayState(true);
+                this._syncSiugVocalPlayback(true);
             }
         } else {
             this.audio.pause();
+            if (this._siugVocalAudio && !this._siugVocalAudio.paused) {
+                try { this._siugVocalAudio.pause(); } catch (e) {}
+            }
             this.isPlaying = false;
             this.onPlayState(false);
         }
@@ -1692,8 +2151,9 @@ const Player = {
             }
             return;
         }
-        if (this.audio.duration) {
-            this.audio.currentTime = percent * this.audio.duration;
+        const dur = this.getEffectiveDuration();
+        if (dur > 0) {
+            this.seekToSeconds(percent * dur);
         }
     },
 
@@ -1711,7 +2171,32 @@ const Player = {
             return;
         }
         if (this.audio) {
+            if (this._siugState?.mode === 'ai_preview') {
+                const ps = this._siugState.previewStart || 0;
+                const pe = this._siugState.previewEnd || 0;
+                if (seconds < ps || seconds >= pe - 0.5) {
+                    // Outside preview window -> smoothly hand back to original stream (Instant DSP) until full AI ready
+                    const orig = this._siugState.originalSrc;
+                    const wasPlaying = this.isPlaying || !this.audio.paused;
+                    this._siugState.mode = 'dsp';
+                    this._siugState.stemOffset = 0;
+                    if (this._siugVocalAudio) {
+                        try { this._siugVocalAudio.pause(); this._siugVocalAudio.removeAttribute('src'); } catch (e) {}
+                    }
+                    if (typeof AudioDSP !== 'undefined' && typeof AudioDSP.setSiugStemBypass === 'function') {
+                        AudioDSP.setSiugStemBypass(false);
+                    }
+                    if (orig) this._swapDeckStream(orig, seconds, wasPlaying);
+                    this.updateSiugStatusUI();
+                    return;
+                }
+                const deckT = Math.max(0, seconds - ps);
+                this.audio.currentTime = deckT;
+                this._syncSiugVocalPlayback(true);
+                return;
+            }
             this.audio.currentTime = seconds;
+            this._syncSiugVocalPlayback(true);
         }
     },
 
@@ -1734,11 +2219,10 @@ const Player = {
             YTBridge.seekTo(Math.max(0, Math.min(dur, cur + seconds)));
             return;
         }
-        if (this.audio.duration) {
-            this.audio.currentTime = Math.max(
-                0,
-                Math.min(this.audio.duration, this.audio.currentTime + seconds)
-            );
+        const dur = this.getEffectiveDuration();
+        if (dur > 0) {
+            const cur = this.getEffectiveTime();
+            this.seekToSeconds(Math.max(0, Math.min(dur, cur + seconds)));
         }
     },
 
@@ -1812,7 +2296,10 @@ const Player = {
 
     saveToLocalHistory(track) {
         try {
-            const raw = localStorage.getItem('wave_recently_played');
+            const storageKey = typeof getRecentlyPlayedStorageKey === 'function'
+                ? getRecentlyPlayedStorageKey()
+                : 'wave_recently_played_guest';
+            const raw = localStorage.getItem(storageKey);
             let list = raw ? JSON.parse(raw) : [];
 
             list = list.filter(t => t.video_id !== track.video_id);
@@ -1827,7 +2314,7 @@ const Player = {
                 artist: (meta?.artist) || (/^unknown(\s+artist)?$/i.test(String(track.artist || '').trim()) ? '' : (track.artist || '')),
                 thumbnail: track.thumbnail || track.album_art || '',
                 album_art: track.thumbnail || track.album_art || '',
-                duration: track.duration || 0,
+                duration: parseInt(track.duration, 10) || 0,
                 // Snapshot resolved display metadata - these are frozen so re-render never re-parses
                 movie: (meta?.movie) || track.movie || '',
                 language: (meta?.language) || track.language || '',
@@ -1836,7 +2323,7 @@ const Player = {
             });
 
             list = list.slice(0, 30);
-            localStorage.setItem('wave_recently_played', JSON.stringify(list));
+            localStorage.setItem(storageKey, JSON.stringify(list));
         } catch (e) {
             console.debug('Failed to save local history:', e);
         }
@@ -2009,6 +2496,7 @@ const Player = {
         this.volume = Math.max(0, Math.min(100, value));
         this.audio.volume = this.volume / 100;
         if (this._standbyAudio) this._standbyAudio.volume = this.volume / 100;
+        this._syncSiugVocalVolume();
         YTBridge.setVolume(this.volume);
         if (typeof MusicKitEngine !== 'undefined') {
             MusicKitEngine.setVolume(this.volume / 100);
@@ -2138,9 +2626,14 @@ const Player = {
             return;
         }
 
-        if (!this.audio.duration) return;
+        const dur = this.getEffectiveDuration();
+        const cur = this.getEffectiveTime();
+        if (!dur) return;
 
-        const percent = (this.audio.currentTime / this.audio.duration) * 100;
+        // Keep Siug dual-stem vocal guide lockstep synced
+        this._syncSiugVocalPlayback(false);
+
+        const percent = (cur / dur) * 100;
         if (this.elements.progressFill) {
             this.elements.progressFill.style.width = `${percent}%`;
         }
@@ -2149,34 +2642,34 @@ const Player = {
         }
 
         if (this.elements.timeCurrent) {
-            this.elements.timeCurrent.textContent = formatDuration(this.audio.currentTime);
+            this.elements.timeCurrent.textContent = formatDuration(cur);
         }
         if (this.elements.lyricsTimeCurrent) {
-            this.elements.lyricsTimeCurrent.textContent = formatDuration(this.audio.currentTime);
+            this.elements.lyricsTimeCurrent.textContent = formatDuration(cur);
         }
 
         if (typeof Lyrics !== 'undefined') {
-            Lyrics.syncToTime(this.audio.currentTime);
+            Lyrics.syncToTime(cur);
         }
 
         // Pre-fetch next radio tracks when song is halfway through to ensure continuous lock-screen play
-        if (this.audio.duration > 0 && (this.audio.currentTime / this.audio.duration) > 0.45) {
+        if (dur > 0 && (cur / dur) > 0.45) {
             this.checkAndPrefetchRadio(this.currentTrack);
         }
 
         // Gapless pre-buffer of the next queue track 12s before current track ends
-        const remaining = this.audio.duration - this.audio.currentTime;
+        const remaining = dur - cur;
         if (remaining > 0 && remaining <= 12 && this.repeatMode !== 'one') {
             this.prebufferNextTrack();
         }
 
         // Keep lock screen scrubber in sync with real-time playback
-        if ('mediaSession' in navigator && 'setPositionState' in navigator.mediaSession && !isNaN(this.audio.duration)) {
+        if ('mediaSession' in navigator && 'setPositionState' in navigator.mediaSession && !isNaN(dur)) {
             try {
                 navigator.mediaSession.setPositionState({
-                    duration: this.audio.duration,
+                    duration: dur,
                     playbackRate: this.audio.playbackRate || 1.0,
-                    position: Math.min(this.audio.currentTime, this.audio.duration),
+                    position: Math.min(cur, dur),
                 });
             } catch (e) {}
         }
@@ -2213,11 +2706,12 @@ const Player = {
     },
 
     onLoaded() {
+        const dur = this.getEffectiveDuration();
         if (this.elements.timeDuration) {
-            this.elements.timeDuration.textContent = formatDuration(this.audio.duration);
+            this.elements.timeDuration.textContent = formatDuration(dur);
         }
         if (this.elements.lyricsTimeDuration) {
-            this.elements.lyricsTimeDuration.textContent = formatDuration(this.audio.duration);
+            this.elements.lyricsTimeDuration.textContent = formatDuration(dur);
         }
         this.updatePositionState();
     },
@@ -2257,6 +2751,26 @@ const Player = {
     },
 
     onEnded() {
+        // If a Siug AI preview window finished before full AI stems arrived, continue seamlessly on Instant DSP
+        if (this._siugState?.mode === 'ai_preview') {
+            const pe = this._siugState.previewEnd || 0;
+            const fullDur = this.getEffectiveDuration();
+            if (pe > 0 && pe < fullDur - 2.0 && this._siugState.originalSrc) {
+                const orig = this._siugState.originalSrc;
+                this._siugState.mode = 'dsp';
+                this._siugState.stemOffset = 0;
+                if (this._siugVocalAudio) {
+                    try { this._siugVocalAudio.pause(); this._siugVocalAudio.removeAttribute('src'); } catch (e) {}
+                }
+                if (typeof AudioDSP !== 'undefined' && typeof AudioDSP.setSiugStemBypass === 'function') {
+                    AudioDSP.setSiugStemBypass(false);
+                }
+                this._swapDeckStream(orig, pe, true);
+                this.updateSiugStatusUI();
+                return;
+            }
+        }
+
         if (this.repeatMode === 'one') {
             if (this.activeEngine === 'yt') {
                 YTBridge.seekTo(0);
@@ -2267,6 +2781,7 @@ const Player = {
             } else {
                 this.audio.currentTime = 0;
                 this.audio.play();
+                this._syncSiugVocalPlayback(true);
             }
             return;
         }
@@ -2334,6 +2849,9 @@ const Player = {
                 this.startPrecisionSyncLoop();
                 this.postPlayTracking(nextTrack, prevTrackId);
                 this.checkAndPrefetchRadio(nextTrack);
+                if (this.siugEnabled) {
+                    this.startSiugPreparation(nextTrack);
+                }
             }).catch(() => {
                 this.play(nextTrack);
             });
@@ -2611,11 +3129,7 @@ const Player = {
         try {
             navigator.mediaSession.setActionHandler('seekto', (details) => {
                 if (details.seekTime !== undefined) {
-                    if (this.activeEngine === 'yt') {
-                        YTBridge.seekTo(details.seekTime);
-                    } else if (this.audio && !isNaN(this.audio.duration)) {
-                        this.audio.currentTime = details.seekTime;
-                    }
+                    this.seekToSeconds(details.seekTime);
                     this.updatePositionState();
                 }
             });
@@ -2672,13 +3186,8 @@ const Player = {
 
     updatePositionState() {
         if ('mediaSession' in navigator && 'setPositionState' in navigator.mediaSession) {
-            const dur = (this.activeEngine === 'yt' && YTBridge.player?.getDuration)
-                ? YTBridge.player.getDuration()
-                : (this.audio?.duration || this.currentTrack?.duration || 0);
-
-            const pos = (this.activeEngine === 'yt' && YTBridge.player?.getCurrentTime)
-                ? YTBridge.player.getCurrentTime()
-                : (this.audio?.currentTime || 0);
+            const dur = this.getEffectiveDuration();
+            const pos = this.getEffectiveTime();
 
             if (dur > 0 && !isNaN(dur) && !isNaN(pos)) {
                 try {

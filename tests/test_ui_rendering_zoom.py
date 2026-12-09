@@ -61,6 +61,13 @@ class TestUIRenderingAndZoomMatrix(unittest.TestCase):
         self.assertIn("initial-scale=1.0", self.index_html)
         self.assertIn("viewport-fit=cover", self.index_html)
 
+    def test_mobile_safari_input_auto_zoom_prevention(self):
+        """Verify mobile/touch inputs and selects enforce >=16px font-size and text-size-adjust guard."""
+        self.assertIn("-webkit-text-size-adjust: 100%;", self.index_css)
+        self.assertIn("font-size: 16px !important;", self.index_css)
+        self.assertIn(".search-bar input", self.index_css.split("font-size: 16px !important;")[0][-400:])
+        self.assertIn("font-size: 16px;", self.player_css)
+
     # =========================================================================
     # 2. SAFE AREA INSETS & PLAYER COLLISION PREVENTION
     # =========================================================================

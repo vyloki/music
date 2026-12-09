@@ -36,6 +36,13 @@ DEFAULT_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.
 STREAM_CHUNK_SIZE = 262144    # 256KB buffer for smooth audio streaming
 DOWNLOAD_CHUNK_SIZE = 524288  # 512KB buffer for fast bulk downloads
 
+EXTRACT_CORS_HEADERS = {
+    "Access-Control-Allow-Origin": "*",
+    "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
+    "Access-Control-Allow-Headers": "Range, Content-Type, Accept",
+    "Access-Control-Expose-Headers": "Content-Range, Accept-Ranges, Content-Length, Content-Type",
+}
+
 # Projection to retrieve only required fields and omit bulky format/raw metadata arrays
 EXTRACTION_HISTORY_PROJECTION = {
     "_id": 1,
@@ -116,6 +123,11 @@ async def clear_history_endpoint(
     return {"status": "cleared"}
 
 
+@router.options("/stream/{extraction_id}", include_in_schema=False)
+async def stream_extracted_options(extraction_id: str):
+    return Response(status_code=204, headers=EXTRACT_CORS_HEADERS)
+
+
 @router.api_route("/stream/{extraction_id}", methods=["GET", "HEAD"], summary="Stream extracted audio")
 async def stream_extracted_media(
     extraction_id: str,
@@ -169,6 +181,7 @@ async def stream_extracted_media(
         response_headers = {
             "Accept-Ranges": "bytes",
             "Cache-Control": "no-cache",
+            **EXTRACT_CORS_HEADERS,
         }
         if "content-length" in response.headers:
             response_headers["Content-Length"] = response.headers["content-length"]

@@ -391,7 +391,7 @@ const Extract = {
             const safeItemId = escapeHtml(String(item.id || index));
 
             return `
-                <div class="extract-history-item" onclick="Extract.playTrack(Extract.getHistoryTrack(${index}))">
+                <div class="extract-history-item" role="button" tabindex="0" onclick="Extract.playTrack(Extract.getHistoryTrack(${index}))" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();Extract.playTrack(Extract.getHistoryTrack(${index}));}">
                     <div class="track-row-art">
                         <img src="${safeThumb}" alt="" loading="lazy" onerror="this.style.display='none'">
                     </div>

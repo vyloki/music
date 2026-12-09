@@ -112,7 +112,7 @@ app.add_middleware(
 )
 
 # --- API Routes ---
-from app.routes import auth, search, stream, playlist, history, lyrics, recommendations, artists, songs, extract, cast, providers
+from app.routes import auth, search, stream, playlist, history, lyrics, recommendations, artists, songs, extract, cast, providers, siug
 app.include_router(auth.router)
 app.include_router(search.router)
 app.include_router(stream.router)
@@ -125,6 +125,7 @@ app.include_router(songs.router)
 app.include_router(extract.router)
 app.include_router(cast.router)
 app.include_router(providers.router)
+app.include_router(siug.router)
 
 # Health check endpoint (supports both GET and HEAD for Render / UptimeRobot / cron monitors)
 @app.api_route("/api/health", methods=["GET", "HEAD"], tags=["System"])

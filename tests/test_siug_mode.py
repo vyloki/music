@@ -63,8 +63,98 @@ class TestSiugMode(unittest.TestCase):
         self.assertIn("toggleSiugMode()", self.player_js)
         self.assertIn("updateSiugStatusUI()", self.player_js)
         self.assertIn("resetTrackAnalysis()", self.player_js)
+        self.assertIn("startSiugPreparation(", self.player_js)
+        self.assertIn("_activateSiugStems(", self.player_js)
+        self.assertIn("_teardownSiugStems(", self.player_js)
+        self.assertIn("setSiugStemBypass", self.audio_dsp_js)
+        self.assertIn("attachVocalGuideDeck", self.audio_dsp_js)
         self.assertIn("siug-countdown", self.lyrics_js)
         self.assertIn("is-past", self.lyrics_js)
+
+    def test_youtube_service_modern_extractors(self):
+        """Verify youtube_service configures Node.js JS runtime, visionos client, and pytubefix fallback."""
+        from app.services.youtube_service import get_stream_opts, _get_node_binary
+        node_bin = _get_node_binary()
+        self.assertTrue(node_bin, "Node.js binary should be detected for yt-dlp EJS runtime")
+        opts = get_stream_opts("opus")
+        self.assertIn("js_runtimes", opts)
+        self.assertIn("visionos", opts["extractor_args"]["youtube"]["player_client"])
+
+    def test_siug_routes_and_range_streaming(self):
+        """Verify /api/siug/status, invalid ID 400 validation, and 206 Partial Content stem streaming."""
+        import shutil
+        from fastapi.testclient import TestClient
+        from app.main import app
+        from app.services.siug_separator_service import _track_cache_dir
+
+        test_id = "__test_siug_route_001__"
+        cache_dir = _track_cache_dir(test_id)
+        try:
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            (cache_dir / "inst.m4a").write_bytes(b"0123456789ABCDEF" * 4)
+            (cache_dir / "vocals.m4a").write_bytes(b"FEDCBA9876543210" * 4)
+
+            with TestClient(app) as client:
+                bad_res = client.get("/api/siug/status/bad$id!")
+                self.assertEqual(bad_res.status_code, 400)
+
+                st_res = client.get(f"/api/siug/status/{test_id}")
+                self.assertEqual(st_res.status_code, 200)
+                st_data = st_res.json()
+                self.assertEqual(st_data["status"], "ready")
+                self.assertEqual(st_data["phase"], "ready")
+                self.assertEqual(st_data["inst_url"], f"/api/siug/stem/{test_id}/inst")
+
+                range_res = client.get(
+                    f"/api/siug/stem/{test_id}/inst",
+                    headers={"Range": "bytes=0-15"},
+                )
+                self.assertEqual(range_res.status_code, 206)
+                self.assertEqual(len(range_res.content), 16)
+                self.assertEqual(range_res.headers.get("accept-ranges"), "bytes")
+        finally:
+            shutil.rmtree(cache_dir, ignore_errors=True)
+
+    def test_siug_onnx_separation_math(self):
+        """Verify inbuilt MDX-Net ONNX separator runs cleanly on synthetic stereo audio without NaNs."""
+        import numpy as np
+        from app.services.siug_separator_service import (
+            MODEL_FILENAME,
+            MODELS_DIR,
+            SAMPLE_RATE,
+            _get_onnx_session,
+            _mdx_separate_array,
+        )
+
+        model_path = MODELS_DIR / MODEL_FILENAME
+        self.assertTrue(model_path.exists(), f"Missing Siug ONNX model at {model_path}")
+
+        t = np.linspace(0, 2.0, SAMPLE_RATE * 2, endpoint=False, dtype=np.float32)
+        stereo = np.vstack([0.3 * np.sin(2 * np.pi * 440 * t), 0.3 * np.sin(2 * np.pi * 440 * t)])
+        sess = _get_onnx_session(model_path)
+        inst, vocals = _mdx_separate_array(stereo, sess)
+
+        self.assertEqual(inst.shape, stereo.shape)
+        self.assertEqual(vocals.shape, stereo.shape)
+        self.assertFalse(np.isnan(inst).any())
+        self.assertFalse(np.isnan(vocals).any())
+
+    def test_high_quality_format_scoring_and_siug_source_fixes(self):
+        """Verify high-bitrate formats beat low-bitrate streams, Apple Music Siug uses filter_mode, and bounded 256KB Range fallback exists."""
+        yt_src = (self.root_dir / "app" / "services" / "youtube_service.py").read_text(encoding="utf-8")
+        siug_src = (self.root_dir / "app" / "services" / "siug_separator_service.py").read_text(encoding="utf-8")
+        stream_src = (self.root_dir / "app" / "routes" / "stream.py").read_text(encoding="utf-8")
+        extract_src = (self.root_dir / "app" / "routes" / "extract.py").read_text(encoding="utf-8")
+
+        self.assertIn("quality_tier = 500.0 if abr >= 96", yt_src)
+        self.assertIn("_is_direct_progressive", yt_src)
+        self.assertIn('filter_mode="song"', siug_src)
+        self.assertNotIn('filter_type="song"', siug_src)
+        self.assertIn("_ytdlp_download_audio_sync", siug_src)
+        self.assertIn("_try_bounded_chunked_stream", stream_src)
+        self.assertIn("Access-Control-Allow-Origin", extract_src)
+        self.assertIn("this.ensureGraph(true);", self.audio_dsp_js)
+        self.assertIn("_siugVocalAudio.src = silentWav;", self.player_js)
 
 
 if __name__ == "__main__":

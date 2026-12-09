@@ -197,6 +197,7 @@ const AppState = {
     currentPage: 'home',
     user: null,
     isAuthenticated: false,
+    recentlyPlayed: [],
     searchResults: [],
     searchTimeout: null,
     categories: [],
@@ -287,9 +288,12 @@ function navigateTo(page, updateHash = true, extra = {}) {
         if (!q && (!AppState.searchResults || AppState.searchResults.length === 0)) {
             showDefaultSearchPlaceholder();
         }
-        setTimeout(() => {
-            mainInput?.focus();
-        }, 100);
+        const isTouchDevice = window.matchMedia('(pointer: coarse)').matches || window.matchMedia('(hover: none)').matches;
+        if (!isTouchDevice) {
+            setTimeout(() => {
+                mainInput?.focus();
+            }, 100);
+        }
     } else if (page === 'library') {
         if (typeof Library !== 'undefined') {
             if (extra.tab) {
@@ -303,7 +307,9 @@ function navigateTo(page, updateHash = true, extra = {}) {
             Player.renderQueue();
         }
     } else if (page === 'home') {
-        loadHomeRecentlyPlayed();
+        const hasSession = typeof Auth !== 'undefined' && typeof Auth.hasSession === 'function' && Auth.hasSession();
+        const isStale = (Date.now() - homeRecentlyPlayedCacheTime) > 3000;
+        loadHomeRecentlyPlayed(Boolean(hasSession && isStale));
     }
 }
 
@@ -568,8 +574,11 @@ function renderArtistTracks(tracks) {
                 const sub = meta.movie ? (meta.language ? `${meta.movie} • ${meta.language}` : meta.movie) : (meta.language ? `${meta.artist} • ${meta.language}` : meta.artist);
                 return `
                 <div class="track-row"
+                     role="button"
+                     tabindex="0"
                      data-video-id="${track.video_id}"
-                     onclick="playTrackFromArtist(${index})">
+                     onclick="playTrackFromArtist(${index})"
+                     onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();playTrackFromArtist(${index});}">
                     <div class="track-row-art">
                         <img src="${escapeHtml(track.thumbnail || track.album_art || '')}"
                              alt="" loading="lazy"
@@ -644,15 +653,87 @@ async function loadCategoryTracks(categoryId) {
 }
 
 // ============================================
-// Dual-Layer Recently Played (Local + Cloud)
+// Dual-Layer Recently Played (User-Scoped Local + Authoritative Cloud)
 // ============================================
 
 let homeRecentlyPlayedInFlight = null;
+let homeRecentlyPlayedInFlightScope = null;
 let homeRecentlyPlayedCache = null;
+let homeRecentlyPlayedCacheScope = null;
 let homeRecentlyPlayedCacheTime = 0;
+let homeRecentlyPlayedRequestSeq = 0;
+let lastCrossDeviceHistorySyncTime = 0;
+
+function getRecentlyPlayedUserScope() {
+    if (typeof AppState !== 'undefined' && AppState.isAuthenticated && AppState.user && AppState.user.id) {
+        return String(AppState.user.id);
+    }
+    try {
+        if (typeof localStorage !== 'undefined' && localStorage.getItem('wave_access_token')) {
+            const rawUser = localStorage.getItem('wave_user');
+            if (rawUser) {
+                const parsed = JSON.parse(rawUser);
+                if (parsed && parsed.id) {
+                    return String(parsed.id);
+                }
+            }
+        }
+    } catch (e) {}
+    return 'guest';
+}
+
+function getRecentlyPlayedStorageKey(scope = getRecentlyPlayedUserScope()) {
+    return scope === 'guest' ? 'wave_recently_played_guest' : `wave_recently_played_${scope}`;
+}
+
+function readStoredRecentlyPlayed(scope = getRecentlyPlayedUserScope()) {
+    try {
+        const raw = localStorage.getItem(getRecentlyPlayedStorageKey(scope));
+        if (!raw) return [];
+        const parsed = JSON.parse(raw);
+        return Array.isArray(parsed) ? parsed : [];
+    } catch (e) {
+        return [];
+    }
+}
+
+function writeStoredRecentlyPlayed(list, scope = getRecentlyPlayedUserScope()) {
+    try {
+        localStorage.setItem(getRecentlyPlayedStorageKey(scope), JSON.stringify((list || []).slice(0, 30)));
+    } catch (e) {}
+}
+
+function resetRecentlyPlayedCache() {
+    homeRecentlyPlayedCache = null;
+    homeRecentlyPlayedCacheScope = null;
+    homeRecentlyPlayedCacheTime = 0;
+    homeRecentlyPlayedInFlight = null;
+    homeRecentlyPlayedInFlightScope = null;
+    homeRecentlyPlayedRequestSeq += 1;
+    if (typeof AppState !== 'undefined') {
+        AppState.recentlyPlayed = [];
+    }
+}
+
+function renderHomeRecentlyPlayedList(tracks, container) {
+    if (!container) return;
+    const visible = (tracks || []).slice(0, 15);
+    if (visible.length > 0) {
+        renderTrackCards(visible, 'recent-scroll');
+    } else {
+        container.innerHTML = `
+            <div class="empty-state-card">
+                <i data-lucide="music"></i>
+                <p>Play a song to see it here</p>
+            </div>
+        `;
+        safeCreateIcons({ nodes: [container] });
+    }
+}
 
 function addRecentlyPlayedOptimistic(track) {
     if (!track || !track.video_id) return;
+    const scope = getRecentlyPlayedUserScope();
     const meta = typeof getTrackMetadata === 'function' ? getTrackMetadata(track) : null;
     const trackObj = {
         video_id: track.video_id,
@@ -661,123 +742,145 @@ function addRecentlyPlayedOptimistic(track) {
         artist: (meta?.artist) || (/^unknown(\s+artist)?$/i.test(String(track.artist || '').trim()) ? '' : (track.artist || '')),
         thumbnail: track.thumbnail || track.album_art || '',
         album_art: track.thumbnail || track.album_art || '',
-        duration: track.duration || 0,
+        duration: parseInt(track.duration, 10) || 0,
         movie: (meta?.movie) || track.movie || '',
         language: (meta?.language) || track.language || '',
         subtitle: (meta?.subtitle) || track.subtitle || '',
+        played_at: new Date().toISOString(),
     };
 
-    let existing = homeRecentlyPlayedCache || [];
-    if (!existing || existing.length === 0) {
-        try {
-            const raw = localStorage.getItem('wave_recently_played');
-            if (raw) existing = JSON.parse(raw);
-        } catch (e) {}
+    const existing = (homeRecentlyPlayedCache && homeRecentlyPlayedCacheScope === scope)
+        ? homeRecentlyPlayedCache
+        : readStoredRecentlyPlayed(scope);
+
+    const updated = [trackObj, ...existing.filter(t => t && t.video_id !== track.video_id)].slice(0, 30);
+    homeRecentlyPlayedCache = updated;
+    homeRecentlyPlayedCacheScope = scope;
+    homeRecentlyPlayedCacheTime = Date.now();
+    if (typeof AppState !== 'undefined') {
+        AppState.recentlyPlayed = updated.slice(0, 15);
     }
 
-    const updated = [trackObj, ...existing.filter(t => t && t.video_id !== track.video_id)].slice(0, 15);
-    homeRecentlyPlayedCache = updated;
-    homeRecentlyPlayedCacheTime = Date.now();
-
-    try {
-        localStorage.setItem('wave_recently_played', JSON.stringify(updated));
-    } catch (e) {}
+    writeStoredRecentlyPlayed(updated, scope);
 
     const container = document.getElementById('recent-scroll');
     if (container) {
-        renderTrackCards(updated, 'recent-scroll');
+        renderHomeRecentlyPlayedList(updated, container);
     }
 }
 
 async function loadHomeRecentlyPlayed(forceRefresh = false) {
     const container = document.getElementById('recent-scroll');
-    if (!container) return;
+    const scope = getRecentlyPlayedUserScope();
+    const isAuthed = scope !== 'guest' && (
+        (typeof Auth !== 'undefined' && typeof Auth.hasSession === 'function')
+            ? Auth.hasSession()
+            : Boolean(AppState.isAuthenticated && localStorage.getItem('wave_access_token'))
+    );
 
     const now = Date.now();
-    // Use in-memory cache if fresh within 15 seconds (prevents redundant fetches across tab switches)
-    if (!forceRefresh && homeRecentlyPlayedCache && (now - homeRecentlyPlayedCacheTime < 15000)) {
-        renderTrackCards(homeRecentlyPlayedCache, 'recent-scroll');
-        return;
+    // Use in-memory cache if fresh within 15 seconds for the exact same user scope
+    if (
+        !forceRefresh &&
+        homeRecentlyPlayedCache &&
+        homeRecentlyPlayedCacheScope === scope &&
+        (now - homeRecentlyPlayedCacheTime < 15000)
+    ) {
+        if (container) renderHomeRecentlyPlayedList(homeRecentlyPlayedCache, container);
+        return homeRecentlyPlayedCache;
     }
 
-    // Deduplicate simultaneous in-flight calls on page startup
-    if (homeRecentlyPlayedInFlight) {
+    // Deduplicate simultaneous in-flight calls for the same user scope
+    if (!forceRefresh && homeRecentlyPlayedInFlight && homeRecentlyPlayedInFlightScope === scope) {
         return homeRecentlyPlayedInFlight;
     }
 
-    homeRecentlyPlayedInFlight = (async () => {
-        let tracks = [];
+    const requestSeq = ++homeRecentlyPlayedRequestSeq;
+    homeRecentlyPlayedInFlightScope = scope;
 
-        // 1. First load from localStorage (instant, never lost across logouts)
-        try {
-            const raw = localStorage.getItem('wave_recently_played');
-            if (raw) {
-                tracks = JSON.parse(raw);
-            }
-        } catch (e) {}
+    const currentPromise = (async () => {
+        let tracks = readStoredRecentlyPlayed(scope);
 
-        // Render immediately from local storage for zero-delay UI
-        if (tracks.length > 0) {
-            renderTrackCards(tracks, 'recent-scroll');
+        // Render immediately from user-scoped local cache for zero-delay UI
+        if (container && tracks.length > 0 && (homeRecentlyPlayedCacheScope === scope || homeRecentlyPlayedCache === null)) {
+            renderHomeRecentlyPlayedList(tracks, container);
         }
 
-        // 2. If authenticated, attempt to fetch from MongoDB Atlas
-        if (AppState.isAuthenticated) {
+        // If authenticated, fetch authoritative listening history from MongoDB Atlas
+        if (isAuthed) {
             try {
-                const data = await API.get('/api/history?limit=10');
-                if (data && data.history && data.history.length > 0) {
-                    const cloudTracks = data.history.map(h => ({
+                const data = await API.get('/api/history?limit=15', { cache: 'no-store' });
+                if (requestSeq !== homeRecentlyPlayedRequestSeq || getRecentlyPlayedUserScope() !== scope) {
+                    return;
+                }
+                if (data && Array.isArray(data.history)) {
+                    tracks = data.history.map(h => ({
                         video_id: h.video_id,
                         title: h.title,
                         track_name: h.title,
                         artist: h.artist,
                         thumbnail: h.thumbnail,
                         album_art: h.thumbnail,
-                        duration: 0,
-                        // Include frozen display metadata from DB so rendering never re-parses
+                        duration: h.duration || 0,
                         movie: h.movie || '',
                         language: h.language || '',
                         subtitle: h.subtitle || '',
+                        played_at: h.played_at || '',
                     }));
-
-                    // Merge deduplicating by video_id (local first, then cloud)
-                    const seen = new Set();
-                    const merged = [];
-                    for (const t of [...tracks, ...cloudTracks]) {
-                        if (t && t.video_id && !seen.has(t.video_id)) {
-                            seen.add(t.video_id);
-                            merged.push(t);
-                        }
-                    }
-                    tracks = merged.slice(0, 15);
-
-                    // Persist merged result to localStorage for offline resilience
-                    try {
-                        localStorage.setItem('wave_recently_played', JSON.stringify(tracks));
-                    } catch (e) {}
+                    writeStoredRecentlyPlayed(tracks, scope);
                 }
-            } catch (e) {}
+            } catch (e) {
+                // Keep user-scoped local cache on transient network error
+            }
+        }
+
+        if (requestSeq !== homeRecentlyPlayedRequestSeq || getRecentlyPlayedUserScope() !== scope) {
+            return;
         }
 
         homeRecentlyPlayedCache = tracks;
+        homeRecentlyPlayedCacheScope = scope;
         homeRecentlyPlayedCacheTime = Date.now();
-
-        if (tracks.length > 0) {
-            renderTrackCards(tracks, 'recent-scroll');
-        } else {
-            container.innerHTML = `
-                <div class="empty-state-card">
-                    <i data-lucide="music"></i>
-                    <p>Play a song to see it here</p>
-                </div>
-            `;
-            safeCreateIcons({ nodes: [container] });
+        if (typeof AppState !== 'undefined') {
+            AppState.recentlyPlayed = tracks.slice(0, 15);
         }
+
+        if (container) {
+            renderHomeRecentlyPlayedList(tracks, container);
+        }
+        return tracks;
     })().finally(() => {
-        homeRecentlyPlayedInFlight = null;
+        if (homeRecentlyPlayedInFlight === currentPromise) {
+            homeRecentlyPlayedInFlight = null;
+            homeRecentlyPlayedInFlightScope = null;
+        }
     });
 
-    return homeRecentlyPlayedInFlight;
+    homeRecentlyPlayedInFlight = currentPromise;
+    return currentPromise;
+}
+
+function syncRecentlyPlayedAcrossDevices() {
+    const hasSession = typeof Auth !== 'undefined' && typeof Auth.hasSession === 'function'
+        ? Auth.hasSession()
+        : Boolean(AppState.isAuthenticated && localStorage.getItem('wave_access_token'));
+    if (!hasSession) return;
+
+    const now = Date.now();
+    if (now - lastCrossDeviceHistorySyncTime < 3000) return;
+    lastCrossDeviceHistorySyncTime = now;
+
+    loadHomeRecentlyPlayed(true);
+    if (
+        AppState.currentPage === 'library' &&
+        typeof Library !== 'undefined' &&
+        Library.currentTab === 'history'
+    ) {
+        const libContainer = document.getElementById('library-content');
+        if (libContainer) {
+            Library.renderHistoryTab(libContainer);
+        }
+    }
 }
 
 
@@ -1200,7 +1303,7 @@ function renderSongRow(track, globalIndex) {
     const safeVid = escapeHtml(track.video_id || '');
     const safeThumb = escapeHtml(track.thumbnail || track.album_art || (safeVid.length === 11 ? `https://i.ytimg.com/vi/${safeVid}/hqdefault.jpg` : ''));
     return `
-        <div class="track-row" data-video-id="${safeVid}" data-search-index="${globalIndex}" onclick="playTrackFromResults(${globalIndex})">
+        <div class="track-row" role="button" tabindex="0" data-video-id="${safeVid}" data-search-index="${globalIndex}" onclick="playTrackFromResults(${globalIndex})" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();playTrackFromResults(${globalIndex});}">
             <div class="track-row-art${safeThumb ? '' : ' no-art'}">
                 <img src="${safeThumb}" alt="" loading="lazy" onerror="if(!this.dataset.fb && '${safeVid}'.length===11){this.dataset.fb='1';this.src='https://i.ytimg.com/vi/${safeVid}/hqdefault.jpg';}else{this.style.display='none';this.parentElement?.classList.add('no-art');}">
             </div>
@@ -2059,11 +2162,20 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     });
 
-    initHomeFeed();
-
     if (typeof Auth !== 'undefined') {
         Auth.init();
     }
+
+    initHomeFeed();
+
+    document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') {
+            syncRecentlyPlayedAcrossDevices();
+        }
+    });
+    window.addEventListener('focus', () => {
+        syncRecentlyPlayedAcrossDevices();
+    });
 
     if (typeof Lyrics !== 'undefined') {
         Lyrics.init();

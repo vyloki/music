@@ -129,12 +129,19 @@ async def stream_audio(
             except Exception as e:
                 logger.debug(f"Error checking cache for HEAD {video_id}: {e}")
 
-        stream_url = await get_cached_stream_url(video_id, codec=codec_norm)
+        stream_info = await get_cached_stream_info(video_id, codec=codec_norm)
+        stream_url = stream_info.get("url") if stream_info else None
         if not stream_url:
             raise HTTPException(
                 status_code=404,
                 detail="Could not extract audio stream"
             )
+        expected_ext = (stream_info.get("ext") if stream_info else None) or "mp4"
+        raw_hdrs = (stream_info.get("http_headers") if stream_info else None) or {}
+        upstream_headers = {
+            k: v for k, v in raw_hdrs.items()
+            if k.lower() not in ("host", "range", "accept-encoding", "content-length")
+        }
         try:
             stream_url = validate_public_http_url(stream_url)
         except ValueError:
@@ -152,6 +159,90 @@ async def stream_audio(
     elif is_head:
         headers["Range"] = "bytes=0-1"
 
+    def _parse_req_range(hdr: Optional[str]) -> tuple[int, Optional[int]]:
+        if not hdr:
+            return 0, None
+        m = re.match(r"bytes=(\d+)-(\d*)", hdr.strip())
+        if not m:
+            return 0, None
+        s = int(m.group(1))
+        e = int(m.group(2)) if m.group(2) else None
+        return s, e
+
+    async def _try_bounded_chunked_stream() -> Optional[Response]:
+        """Fallback for YouTube CDN nodes that return 403 on unbounded/open-ended Range requests."""
+        req_start, req_end = _parse_req_range(range_header)
+        probe_len = 262144  # 256 KB
+        probe_end = min(req_end, req_start + probe_len - 1) if req_end is not None else (req_start + probe_len - 1)
+        probe_hdrs = {k: v for k, v in headers.items() if k.lower() != "range"}
+        probe_hdrs["Range"] = f"bytes={req_start}-{probe_end}"
+        probe_resp = await client.get(stream_url, headers=probe_hdrs)
+        if probe_resp.status_code not in (200, 206) or not probe_resp.content:
+            return None
+
+        c_type = probe_resp.headers.get("content-type", "")
+        if c_type.startswith("video/"):
+            c_type = c_type.replace("video/", "audio/")
+        elif not c_type.startswith("audio/"):
+            c_type = _mime_for_ext(expected_ext, fallback="audio/mp4")
+
+        cr = probe_resp.headers.get("content-range", "")
+        total_int: Optional[int] = None
+        if "/" in cr:
+            try:
+                total_int = int(cr.split("/")[-1])
+            except ValueError:
+                total_int = None
+        if total_int is None and probe_resp.status_code == 200:
+            total_int = len(probe_resp.content)
+
+        final_end = min(req_end, total_int - 1) if (req_end is not None and total_int is not None) else (
+            (total_int - 1) if total_int is not None else None
+        )
+        resp_hdrs = {
+            "Accept-Ranges": "bytes",
+            "Cache-Control": "no-cache",
+            **CAST_CORS_HEADERS,
+        }
+        if total_int is not None and final_end is not None and final_end >= req_start:
+            resp_hdrs["Content-Length"] = str((final_end - req_start) + 1)
+            if range_header:
+                resp_hdrs["Content-Range"] = f"bytes {req_start}-{final_end}/{total_int}"
+
+        if is_head:
+            return Response(
+                status_code=206 if range_header else 200,
+                headers=resp_hdrs,
+                media_type=c_type,
+            )
+
+        first_chunk = probe_resp.content
+
+        async def _chunked_gen():
+            yield first_chunk
+            offset = req_start + len(first_chunk)
+            target_end = final_end if final_end is not None else (total_int - 1 if total_int is not None else None)
+            while target_end is None or offset <= target_end:
+                nxt_end = offset + probe_len - 1
+                if target_end is not None:
+                    nxt_end = min(nxt_end, target_end)
+                chunk_hdrs = {k: v for k, v in headers.items() if k.lower() != "range"}
+                chunk_hdrs["Range"] = f"bytes={offset}-{nxt_end}"
+                r = await client.get(stream_url, headers=chunk_hdrs)
+                if r.status_code not in (200, 206) or not r.content:
+                    break
+                yield r.content
+                offset += len(r.content)
+                if r.status_code == 200 or len(r.content) < (nxt_end - (offset - len(r.content)) + 1):
+                    break
+
+        return StreamingResponse(
+            _chunked_gen(),
+            status_code=206 if range_header else 200,
+            media_type=c_type,
+            headers=resp_hdrs,
+        )
+
     client = get_stream_client()
     try:
         response = await client.send(
@@ -159,8 +250,47 @@ async def stream_audio(
             stream=True,
         )
 
-        # If expired YouTube CDN token (403/404/410), refresh and update stream_cache in DB
-        if not is_provider and response.status_code in (403, 404, 410):
+        # If upstream rejects open-ended/unranged request with 403, try bounded 256KB Range chunking first
+        if not is_provider and response.status_code == 403:
+            await response.aclose()
+            bounded_resp = await _try_bounded_chunked_stream()
+            if bounded_resp is not None:
+                return bounded_resp
+
+            # Otherwise treat as expired CDN URL and refresh once
+            logger.info(f"🔄 Stream URL expired (HTTP 403) for {video_id}, refreshing...")
+            fresh_info = await get_cached_stream_info(video_id, force_refresh=True, codec=codec_norm)
+            fresh_url = fresh_info.get("url") if fresh_info else None
+            if fresh_url:
+                try:
+                    stream_url = validate_public_http_url(fresh_url)
+                except ValueError:
+                    raise HTTPException(status_code=502, detail="Invalid upstream stream URL")
+                raw_hdrs = (fresh_info.get("http_headers") if fresh_info else None) or {}
+                upstream_headers = {
+                    k: v for k, v in raw_hdrs.items()
+                    if k.lower() not in ("host", "range", "accept-encoding", "content-length")
+                }
+                headers.update(upstream_headers)
+                response = await client.send(
+                    client.build_request("GET", stream_url, headers=headers),
+                    stream=True,
+                )
+                if response.status_code == 403:
+                    await response.aclose()
+                    bounded_resp = await _try_bounded_chunked_stream()
+                    if bounded_resp is not None:
+                        return bounded_resp
+                    raise HTTPException(
+                        status_code=502,
+                        detail="Audio stream temporarily unavailable from upstream source"
+                    )
+            else:
+                raise HTTPException(
+                    status_code=502,
+                    detail="Audio stream temporarily unavailable from upstream source"
+                )
+        elif not is_provider and response.status_code in (404, 410):
             logger.info(f"🔄 Stream URL expired (HTTP {response.status_code}) for {video_id}, refreshing...")
             await response.aclose()
             fresh_url = await get_cached_stream_url(video_id, force_refresh=True, codec=codec_norm)

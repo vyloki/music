@@ -121,6 +121,8 @@ async def update_stream_cache(video_id: str, stream_info: dict, codec: str = "au
     if content_length:
         set_data["content_length"] = int(content_length)
         set_data["filesize"] = int(content_length)
+    if stream_info.get("http_headers"):
+        set_data["http_headers"] = dict(stream_info["http_headers"])
 
     await db.stream_cache.update_one(
         {"_id": cache_id},
@@ -189,6 +191,7 @@ async def get_cached_stream_info(
                 "asr": int(cached.get("asr") or 0),
                 "duration": cached.get("duration", 0),
                 "filesize": cached.get("filesize") or cached.get("content_length"),
+                "http_headers": cached.get("http_headers") or {},
             }
 
     return await _extract_and_cache_singleflight(video_id, codec=codec)
