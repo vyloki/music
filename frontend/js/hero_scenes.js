@@ -96,9 +96,53 @@ const HeroScenes = (function () {
         return Math.abs(hash);
     }
 
-    function getListenerName() {
+    function getCachedUser() {
         if (typeof AppState !== 'undefined' && AppState.user) {
-            const raw = AppState.user.display_name || AppState.user.username || '';
+            return AppState.user;
+        }
+        try {
+            if (typeof localStorage !== 'undefined' && localStorage.getItem('wave_access_token')) {
+                const rawUser = localStorage.getItem('wave_user');
+                if (rawUser) {
+                    const parsed = JSON.parse(rawUser);
+                    if (parsed && typeof parsed === 'object') return parsed;
+                }
+            }
+        } catch (e) {}
+        return null;
+    }
+
+    function getCachedRecentlyPlayed() {
+        if (typeof AppState !== 'undefined' && Array.isArray(AppState.recentlyPlayed) && AppState.recentlyPlayed.length > 0) {
+            return AppState.recentlyPlayed;
+        }
+        try {
+            if (typeof localStorage !== 'undefined') {
+                const user = getCachedUser();
+                const scope = (user && user.id) ? String(user.id) : 'guest';
+                const key = scope === 'guest' ? 'wave_recently_played_guest' : `wave_recently_played_${scope}`;
+                const raw = localStorage.getItem(key);
+                if (raw) {
+                    const parsed = JSON.parse(raw);
+                    if (Array.isArray(parsed)) return parsed;
+                }
+            }
+        } catch (e) {}
+        return [];
+    }
+
+    function getTimeContextFallback() {
+        const hour = new Date().getHours();
+        if (hour >= 5 && hour < 12) return { slot: 'morning', greeting: 'Good Morning', title: 'Morning Melodies' };
+        if (hour >= 12 && hour < 17) return { slot: 'afternoon', greeting: 'Good Afternoon', title: 'Afternoon Energy' };
+        if (hour >= 17 && hour < 22) return { slot: 'evening', greeting: 'Good Evening', title: 'Evening Vibes' };
+        return { slot: 'night', greeting: 'Late Night', title: 'Late Night Soul' };
+    }
+
+    function getListenerName() {
+        const user = getCachedUser();
+        if (user) {
+            const raw = user.display_name || user.username || '';
             const trimmed = String(raw).trim();
             if (trimmed) return trimmed;
         }
@@ -122,7 +166,7 @@ const HeroScenes = (function () {
                 localStorage.setItem(STORAGE_KEY, next);
             }
         } catch (e) {}
-        applySceneToUI();
+        applySceneToUI(undefined, { allowSceneSwap: true });
         return next;
     }
 
@@ -174,9 +218,7 @@ const HeroScenes = (function () {
             }
         }
 
-        const history = (typeof AppState !== 'undefined' && Array.isArray(AppState.recentlyPlayed))
-            ? AppState.recentlyPlayed
-            : [];
+        const history = getCachedRecentlyPlayed();
 
         const scoreMap = {};
         const langMap = {};
@@ -248,7 +290,8 @@ const HeroScenes = (function () {
             };
         }
 
-        const prefLangs = typeof AppState !== 'undefined' ? AppState.user?.settings?.language_preference : null;
+        const cachedUser = getCachedUser();
+        const prefLangs = cachedUser?.settings?.language_preference;
         if (Array.isArray(prefLangs) && prefLangs.length > 0) {
             return {
                 sceneId: '',
@@ -269,7 +312,7 @@ const HeroScenes = (function () {
     function resolveContext(timeCtxInput) {
         const timeCtx = timeCtxInput || (typeof getBrowserTimeContext === 'function'
             ? getBrowserTimeContext()
-            : { slot: 'evening', greeting: 'Good Evening', title: 'Evening Vibes' });
+            : getTimeContextFallback());
 
         const listenerName = getListenerName();
         const override = getOverride();
@@ -338,12 +381,31 @@ const HeroScenes = (function () {
         };
     }
 
-    function applySceneToUI(timeCtxInput) {
+    function markSceneImgReady(sceneImg) {
+        if (!sceneImg || !sceneImg.classList) return;
+        if (sceneImg.complete && sceneImg.naturalWidth > 0) {
+            sceneImg.classList.add('is-ready');
+            return;
+        }
+        if (typeof sceneImg.addEventListener === 'function' && sceneImg.dataset && sceneImg.dataset.loadBound !== '1') {
+            sceneImg.dataset.loadBound = '1';
+            sceneImg.addEventListener('load', () => {
+                sceneImg.classList.add('is-ready');
+            });
+            sceneImg.addEventListener('error', () => {
+                sceneImg.classList.add('is-ready');
+            });
+        }
+    }
+
+    function applySceneToUI(timeCtxInput, options = {}) {
         if (typeof document === 'undefined') return null;
 
         const ctx = resolveContext(timeCtxInput);
         const { scene } = ctx;
         const assets = buildAssetPaths(scene.id);
+        const hasActiveTrack = typeof Player !== 'undefined' && Boolean(Player.currentTrack);
+        const allowSwap = Boolean(options && options.allowSceneSwap) || ctx.override !== 'auto' || hasActiveTrack || ctx.isPairActive;
 
         const heroStage = document.querySelector('.hero-stage');
         const sceneImg = document.getElementById('hero-scene-img');
@@ -358,15 +420,12 @@ const HeroScenes = (function () {
 
         if (sceneImg) {
             const currentSrc = sceneImg.getAttribute('src') || '';
-            if (currentSrc !== assets.src) {
-                sceneImg.classList.add('is-swapping');
+            if (!currentSrc || (currentSrc !== assets.src && allowSwap)) {
                 sceneImg.srcset = assets.srcset;
                 sceneImg.src = assets.src;
-                window.setTimeout(() => {
-                    sceneImg.classList.remove('is-swapping');
-                }, 260);
+                sceneImg.style.objectPosition = scene.objectPosition;
             }
-            sceneImg.style.objectPosition = scene.objectPosition;
+            markSceneImgReady(sceneImg);
         }
 
         const forYouSub = document.getElementById('for-you-subtitle');
@@ -378,21 +437,22 @@ const HeroScenes = (function () {
 
         const vignetteImg = document.getElementById('mood-scene-vignette');
         if (vignetteImg) {
-            vignetteImg.src = `/static/assets/hero/scenes/${scene.id}-640.webp`;
-            vignetteImg.style.objectPosition = scene.objectPosition;
-            vignetteImg.alt = scene.label;
-        }
-
-        const authArtImg = document.getElementById('auth-scene-banner-img');
-        if (authArtImg) {
-            const authSceneId = ctx.slot === 'night' ? 'night-soul' : (ctx.slot === 'evening' ? 'couple-sharing' : 'female-friends');
-            authArtImg.src = `/static/assets/hero/scenes/${authSceneId}-640.webp`;
-            authArtImg.style.objectPosition = SCENES[authSceneId].objectPosition;
+            const vignetteUrl = `/static/assets/hero/scenes/${scene.id}-640.webp`;
+            const curVignette = vignetteImg.getAttribute('src') || '';
+            if (!curVignette || (curVignette !== vignetteUrl && allowSwap)) {
+                vignetteImg.src = vignetteUrl;
+                vignetteImg.style.objectPosition = scene.objectPosition;
+                vignetteImg.alt = scene.label;
+            }
         }
 
         const pairArtImg = document.getElementById('pair-scene-vignette');
-        if (pairArtImg) {
-            pairArtImg.src = '/static/assets/hero/scenes/couple-sharing-640.webp';
+        const pairCard = document.getElementById('pair-drawer-session-card');
+        if (pairArtImg && (!pairCard || !pairCard.classList?.contains('hidden'))) {
+            const pairUrl = '/static/assets/hero/scenes/couple-sharing-640.webp';
+            if ((pairArtImg.getAttribute('src') || '') !== pairUrl) {
+                pairArtImg.src = pairUrl;
+            }
         }
 
         return ctx;
@@ -418,4 +478,8 @@ const HeroScenes = (function () {
 
 if (typeof window !== 'undefined') {
     window.HeroScenes = HeroScenes;
+}
+
+if (typeof document !== 'undefined' && typeof document.getElementById === 'function' && document.getElementById('hero-scene-img')) {
+    HeroScenes.init();
 }

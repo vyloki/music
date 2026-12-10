@@ -51,14 +51,6 @@
     <!-- ============================== -->
     <div id="auth-overlay" class="auth-overlay hidden">
         <div class="auth-modal">
-            <div class="auth-scene-banner" aria-hidden="true">
-                <img
-                    id="auth-scene-banner-img"
-                    src="/static/assets/hero/scenes/female-friends-640.webp"
-                    alt=""
-                    decoding="async"
-                >
-            </div>
             <div class="auth-brand">
                 <div class="auth-logo">
                     <svg viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg">
@@ -347,32 +339,10 @@
         <main id="main-content" class="main-content">
             <!-- ===== HOME PAGE ===== -->
             <section id="page-home" class="page active">
-                <div class="hero-stage" data-scene="female-friends">
-                    <img
-                        class="hero-stage-bg hero-stage-bg--light"
-                        src="/static/assets/hero/hero-light-1080.webp"
-                        srcset="/static/assets/hero/hero-light-640.webp 640w, /static/assets/hero/hero-light-1080.webp 1080w, /static/assets/hero/hero-light-1920.webp 1920w"
-                        sizes="(max-width: 768px) 100vw, 1280px"
-                        alt=""
-                        aria-hidden="true"
-                        decoding="async"
-                        fetchpriority="high"
-                    >
-                    <img
-                        class="hero-stage-bg hero-stage-bg--dark"
-                        src="/static/assets/hero/hero-dark-1080.webp"
-                        srcset="/static/assets/hero/hero-dark-640.webp 640w, /static/assets/hero/hero-dark-1080.webp 1080w, /static/assets/hero/hero-dark-1920.webp 1920w"
-                        sizes="(max-width: 768px) 100vw, 1280px"
-                        alt=""
-                        aria-hidden="true"
-                        decoding="async"
-                        fetchpriority="high"
-                    >
+                <div class="hero-stage" data-scene="night-soul">
                     <img
                         id="hero-scene-img"
                         class="hero-stage-scene"
-                        src="/static/assets/hero/scenes/female-friends-1080.webp"
-                        srcset="/static/assets/hero/scenes/female-friends-640.webp 640w, /static/assets/hero/scenes/female-friends-1080.webp 1080w, /static/assets/hero/scenes/female-friends-1920.webp 1920w"
                         sizes="(max-width: 768px) 100vw, 1280px"
                         alt=""
                         aria-hidden="true"
@@ -415,7 +385,6 @@
                             <img
                                 id="mood-scene-vignette"
                                 class="section-scene-vignette"
-                                src="/static/assets/hero/scenes/female-friends-640.webp"
                                 alt=""
                                 aria-hidden="true"
                                 loading="lazy"
@@ -1460,9 +1429,9 @@
             caches.keys().then((keys) => keys.forEach((k) => caches.delete(k)));
         }
     </script>
-    <script src="/static/js/hero_scenes.js?v=1.0"></script>
-    <script src="/static/js/app.js?v=15.5"></script>
-    <script src="/static/js/auth.js?v=15.1"></script>
+    <script src="/static/js/hero_scenes.js?v=1.1"></script>
+    <script src="/static/js/app.js?v=15.6"></script>
+    <script src="/static/js/auth.js?v=15.2"></script>
     <script src="/static/js/audio_dsp.js?v=15.2"></script>
     <script src="/static/js/musickit_engine.js?v=15.0"></script>
     <script src="/static/js/providers.js?v=15.0"></script>

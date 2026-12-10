@@ -42,7 +42,6 @@ class TestHeroScenesEngine(unittest.TestCase):
             "Discover and play your favorite songs worldwide",
             'id="mood-scene-vignette"',
             'id="for-you-subtitle"',
-            'id="auth-scene-banner-img"',
             'id="pair-scene-vignette"',
         ):
             self.assertIn(token, html)
@@ -52,6 +51,10 @@ class TestHeroScenesEngine(unittest.TestCase):
             'id="hero-mood-cta-text"',
             'id="btn-hero-play-mix"',
             'id="hero-scene-switcher"',
+            'id="auth-scene-banner-img"',
+            "hero-stage-bg--light",
+            "hero-stage-bg--dark",
+            'src="/static/assets/hero/scenes/female-friends-1080.webp"',
         ):
             self.assertNotIn(removed, html)
 
@@ -67,16 +70,18 @@ const attrs = {{}};
 const props = {{}};
 const domEls = {{
   'hero-scene-img': {{
-    src: '/static/assets/hero/scenes/female-friends-1080.webp',
+    src: '',
     srcset: '',
+    complete: true,
+    naturalWidth: 1080,
+    dataset: {{}},
     style: {{}},
     classList: {{ add: () => {{}}, remove: () => {{}} }},
     getAttribute: function(name) {{ return name === 'src' ? this.src : ''; }},
   }},
   'for-you-subtitle': {{ textContent: '' }},
-  'mood-scene-vignette': {{ src: '', alt: '', style: {{}} }},
-  'auth-scene-banner-img': {{ src: '', style: {{}} }},
-  'pair-scene-vignette': {{ src: '' }},
+  'mood-scene-vignette': {{ src: '', alt: '', style: {{}}, getAttribute: function(n) {{ return n === 'src' ? this.src : ''; }} }},
+  'pair-scene-vignette': {{ src: '', getAttribute: function(n) {{ return n === 'src' ? this.src : ''; }} }},
 }};
 
 const heroStageEl = {{
@@ -111,14 +116,21 @@ const sandbox = {{
 sandbox.window = sandbox;
 vm.runInNewContext(code, sandbox);
 
-// 1. Listener name appears in resolved context eyebrow and For You subtitle
+// 1. First load sets #hero-scene-img once; passive boot update must NOT swap to a second image
 let ctx = sandbox.HeroScenes.applySceneToUI({{ slot: 'morning', greeting: 'Good Morning', title: 'Morning Melodies' }});
-if (!ctx.eyebrow.includes('For Lokesh')) {{
-  throw new Error('Expected listener name in context eyebrow: ' + ctx.eyebrow);
+const initialHeroSrc = domEls['hero-scene-img'].src;
+if (!initialHeroSrc || !ctx.eyebrow.includes('For Lokesh')) {{
+  throw new Error('Expected initial hero src and listener name in eyebrow: ' + initialHeroSrc + ' / ' + ctx.eyebrow);
 }}
 if (!domEls['for-you-subtitle'].textContent.includes('Curated for Lokesh')) {{
   throw new Error('Expected listener name in for-you-subtitle: ' + domEls['for-you-subtitle'].textContent);
 }}
+sandbox.AppState.recentlyPlayed = [{{ title: 'Midnight Rain Lo-Fi Chill', artist: 'Wave', language: 'Lo-Fi' }}];
+sandbox.HeroScenes.applySceneToUI({{ slot: 'night', greeting: 'Late Night', title: 'Late Night Soul' }});
+if (domEls['hero-scene-img'].src !== initialHeroSrc) {{
+  throw new Error('Passive boot update should not trigger a second hero image load: ' + domEls['hero-scene-img'].src);
+}}
+sandbox.AppState.recentlyPlayed = [];
 
 // 2. Playing a romantic duet switches to couple-sharing
 sandbox.Player.currentTrack = {{ title: 'Inkem Inkem Romantic Love Duet', artist: 'Sid Sriram', language: 'Telugu' }};

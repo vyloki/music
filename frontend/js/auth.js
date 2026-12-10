@@ -125,6 +125,9 @@ const Auth = {
                 if (typeof loadHomeRecentlyPlayed === 'function') {
                     await loadHomeRecentlyPlayed(true);
                 }
+                if (typeof HeroScenes !== 'undefined' && typeof HeroScenes.applySceneToUI === 'function') {
+                    HeroScenes.applySceneToUI(undefined, { allowSceneSwap: true });
+                }
             }
         } catch (error) {
             let msg = error.message || 'Login failed';
@@ -175,6 +178,9 @@ const Auth = {
                 }
                 if (typeof loadHomeRecentlyPlayed === 'function') {
                     await loadHomeRecentlyPlayed(true);
+                }
+                if (typeof HeroScenes !== 'undefined' && typeof HeroScenes.applySceneToUI === 'function') {
+                    HeroScenes.applySceneToUI(undefined, { allowSceneSwap: true });
                 }
             }
         } catch (error) {
@@ -299,7 +305,7 @@ const Auth = {
 
         this.showAuthModal();
         if (typeof HeroScenes !== 'undefined' && typeof HeroScenes.applySceneToUI === 'function') {
-            HeroScenes.applySceneToUI();
+            HeroScenes.applySceneToUI(undefined, { allowSceneSwap: true });
         }
         if (wasAuthenticated) {
             showToast('Logged out', 'info');
@@ -343,22 +349,22 @@ const Auth = {
     _hasSyncedHistory: false,
 
     async syncAndRefreshRecentlyPlayed() {
-        await this.syncLocalHistoryToCloud();
+        const uploadedGuestHistory = await this.syncLocalHistoryToCloud();
         if (typeof loadHomeRecentlyPlayed === 'function') {
-            await loadHomeRecentlyPlayed(true);
+            await loadHomeRecentlyPlayed(Boolean(uploadedGuestHistory));
         }
     },
 
     // Sync guest-only played tracks to MongoDB Atlas once upon login/session restore
     async syncLocalHistoryToCloud(force = false) {
-        if (this._hasSyncedHistory && !force) return;
+        if (this._hasSyncedHistory && !force) return false;
         this._hasSyncedHistory = true;
 
         try {
             const raw = localStorage.getItem('wave_recently_played_guest');
-            if (!raw) return;
+            if (!raw) return false;
             const list = JSON.parse(raw);
-            if (!Array.isArray(list) || list.length === 0) return;
+            if (!Array.isArray(list) || list.length === 0) return false;
 
             const entries = list.slice(0, 10).map(t => ({
                 video_id: t.video_id,
@@ -371,14 +377,17 @@ const Auth = {
                 subtitle: t.subtitle || ''
             })).filter(e => e.video_id);
 
-            if (entries.length === 0) return;
+            if (entries.length === 0) return false;
 
             const res = await API.post('/api/history/batch', { entries });
             if (res) {
                 localStorage.removeItem('wave_recently_played_guest');
+                return true;
             }
+            return false;
         } catch {
             this._hasSyncedHistory = false;
+            return false;
         }
     }
 };

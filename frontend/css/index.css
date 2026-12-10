@@ -1134,21 +1134,6 @@ textarea {
     );
 }
 
-.hero-stage-bg {
-    position: absolute;
-    inset: 0;
-    z-index: 0;
-    width: 100%;
-    height: 100%;
-    object-fit: cover;
-    object-position: center;
-    pointer-events: none;
-    user-select: none;
-    transform: scale(1.03);
-    transition: opacity 0.4s ease;
-    animation: heroAmbientDrift 22s ease-in-out infinite alternate;
-}
-
 .hero-stage-scene {
     position: absolute;
     inset: 0;
@@ -1159,34 +1144,22 @@ textarea {
     object-position: 68% 22%;
     pointer-events: none;
     user-select: none;
-    opacity: 1;
+    opacity: 0;
     transform: scale(1.02);
     transition: opacity 0.35s ease, filter 0.45s ease;
     animation: heroAmbientDrift 24s ease-in-out infinite alternate;
 }
 
-.hero-stage-scene.is-swapping {
-    opacity: 0.35;
+.hero-stage-scene.is-ready {
+    opacity: 1;
+}
+
+.hero-stage-scene:not([src]) {
+    opacity: 0;
 }
 
 [data-theme="dark"] .hero-stage-scene {
     filter: brightness(0.74) contrast(1.06) saturate(1.08);
-}
-
-.hero-stage-bg--light {
-    opacity: 0.45;
-}
-
-.hero-stage-bg--dark {
-    opacity: 0;
-}
-
-[data-theme="dark"] .hero-stage-bg--light {
-    opacity: 0;
-}
-
-[data-theme="dark"] .hero-stage-bg--dark {
-    opacity: 0.45;
 }
 
 @keyframes heroAmbientDrift {
@@ -1199,7 +1172,6 @@ textarea {
 }
 
 @media (prefers-reduced-motion: reduce) {
-    .hero-stage-bg,
     .hero-stage-scene {
         animation: none;
         transform: scale(1.01);
@@ -2927,13 +2899,11 @@ textarea {
     fill: var(--accent-primary);
 }
 
-/* --- Auth Modal (Frosted Glass Aesthetic) --- */
+/* --- Auth Modal (Slice Frosted Glass & Watercolor Backdrop) --- */
 .auth-overlay {
     position: fixed;
     inset: 0;
-    background: rgba(30, 0, 38, 0.28);
-    backdrop-filter: blur(14px);
-    -webkit-backdrop-filter: blur(14px);
+    background: var(--body-bg);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -2943,42 +2913,17 @@ textarea {
 
 .auth-modal {
     width: 100%;
-    max-width: 420px;
+    max-width: 400px;
     max-height: 92vh;
     overflow-y: auto;
-    padding: var(--space-xl);
-    background: var(--modal-glass-bg);
+    padding: var(--space-2xl) var(--space-xl);
+    background: var(--glass-bg-strong);
     backdrop-filter: var(--glass-blur-heavy);
     -webkit-backdrop-filter: var(--glass-blur-heavy);
     border: var(--glass-border);
     border-radius: var(--radius-2xl);
-    box-shadow: var(--shadow-xl);
+    box-shadow: var(--glass-shadow), var(--shadow-xl);
     animation: slideUp 0.3s cubic-bezier(0.16, 1, 0.3, 1);
-}
-
-.auth-scene-banner {
-    width: 100%;
-    height: 112px;
-    border-radius: var(--radius-lg);
-    overflow: hidden;
-    margin-bottom: var(--space-md);
-    border: 1px solid rgba(255, 255, 255, 0.55);
-}
-
-.auth-scene-banner img {
-    width: 100%;
-    height: 100%;
-    object-fit: cover;
-    object-position: 55% 22%;
-    display: block;
-}
-
-[data-theme="dark"] .auth-scene-banner {
-    border-color: rgba(255, 255, 255, 0.16);
-}
-
-[data-theme="dark"] .auth-scene-banner img {
-    filter: brightness(0.84) saturate(1.06);
 }
 
 .auth-brand {

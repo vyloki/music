@@ -769,7 +769,7 @@ function addRecentlyPlayedOptimistic(track) {
         renderHomeRecentlyPlayedList(updated, container);
     }
     if (typeof HeroScenes !== 'undefined' && typeof HeroScenes.applySceneToUI === 'function') {
-        HeroScenes.applySceneToUI();
+        HeroScenes.applySceneToUI(undefined, { allowSceneSwap: true });
     }
 }
 
@@ -813,6 +813,7 @@ async function loadHomeRecentlyPlayed(forceRefresh = false) {
         // If authenticated, fetch authoritative listening history from MongoDB Atlas
         if (isAuthed) {
             try {
+                lastCrossDeviceHistorySyncTime = Date.now();
                 const data = await API.get('/api/history?limit=15', { cache: 'no-store' });
                 if (requestSeq !== homeRecentlyPlayedRequestSeq || getRecentlyPlayedUserScope() !== scope) {
                     return;
