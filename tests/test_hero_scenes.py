@@ -33,20 +33,27 @@ class TestHeroScenesEngine(unittest.TestCase):
                 self.assertGreater(asset.stat().st_size, 1024, f"Empty/corrupt asset: {asset}")
 
     def test_index_html_wires_scene_elements_and_script(self):
-        """Verify index.html includes hero_scenes.js and all watercolor scene UI hooks."""
+        """Verify index.html includes hero_scenes.js, compact hero markup, and keeps clutter options removed."""
         html = INDEX_HTML.read_text(encoding="utf-8")
         for token in (
             "/static/js/hero_scenes.js",
             'id="hero-scene-img"',
-            'id="hero-listener-eyebrow"',
-            'id="hero-scene-caption"',
-            'id="hero-scene-switcher"',
+            '<span id="greeting-time">Good day</span>',
+            "Discover and play your favorite songs worldwide",
             'id="mood-scene-vignette"',
             'id="for-you-subtitle"',
             'id="auth-scene-banner-img"',
             'id="pair-scene-vignette"',
         ):
             self.assertIn(token, html)
+        for removed in (
+            'id="hero-listener-eyebrow"',
+            'id="hero-scene-caption"',
+            'id="hero-mood-cta-text"',
+            'id="btn-hero-play-mix"',
+            'id="hero-scene-switcher"',
+        ):
+            self.assertNotIn(removed, html)
 
     def test_hero_scenes_mood_taste_and_listener_name_in_node(self):
         """Verify HeroScenes resolves distinct scenes and colors by mood, taste, Pair Mode, and listener name."""
@@ -66,8 +73,6 @@ const domEls = {{
     classList: {{ add: () => {{}}, remove: () => {{}} }},
     getAttribute: function(name) {{ return name === 'src' ? this.src : ''; }},
   }},
-  'hero-listener-eyebrow': {{ textContent: '' }},
-  'hero-scene-caption': {{ textContent: '' }},
   'for-you-subtitle': {{ textContent: '' }},
   'mood-scene-vignette': {{ src: '', alt: '', style: {{}} }},
   'auth-scene-banner-img': {{ src: '', style: {{}} }},
@@ -106,10 +111,10 @@ const sandbox = {{
 sandbox.window = sandbox;
 vm.runInNewContext(code, sandbox);
 
-// 1. Listener name appears in personalized eyebrow and For You subtitle
+// 1. Listener name appears in resolved context eyebrow and For You subtitle
 let ctx = sandbox.HeroScenes.applySceneToUI({{ slot: 'morning', greeting: 'Good Morning', title: 'Morning Melodies' }});
-if (!domEls['hero-listener-eyebrow'].textContent.includes('For Lokesh')) {{
-  throw new Error('Expected listener name in eyebrow: ' + domEls['hero-listener-eyebrow'].textContent);
+if (!ctx.eyebrow.includes('For Lokesh')) {{
+  throw new Error('Expected listener name in context eyebrow: ' + ctx.eyebrow);
 }}
 if (!domEls['for-you-subtitle'].textContent.includes('Curated for Lokesh')) {{
   throw new Error('Expected listener name in for-you-subtitle: ' + domEls['for-you-subtitle'].textContent);

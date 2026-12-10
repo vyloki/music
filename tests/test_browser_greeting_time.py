@@ -72,11 +72,13 @@ class TestBrowserGreetingAndTimeContext(unittest.IsolatedAsyncioTestCase):
             bad_neg = client.get("/api/recommendations/feed?hour=-1")
             self.assertEqual(bad_neg.status_code, 422)
 
-    def test_frontend_html_uses_dynamic_greeting_and_cta_ids(self):
-        """Verify index.html avoids 'Good Late night' prefix trap and hardcoded Evening Vibes CTA mismatch."""
+    def test_frontend_html_uses_dynamic_greeting_and_clean_hero(self):
+        """Verify index.html avoids 'Good Late night' prefix trap and removes extra hero CTA/options."""
         html = INDEX_HTML_PATH.read_text(encoding="utf-8")
         self.assertIn('<h1 class="page-title"><span id="greeting-time">Good day</span></h1>', html)
-        self.assertIn('id="hero-mood-cta-text"', html)
+        self.assertIn("Discover and play your favorite songs worldwide", html)
+        self.assertNotIn('id="hero-mood-cta-text"', html)
+        self.assertNotIn('id="btn-hero-play-mix"', html)
         self.assertNotIn('<h1 class="page-title">Good <span id="greeting-time">', html)
 
     def test_frontend_js_does_not_overwrite_browser_greeting_with_server_context(self):
@@ -94,7 +96,6 @@ const code = fs.readFileSync({json.dumps(str(APP_JS_PATH))}, 'utf8');
 
 const domEls = {{
   'greeting-time': {{ textContent: '' }},
-  'hero-mood-cta-text': {{ textContent: '' }},
   'mood-title': {{ textContent: '' }},
   'mood-subtitle': {{ textContent: '' }},
 }};
@@ -166,9 +167,6 @@ for (const [input, expHour, expGreeting, expTitle] of cases) {{
   }}
   if (domEls['greeting-time'].textContent !== expGreeting) {{
     throw new Error(`DOM greeting mismatch for ${{input}}: got ${{domEls['greeting-time'].textContent}}`);
-  }}
-  if (domEls['hero-mood-cta-text'].textContent !== `${{expTitle}} • Curated for right now`) {{
-    throw new Error(`DOM hero CTA mismatch for ${{input}}: got ${{domEls['hero-mood-cta-text'].textContent}}`);
   }}
   if (domEls['mood-title'].textContent !== expTitle) {{
     throw new Error(`DOM mood-title mismatch for ${{input}}: got ${{domEls['mood-title'].textContent}}`);

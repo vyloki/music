@@ -369,16 +369,6 @@ const HeroScenes = (function () {
             sceneImg.style.objectPosition = scene.objectPosition;
         }
 
-        const eyebrowEl = document.getElementById('hero-listener-eyebrow');
-        if (eyebrowEl) {
-            eyebrowEl.textContent = ctx.eyebrow;
-        }
-
-        const captionEl = document.getElementById('hero-scene-caption');
-        if (captionEl) {
-            captionEl.textContent = ctx.modeReason;
-        }
-
         const forYouSub = document.getElementById('for-you-subtitle');
         if (forYouSub) {
             forYouSub.textContent = ctx.listenerName
@@ -405,35 +395,10 @@ const HeroScenes = (function () {
             pairArtImg.src = '/static/assets/hero/scenes/couple-sharing-640.webp';
         }
 
-        document.querySelectorAll('.hero-scene-chip').forEach((chip) => {
-            const chipKey = chip.dataset.sceneKey;
-            const isActive = ctx.override === 'auto'
-                ? chipKey === 'auto'
-                : chipKey === ctx.scene.id;
-            const isMatched = chipKey === ctx.scene.id;
-            chip.classList.toggle('active', isActive);
-            chip.classList.toggle('is-current-match', isMatched);
-            chip.setAttribute('aria-pressed', isActive ? 'true' : 'false');
-        });
-
         return ctx;
     }
 
-    function bindEvents() {
-        const switcher = document.getElementById('hero-scene-switcher');
-        if (!switcher || switcher.dataset.bound === '1') return;
-        switcher.dataset.bound = '1';
-
-        switcher.addEventListener('click', (e) => {
-            const btn = e.target.closest('.hero-scene-chip');
-            if (!btn) return;
-            const key = btn.dataset.sceneKey || 'auto';
-            setOverride(key);
-        });
-    }
-
     function init() {
-        bindEvents();
         applySceneToUI();
     }
 

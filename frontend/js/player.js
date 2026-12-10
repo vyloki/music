@@ -354,7 +354,7 @@ const Player = {
                 target.closest(
                     '.track-card, .track-row, .playlist-result-card, .extract-history-item, ' +
                     '#btn-play, #btn-lyrics-play, #btn-siug-play, #btn-mood-play-all, ' +
-                    '#btn-foryou-play-all, #btn-hero-play-mix, #btn-play-playlist, #btn-play-artist-all, .btn-primary-sm'
+                    '#btn-foryou-play-all, #btn-play-playlist, #btn-play-artist-all, .btn-primary-sm'
                 )
             );
 

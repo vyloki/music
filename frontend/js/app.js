@@ -2097,9 +2097,6 @@ function updateGreeting(timeInput) {
     const el = document.getElementById('greeting-time');
     if (el) el.textContent = ctx.greeting;
 
-    const heroCtaEl = document.getElementById('hero-mood-cta-text') || document.querySelector('.hero-glass-cta-text');
-    if (heroCtaEl) heroCtaEl.textContent = `${ctx.title} • Curated for right now`;
-
     const moodTitleEl = document.getElementById('mood-title');
     if (moodTitleEl) moodTitleEl.textContent = ctx.title;
 
