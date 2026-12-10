@@ -202,6 +202,7 @@ const AppState = {
     searchTimeout: null,
     categories: [],
     currentArtist: null,
+    homeFeedSlot: null,
 };
 
 
@@ -307,6 +308,7 @@ function navigateTo(page, updateHash = true, extra = {}) {
             Player.renderQueue();
         }
     } else if (page === 'home') {
+        syncBrowserTimeContext();
         const hasSession = typeof Auth !== 'undefined' && typeof Auth.hasSession === 'function' && Auth.hasSession();
         const isStale = (Date.now() - homeRecentlyPlayedCacheTime) > 3000;
         loadHomeRecentlyPlayed(Boolean(hasSession && isStale));
@@ -318,27 +320,23 @@ function navigateTo(page, updateHash = true, extra = {}) {
 // Home Page Feed & Categories
 // ============================================
 
+let isRefreshingHomeFeed = false;
+
 async function initHomeFeed() {
-    updateGreeting();
+    if (isRefreshingHomeFeed) return;
+    isRefreshingHomeFeed = true;
+    const browserCtx = updateGreeting();
+    AppState.homeFeedSlot = browserCtx.slot;
     loadHomeRecentlyPlayed();
     loadFeaturedArtists();
 
     try {
-        const feed = await API.get('/api/recommendations/feed');
+        const feed = await API.get(`/api/recommendations/feed?hour=${encodeURIComponent(browserCtx.hour)}`);
         if (feed) {
             AppState.homeFeed = feed;
-            if (feed.time_context) {
-                const tc = feed.time_context;
-                const greetingEl = document.getElementById('greeting-time');
-                if (greetingEl) {
-                    const cleanGreeting = (tc.greeting || 'Day').replace(/^Good\s+/i, '');
-                    greetingEl.textContent = cleanGreeting.charAt(0).toUpperCase() + cleanGreeting.slice(1);
-                }
-                const moodTitleEl = document.getElementById('mood-title');
-                if (moodTitleEl) moodTitleEl.textContent = tc.title || 'Today\'s Vibe';
-                const moodSubEl = document.getElementById('mood-subtitle');
-                if (moodSubEl) moodSubEl.textContent = tc.subtitle || 'Curated for right now';
-            }
+            // Always keep hero greeting, CTA, and mood header synced to the user's browser clock
+            const latestCtx = updateGreeting();
+            AppState.homeFeedSlot = latestCtx.slot;
 
             if (feed.categories) {
                 AppState.categories = feed.categories;
@@ -382,12 +380,15 @@ async function initHomeFeed() {
         }
     } catch (e) {
         console.debug('Home feed error:', e);
+        updateGreeting();
         ['mood-scroll', 'for-you-scroll', 'trending-scroll', 'telugu-scroll', 'hindi-scroll', 'english-scroll', 'lofi-scroll'].forEach(id => {
             const el = document.getElementById(id);
             if (el && el.querySelector('.skeleton-scroll')) {
                 renderTrackCards([], id);
             }
         });
+    } finally {
+        isRefreshingHomeFeed = false;
     }
 }
 
@@ -767,6 +768,9 @@ function addRecentlyPlayedOptimistic(track) {
     if (container) {
         renderHomeRecentlyPlayedList(updated, container);
     }
+    if (typeof HeroScenes !== 'undefined' && typeof HeroScenes.applySceneToUI === 'function') {
+        HeroScenes.applySceneToUI();
+    }
 }
 
 async function loadHomeRecentlyPlayed(forceRefresh = false) {
@@ -847,6 +851,9 @@ async function loadHomeRecentlyPlayed(forceRefresh = false) {
 
         if (container) {
             renderHomeRecentlyPlayedList(tracks, container);
+        }
+        if (typeof HeroScenes !== 'undefined' && typeof HeroScenes.applySceneToUI === 'function') {
+            HeroScenes.applySceneToUI();
         }
         return tracks;
     })().finally(() => {
@@ -1992,15 +1999,126 @@ async function downloadSong(videoId, title, artist) {
 // Utilities
 // ============================================
 
-function updateGreeting() {
-    const hour = new Date().getHours();
-    let greeting;
-    if (hour < 12) greeting = 'Morning';
-    else if (hour < 17) greeting = 'Afternoon';
-    else greeting = 'Evening';
+function resolveBrowserHour(timeInput) {
+    if (timeInput === undefined || timeInput === null || timeInput === '') {
+        return new Date().getHours();
+    }
+    if (timeInput instanceof Date) {
+        return Number.isNaN(timeInput.getTime()) ? new Date().getHours() : timeInput.getHours();
+    }
+    if (typeof timeInput === 'number') {
+        if (!Number.isFinite(timeInput)) return new Date().getHours();
+        return ((Math.floor(timeInput) % 24) + 24) % 24;
+    }
+    if (typeof timeInput === 'string') {
+        const normalized = timeInput
+            .replace(/[\u00A0\u202F\u2009]/g, ' ')
+            .trim();
+        if (!normalized) return new Date().getHours();
+
+        // 12-hour format (e.g. "11:47 PM", "12:00 AM", "5:30 pm", "12:15 p.m.")
+        const match12 = normalized.match(/^(\d{1,2})(?::([0-5]\d)(?::([0-5]\d))?)?\s*(am|pm|a\.m\.|p\.m\.)$/i);
+        if (match12) {
+            const rawHour = parseInt(match12[1], 10);
+            if (rawHour >= 1 && rawHour <= 12) {
+                const meridiem = match12[4].toLowerCase().replace(/\./g, '');
+                if (meridiem === 'am') return rawHour === 12 ? 0 : rawHour;
+                return rawHour === 12 ? 12 : rawHour + 12;
+            }
+        }
+
+        // 24-hour format (e.g. "00:15", "13:45", "23:47:57", "24:00")
+        const match24 = normalized.match(/^([01]?\d|2[0-4]):([0-5]\d)(?::([0-5]\d))?$/);
+        if (match24) {
+            const rawHour = parseInt(match24[1], 10);
+            if (rawHour === 24) {
+                const mins = parseInt(match24[2], 10);
+                const secs = match24[3] ? parseInt(match24[3], 10) : 0;
+                if (mins === 0 && secs === 0) return 0;
+            } else {
+                return rawHour;
+            }
+        }
+
+        if (/^\d{1,2}$/.test(normalized)) {
+            const num = parseInt(normalized, 10);
+            if (num >= 0 && num <= 24) return num % 24;
+        }
+
+        const parsedDate = new Date(normalized);
+        if (!Number.isNaN(parsedDate.getTime())) {
+            return parsedDate.getHours();
+        }
+    }
+    return new Date().getHours();
+}
+
+function getBrowserTimeContext(timeInput) {
+    const hour = resolveBrowserHour(timeInput);
+    if (hour >= 5 && hour < 12) {
+        return {
+            slot: 'morning',
+            hour,
+            greeting: 'Good Morning',
+            title: 'Morning Melodies',
+            subtitle: 'Start your day with fresh acoustic & melodic vibes',
+        };
+    }
+    if (hour >= 12 && hour < 17) {
+        return {
+            slot: 'afternoon',
+            hour,
+            greeting: 'Good Afternoon',
+            title: 'Afternoon Energy',
+            subtitle: 'Keep your rhythm going with feel-good hits',
+        };
+    }
+    if (hour >= 17 && hour < 22) {
+        return {
+            slot: 'evening',
+            hour,
+            greeting: 'Good Evening',
+            title: 'Evening Vibes',
+            subtitle: 'Top trending chartbusters & sunset melodies',
+        };
+    }
+    return {
+        slot: 'night',
+        hour,
+        greeting: 'Late Night',
+        title: 'Late Night Soul',
+        subtitle: 'Unwind with soulful melodies & chill acoustic vibes',
+    };
+}
+
+function updateGreeting(timeInput) {
+    const ctx = getBrowserTimeContext(timeInput);
 
     const el = document.getElementById('greeting-time');
-    if (el) el.textContent = greeting;
+    if (el) el.textContent = ctx.greeting;
+
+    const heroCtaEl = document.getElementById('hero-mood-cta-text') || document.querySelector('.hero-glass-cta-text');
+    if (heroCtaEl) heroCtaEl.textContent = `${ctx.title} • Curated for right now`;
+
+    const moodTitleEl = document.getElementById('mood-title');
+    if (moodTitleEl) moodTitleEl.textContent = ctx.title;
+
+    const moodSubEl = document.getElementById('mood-subtitle');
+    if (moodSubEl) moodSubEl.textContent = ctx.subtitle;
+
+    if (typeof HeroScenes !== 'undefined' && typeof HeroScenes.applySceneToUI === 'function') {
+        HeroScenes.applySceneToUI(ctx);
+    }
+
+    return ctx;
+}
+
+function syncBrowserTimeContext() {
+    const ctx = updateGreeting();
+    if (AppState.homeFeedSlot && AppState.homeFeedSlot !== ctx.slot && !isRefreshingHomeFeed) {
+        initHomeFeed();
+    }
+    return ctx;
 }
 
 function escapeHtml(text) {
@@ -2139,12 +2257,18 @@ document.addEventListener('DOMContentLoaded', () => {
         switch (e.key) {
             case ' ':
                 e.preventDefault();
-                if (typeof Player !== 'undefined') Player.togglePlay();
+                if (typeof PairManager !== 'undefined' && PairManager.isReceiver()) {
+                    PairManager.sendReceiverCommand('toggle_play');
+                } else if (typeof Player !== 'undefined') {
+                    Player.togglePlay();
+                }
                 break;
             case 'ArrowRight':
+                if (typeof PairManager !== 'undefined' && PairManager.isReceiver()) break;
                 if (typeof Player !== 'undefined') Player.seekRelative(10);
                 break;
             case 'ArrowLeft':
+                if (typeof PairManager !== 'undefined' && PairManager.isReceiver()) break;
                 if (typeof Player !== 'undefined') Player.seekRelative(-10);
                 break;
             case 'ArrowUp':
@@ -2168,12 +2292,20 @@ document.addEventListener('DOMContentLoaded', () => {
 
     initHomeFeed();
 
+    if (!window._waveGreetingTimer) {
+        window._waveGreetingTimer = setInterval(() => {
+            syncBrowserTimeContext();
+        }, 60000);
+    }
+
     document.addEventListener('visibilitychange', () => {
         if (document.visibilityState === 'visible') {
+            syncBrowserTimeContext();
             syncRecentlyPlayedAcrossDevices();
         }
     });
     window.addEventListener('focus', () => {
+        syncBrowserTimeContext();
         syncRecentlyPlayedAcrossDevices();
     });
 
@@ -2185,8 +2317,16 @@ document.addEventListener('DOMContentLoaded', () => {
         Extract.init();
     }
 
+    if (typeof PairManager !== 'undefined') {
+        PairManager.init();
+    }
+
     // Restore page state on load and on history hash navigation
     window.addEventListener('hashchange', () => {
+        if (typeof PairManager !== 'undefined') {
+            PairManager._capturePendingScanFromUrl();
+            PairManager._processPendingScan();
+        }
         if (isNavigatingProgrammatically) return;
         restorePageState();
     });
@@ -2201,6 +2341,9 @@ document.addEventListener('DOMContentLoaded', () => {
     // Spotify Desktop/Web UI & Navigation Handlers
     // ============================================
     initSpotifyUI();
+    if (typeof HeroScenes !== 'undefined' && typeof HeroScenes.init === 'function') {
+        HeroScenes.init();
+    }
 });
 
 
@@ -2382,6 +2525,9 @@ function initSpotifyUI() {
         if (AppState.isAuthenticated && AppState.user) {
             const isHidden = profileDropdown?.classList.toggle('hidden');
             profileBtn.setAttribute('aria-expanded', isHidden ? 'false' : 'true');
+            if (!isHidden && typeof PairManager !== 'undefined') {
+                PairManager.refreshNotifications();
+            }
         } else {
             closeProfileDropdown();
             if (typeof Auth !== 'undefined') {
@@ -2390,13 +2536,15 @@ function initSpotifyUI() {
         }
     });
 
-    document.getElementById('mobile-nav-profile')?.addEventListener('click', (e) => {
+    const mobileProfileNav = document.getElementById('mobile-nav-profile');
+    mobileProfileNav?.addEventListener('click', (e) => {
         e.preventDefault();
         e.stopPropagation();
         if (AppState.isAuthenticated && AppState.user) {
-            const name = AppState.user.display_name || AppState.user.username || 'User';
-            if (confirm(`Signed in as ${name}. Logout?`)) {
-                Auth.logout();
+            const isHidden = profileDropdown?.classList.toggle('hidden');
+            profileBtn?.setAttribute('aria-expanded', isHidden ? 'false' : 'true');
+            if (!isHidden && typeof PairManager !== 'undefined') {
+                PairManager.refreshNotifications();
             }
         } else if (typeof Auth !== 'undefined') {
             Auth.showAuthModal();
@@ -2404,7 +2552,11 @@ function initSpotifyUI() {
     });
 
     document.addEventListener('click', (e) => {
-        if (profileWrapper && !profileWrapper.contains(e.target)) {
+        if (
+            profileWrapper &&
+            !profileWrapper.contains(e.target) &&
+            !(mobileProfileNav && mobileProfileNav.contains(e.target))
+        ) {
             closeProfileDropdown();
         }
     });
@@ -2424,4 +2576,8 @@ function initSpotifyUI() {
             document.exitFullscreen().catch(() => {});
         }
     });
+}
+
+if (typeof document !== 'undefined') {
+    updateGreeting();
 }

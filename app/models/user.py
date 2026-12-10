@@ -119,6 +119,7 @@ class UserResponse(BaseModel):
     display_name: Optional[str] = None
     avatar_url: Optional[str] = None
     created_at: Optional[datetime] = None
+    pair_code: Optional[str] = None
     liked_tracks: List[str] = []
     settings: dict = Field(default_factory=lambda: {
         "theme": "sand",

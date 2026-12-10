@@ -87,7 +87,7 @@
     align-items: center;
     padding: 14px var(--space-xl) 6px var(--space-xl);
     height: 100%;
-    gap: var(--space-md);
+    gap: 28px;
     width: 100%;
     max-width: 1720px;
     margin: 0 auto;
@@ -103,11 +103,15 @@
     }
 
     .player-controls {
-        gap: 4px;
+        gap: 22px;
+    }
+
+    .player-controls .btn-play {
+        margin: 0 8px;
     }
 
     .player-extra {
-        gap: 4px;
+        gap: 10px;
     }
 }
 
@@ -116,7 +120,7 @@
     display: flex;
     flex-direction: row;
     align-items: center;
-    gap: var(--space-sm);
+    gap: 10px;
     min-width: 0;
     max-width: 100%;
     cursor: pointer;
@@ -192,7 +196,7 @@
     min-width: 80px;
     display: flex;
     flex-direction: column;
-    gap: 2px;
+    gap: 3px;
     flex: 1;
     overflow: hidden;
 }
@@ -206,8 +210,9 @@
 }
 
 .player-track-name {
-    font-size: var(--text-sm);
+    font-size: 1.0625rem;
     font-weight: 700;
+    line-height: 1.25;
     color: var(--text-primary);
     white-space: nowrap;
     overflow: hidden;
@@ -217,7 +222,8 @@
 }
 
 .player-artist {
-    font-size: var(--text-xs);
+    font-size: var(--text-sm);
+    line-height: 1.25;
     color: var(--text-tertiary);
     white-space: nowrap;
     overflow: hidden;
@@ -230,6 +236,20 @@
     color: var(--text-tertiary);
     flex-shrink: 0;
     min-width: 32px;
+}
+
+.player-bar .btn-icon.btn-like {
+    width: 42px;
+    height: 42px;
+    min-width: 42px;
+    min-height: 42px;
+    margin-left: 4px;
+}
+
+.player-bar .btn-icon.btn-like i,
+.player-bar .btn-icon.btn-like svg {
+    width: 28px;
+    height: 28px;
 }
 
 .btn-like.liked {
@@ -576,7 +596,8 @@
     align-items: center;
 }
 
-.btn-lyrics-fonts {
+.btn-lyrics-fonts,
+.btn-lyrics-pair {
     display: inline-flex;
     align-items: center;
     gap: 6px;
@@ -598,8 +619,17 @@
 }
 
 .btn-lyrics-fonts:hover,
-.btn-lyrics-fonts[aria-expanded="true"] {
+.btn-lyrics-fonts[aria-expanded="true"],
+.btn-lyrics-pair:hover,
+.btn-lyrics-pair[aria-expanded="true"],
+.btn-lyrics-pair.active {
     border-color: var(--accent-primary);
+    color: var(--accent-primary);
+}
+
+.btn-lyrics-pair.in-pair {
+    background: var(--accent-tint);
+    border-color: rgba(255, 46, 147, 0.45);
     color: var(--accent-primary);
 }
 
@@ -1063,16 +1093,38 @@
         min-height: 32px;
     }
 
+    .player-bar .btn-icon.btn-like {
+        width: 38px;
+        height: 38px;
+        min-width: 38px;
+        min-height: 38px;
+    }
+
+    .player-bar .btn-icon.btn-like i,
+    .player-bar .btn-icon.btn-like svg {
+        width: 25px;
+        height: 25px;
+    }
+
+    .player-controls {
+        gap: 18px;
+    }
+
+    .player-extra {
+        gap: 6px;
+    }
+
     .lang-switcher-bar {
         max-width: 120px;
     }
 
     .player-track-name {
-        max-width: 180px;
+        font-size: 1rem;
+        max-width: 100%;
     }
 
     .player-artist {
-        max-width: 180px;
+        max-width: 100%;
     }
 
     .time-display {
@@ -1097,16 +1149,17 @@
     }
 
     .player-controls {
-        gap: 2px;
+        gap: 14px;
     }
 
     .player-controls .btn-play {
         width: 36px;
         height: 36px;
+        margin: 0 6px;
     }
 
     .player-extra {
-        gap: 2px;
+        gap: 4px;
     }
 }
 
@@ -1195,18 +1248,18 @@
     }
 
     .player-track-name {
-        font-size: 13px;
+        font-size: 15px;
         font-weight: 700;
         color: var(--text-primary);
         white-space: nowrap;
         overflow: hidden;
         text-overflow: ellipsis;
         max-width: 100%;
-        line-height: 1.2;
+        line-height: 1.25;
     }
 
     .player-artist {
-        font-size: 11px;
+        font-size: 12px;
         color: var(--text-secondary);
         white-space: nowrap;
         overflow: hidden;
@@ -1221,15 +1274,17 @@
     }
 
     /* Show Like button on mobile */
-    .btn-like {
+    .btn-like,
+    .player-bar .btn-icon.btn-like {
         display: inline-flex !important;
         align-items: center;
         justify-content: center;
-        width: 40px;
+        width: 44px;
         height: 44px;
-        min-width: 40px;
+        min-width: 44px;
         min-height: 44px;
         padding: 0;
+        margin-left: 2px;
         flex-shrink: 0;
         color: var(--text-tertiary);
         touch-action: manipulation;
@@ -1237,9 +1292,11 @@
     }
 
     .btn-like i,
-    .btn-like svg {
-        width: 17px;
-        height: 17px;
+    .btn-like svg,
+    .player-bar .btn-icon.btn-like i,
+    .player-bar .btn-icon.btn-like svg {
+        width: 22px;
+        height: 22px;
     }
 
     /* Center Controls on mobile: prev, play, next buttons */
@@ -1247,7 +1304,7 @@
         display: flex;
         align-items: center;
         justify-content: center;
-        gap: 2px;
+        gap: 14px;
         flex-shrink: 0;
     }
 
@@ -1300,6 +1357,7 @@
         height: 44px;
         min-width: 44px;
         min-height: 44px;
+        margin: 0 4px;
         background: var(--accent-gradient);
         color: #ffffff;
         border-radius: var(--radius-full);
@@ -1380,7 +1438,8 @@
         backdrop-filter: none;
     }
 
-    .btn-lyrics-fonts {
+    .btn-lyrics-fonts,
+    .btn-lyrics-pair {
         min-height: 44px;
         padding: 0 12px;
     }
@@ -1944,15 +2003,28 @@
         min-width: 38px;
     }
 
-    .btn-like {
-        width: 34px;
+    .player-track-name {
+        font-size: 14px;
+    }
+
+    .btn-like,
+    .player-bar .btn-icon.btn-like {
+        width: 38px;
         height: 44px;
-        min-width: 34px;
+        min-width: 38px;
         min-height: 44px;
     }
 
+    .btn-like i,
+    .btn-like svg,
+    .player-bar .btn-icon.btn-like i,
+    .player-bar .btn-icon.btn-like svg {
+        width: 20px;
+        height: 20px;
+    }
+
     .player-controls {
-        gap: 0;
+        gap: 6px;
     }
 
     #btn-prev,
@@ -2272,7 +2344,8 @@
         min-width: 100%;
     }
 
-    .btn-lyrics-fonts {
+    .btn-lyrics-fonts,
+    .btn-lyrics-pair {
         padding: 0 10px;
         font-size: 11px;
     }

@@ -2,6 +2,7 @@
 Wave - Recommendations & Trending Routes
 """
 
+from typing import Optional
 from fastapi import APIRouter, Depends, Query, BackgroundTasks
 from app.services.recommendation_service import (
     get_trending_tracks,
@@ -39,17 +40,23 @@ async def trending(
 
 
 @router.get("/feed", summary="Get dynamic personalized home feed")
-async def feed(user=Depends(get_optional_user)):
+async def feed(
+    hour: Optional[int] = Query(None, ge=0, le=23, description="Client browser local hour (0-23)"),
+    user=Depends(get_optional_user),
+):
     """Get multi-section home feed with time-of-day intelligence."""
     user_id = str(user["_id"]) if user and "_id" in user else None
-    return await get_home_feed(user_id)
+    return await get_home_feed(user_id, hour=hour)
 
 
 @router.get("/contextual", summary="Get current time-of-day and mood context")
-async def contextual(user=Depends(get_optional_user)):
+async def contextual(
+    hour: Optional[int] = Query(None, ge=0, le=23, description="Client browser local hour (0-23)"),
+    user=Depends(get_optional_user),
+):
     """Get time-of-day greeting, mood profile, and contextual tracks."""
     user_id = str(user["_id"]) if user and "_id" in user else None
-    return await get_home_feed(user_id)
+    return await get_home_feed(user_id, hour=hour)
 
 
 @router.get("/radio", summary="Get endless smart song radio recommendations")

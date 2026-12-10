@@ -23,7 +23,7 @@ from app.services.youtube_service import (
     IDEAL_SONG_DURATION_MAX,
 )
 from app.utils.cache import home_feed_cache, trending_l1_cache
-from app.utils.serializers import to_lean_feed, to_lean_tracks
+from app.utils.serializers import to_lean_feed, to_lean_tracks, to_lean_context
 import logging
 import asyncio
 import re
@@ -47,22 +47,25 @@ CATEGORIES = [
 # 1. TIME-OF-DAY & MOOD INTELLIGENCE
 # =====================================================================
 
-def get_time_of_day_context() -> dict:
+def get_time_of_day_context(hour: Optional[int] = None) -> dict:
     """
     Determine the current time-of-day slot and corresponding mood profile.
+    Uses client local hour when provided; falls back to server hour.
     Time slots:
       - Morning (05:00 - 11:59): Fresh, energetic, acoustic, melodic.
       - Afternoon (12:00 - 16:59): Focus, upbeat, feel-good, pop.
       - Evening (17:00 - 21:59): Party, trending, chartbusters, high energy.
       - Late Night (22:00 - 04:59): Soulful, acoustic, lofi, romantic, soothing.
     """
-    now = datetime.now()
-    hour = now.hour
+    if hour is None:
+        hour = datetime.now().hour
+    else:
+        hour = int(hour) % 24
 
     if 5 <= hour < 12:
         return {
             "slot": "morning",
-            "greeting": "Good morning",
+            "greeting": "Good Morning",
             "title": "Morning Melodies",
             "subtitle": "Start your day with fresh acoustic & melodic vibes",
             "icon": "sunrise",
@@ -72,7 +75,7 @@ def get_time_of_day_context() -> dict:
     elif 12 <= hour < 17:
         return {
             "slot": "afternoon",
-            "greeting": "Good afternoon",
+            "greeting": "Good Afternoon",
             "title": "Afternoon Energy",
             "subtitle": "Keep your rhythm going with feel-good hits",
             "icon": "sun",
@@ -82,7 +85,7 @@ def get_time_of_day_context() -> dict:
     elif 17 <= hour < 22:
         return {
             "slot": "evening",
-            "greeting": "Good evening",
+            "greeting": "Good Evening",
             "title": "Evening Vibes",
             "subtitle": "Top trending chartbusters & sunset melodies",
             "icon": "sunset",
@@ -92,7 +95,7 @@ def get_time_of_day_context() -> dict:
     else:
         return {
             "slot": "night",
-            "greeting": "Late night",
+            "greeting": "Late Night",
             "title": "Late Night Soul",
             "subtitle": "Unwind with soulful melodies & chill acoustic vibes",
             "icon": "moon",
@@ -343,7 +346,7 @@ def _is_complete_home_feed(feed_data: Optional[Dict[str, Any]]) -> bool:
 # 3. PERSONALIZED CONTEXTUAL HOME FEED
 # =====================================================================
 
-async def get_personalized_home_feed(user_id: Optional[str] = None) -> dict:
+async def get_personalized_home_feed(user_id: Optional[str] = None, hour: Optional[int] = None) -> dict:
     """
     Generate dynamic, contextual home feed sections:
       - time_context: Morning/Afternoon/Evening/Night greeting & mood.
@@ -352,12 +355,15 @@ async def get_personalized_home_feed(user_id: Optional[str] = None) -> dict:
       - trending: Global trending hits.
       - categories: Browse categories.
     """
-    cache_key = f"home_feed:{user_id or 'anon'}"
+    time_ctx = get_time_of_day_context(hour=hour)
+    slot = time_ctx["slot"]
+    cache_key = f"home_feed:{user_id or 'anon'}:{slot}"
     cached = home_feed_cache.get(cache_key)
     if cached is not None and _is_complete_home_feed(cached):
-        return cached
+        refreshed = dict(cached)
+        refreshed["time_context"] = to_lean_context(time_ctx)
+        return refreshed
 
-    time_ctx = get_time_of_day_context()
     db = database.db
 
     preferred_lang = "Telugu"
@@ -531,19 +537,25 @@ async def get_trending_tracks(category: str = "trending", limit: int = 15) -> Li
     return tracks
 
 
-async def get_home_feed(user_id: Optional[str] = None) -> Dict[str, Any]:
+async def get_home_feed(user_id: Optional[str] = None, hour: Optional[int] = None) -> Dict[str, Any]:
     """
-    Fetch sections for the home feed with dual-layer caching (L1 RAM + L2 MongoDB).
+    Fetch sections for the home feed with dual-layer caching (L1 RAM + L2 MongoDB),
+    partitioned by the client's local time-of-day slot so stale greetings/moods never leak across slots.
     """
-    cache_key = f"home_feed:{user_id or 'anon'}"
+    time_ctx = get_time_of_day_context(hour=hour)
+    slot = time_ctx["slot"]
+    lean_ctx = to_lean_context(time_ctx)
+    cache_key = f"home_feed:{user_id or 'anon'}:{slot}"
     # 1. Fast L1 RAM cache check (< 0.1ms)
     cached = home_feed_cache.get(cache_key)
     if cached is not None and _is_complete_home_feed(cached):
-        return cached
+        refreshed = dict(cached)
+        refreshed["time_context"] = lean_ctx
+        return refreshed
 
     db = database.db
     # 2. Check persistent MongoDB cache (< 15ms)
-    doc_key = f"feed_doc_{user_id or 'anon'}"
+    doc_key = f"feed_doc_{user_id or 'anon'}_{slot}"
     if db is not None:
         try:
             cached_doc = await db.recommendation_cache.find_one({
@@ -553,13 +565,15 @@ async def get_home_feed(user_id: Optional[str] = None) -> Dict[str, Any]:
             if cached_doc and cached_doc.get("feed_data"):
                 feed_data = to_lean_feed(cached_doc["feed_data"])
                 if _is_complete_home_feed(feed_data):
+                    feed_data["time_context"] = lean_ctx
                     home_feed_cache.set(cache_key, feed_data, ttl=1800.0)
                     return feed_data
         except Exception:
             pass
 
-    feed_data = await get_personalized_home_feed(user_id)
+    feed_data = await get_personalized_home_feed(user_id, hour=hour)
     if feed_data:
+        feed_data["time_context"] = lean_ctx
         is_complete = _is_complete_home_feed(feed_data)
         home_feed_cache.set(cache_key, feed_data, ttl=1800.0 if is_complete else 60.0)
         if db is not None and is_complete:

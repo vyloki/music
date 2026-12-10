@@ -9,6 +9,7 @@ const YTBridge = {
     active: false,
     pollTimer: null,
     pendingId: null,
+    _autoplayTimer: null,
 
     init() {
         if (window.YT && window.YT.Player) {
@@ -21,9 +22,45 @@ const YTBridge = {
             tag.src = 'https://www.youtube.com/iframe_api';
             document.head.appendChild(tag);
         }
+        const prevReady = window.onYouTubeIframeAPIReady;
         window.onYouTubeIframeAPIReady = () => {
+            if (typeof prevReady === 'function') {
+                try { prevReady(); } catch (e) {}
+            }
             this.createPlayer();
         };
+    },
+
+    isActuallyPlaying() {
+        if (!this.isReady || !this.player || typeof this.player.getPlayerState !== 'function') {
+            return false;
+        }
+        try {
+            const st = this.player.getPlayerState();
+            return st === 1 || st === 3; // 1: PLAYING, 3: BUFFERING
+        } catch (e) {
+            return false;
+        }
+    },
+
+    _clearAutoplayCheck() {
+        if (this._autoplayTimer) {
+            clearTimeout(this._autoplayTimer);
+            this._autoplayTimer = null;
+        }
+    },
+
+    _scheduleAutoplayCheck() {
+        this._clearAutoplayCheck();
+        this._autoplayTimer = setTimeout(() => {
+            this._autoplayTimer = null;
+            if (!this.active || Player.activeEngine !== 'yt') return;
+            if (this.isReady && !this.isActuallyPlaying()) {
+                // Browser autoplay policy blocked unmuted async playback: truthfully show Play button so 1 click starts it
+                Player.isPlaying = false;
+                Player.onPlayState(false);
+            }
+        }, 1200);
     },
 
     createPlayer() {
@@ -55,9 +92,10 @@ const YTBridge = {
                 events: {
                     onReady: () => {
                         this.isReady = true;
-                        if (this.pendingId) {
-                            this.play(this.pendingId);
+                        if (this.pendingId && this.active && Player.activeEngine === 'yt') {
+                            const id = this.pendingId;
                             this.pendingId = null;
+                            this.play(id);
                         }
                     },
                     onStateChange: (e) => {
@@ -65,6 +103,7 @@ const YTBridge = {
                     },
                     onError: (e) => {
                         console.warn('YTBridge playback code:', e.data);
+                        this._clearAutoplayCheck();
                         if (this.active && Player.activeEngine === 'yt') {
                             Player.isPlaying = false;
                             Player.onPlayState(false);
@@ -79,23 +118,29 @@ const YTBridge = {
 
     play(videoId) {
         this.active = true;
+        this._clearAutoplayCheck();
         if (!this.isReady || !this.player || !this.player.loadVideoById) {
             this.pendingId = videoId;
             return;
         }
         try {
+            this.pendingId = null;
             this.player.loadVideoById(videoId);
             this.player.playVideo();
             if (this.player.setVolume) {
                 this.player.setVolume(Player.volume);
             }
             this.startPolling();
+            this._scheduleAutoplayCheck();
         } catch (e) {
             console.warn('YTBridge play error:', e);
+            Player.isPlaying = false;
+            Player.onPlayState(false);
         }
     },
 
     pause() {
+        this._clearAutoplayCheck();
         if (this.player && this.player.pauseVideo) {
             try { this.player.pauseVideo(); } catch (e) {}
         }
@@ -103,12 +148,30 @@ const YTBridge = {
     },
 
     resume() {
-        if (this.player && this.player.playVideo) {
-            try {
+        this._clearAutoplayCheck();
+        if (!this.isReady || !this.player) {
+            if (Player.currentTrack?.video_id) {
+                this.play(Player.currentTrack.video_id);
+            }
+            return;
+        }
+        try {
+            if (this.pendingId) {
+                const id = this.pendingId;
+                this.pendingId = null;
+                this.play(id);
+                return;
+            }
+            const st = typeof this.player.getPlayerState === 'function' ? this.player.getPlayerState() : -1;
+            if (st === -1 && Player.currentTrack?.video_id) {
+                this.player.loadVideoById(Player.currentTrack.video_id);
+            }
+            if (this.player.playVideo) {
                 this.player.playVideo();
                 this.startPolling();
-            } catch (e) {}
-        }
+                this._scheduleAutoplayCheck();
+            }
+        } catch (e) {}
     },
 
     seekTo(seconds) {
@@ -125,6 +188,8 @@ const YTBridge = {
 
     stop() {
         this.active = false;
+        this.pendingId = null;
+        this._clearAutoplayCheck();
         this.stopPolling();
         if (this.player && this.player.stopVideo) {
             try { this.player.stopVideo(); } catch (e) {}
@@ -153,16 +218,22 @@ const YTBridge = {
     },
 
     handleState(state) {
-        // 1: PLAYING, 2: PAUSED, 0: ENDED, 3: BUFFERING, 5: CUED
-        if (state === 1) {
+        if (!this.active || Player.activeEngine !== 'yt') return;
+        // -1: UNSTARTED, 1: PLAYING, 2: PAUSED, 0: ENDED, 3: BUFFERING, 5: CUED
+        if (state === 1 || state === 3) {
+            this._clearAutoplayCheck();
             Player.isPlaying = true;
             Player.onPlayState(true);
+            if (state === 1) this.startPolling();
         } else if (state === 2) {
+            this._clearAutoplayCheck();
             Player.isPlaying = false;
             Player.onPlayState(false);
         } else if (state === 5 && this.active && this.player && this.player.playVideo) {
             try { this.player.playVideo(); } catch (e) {}
+            this._scheduleAutoplayCheck();
         } else if (state === 0) {
+            this._clearAutoplayCheck();
             this.stopPolling();
             Player.onEnded();
         }
@@ -201,6 +272,7 @@ const Player = {
     wakeLock: null,
     _bgAudioInitialized: false,
     _ytBridgeInitialized: false,
+    _streamWatchdogTimer: null,
     _isMobile: false,
 
     _configureAudioElement(el, id) {
@@ -261,8 +333,8 @@ const Player = {
         this._supportsOpusWebm = canOpus && !isAppleWebKit;
         this._supportsAlac = isAppleWebKit;
 
-        // LAZY: Do NOT init YTBridge on page load — only when first YT fallback is needed
-        // YTBridge loads the entire YouTube iframe API script which wastes bandwidth + CPU on mobile
+        // Pre-warm YTBridge lazily after initial page render so fallback player is ready before needed
+        setTimeout(() => this.ensureYTBridge(), 600);
 
         this.cacheElements();
         this.bindEvents();
@@ -289,6 +361,9 @@ const Player = {
             try {
                 // Pre-warm YouTube IFrame API on first user gesture so fallback can start immediately
                 this.ensureYTBridge();
+                if (typeof AudioDSP !== 'undefined' && AudioDSP.ctx && AudioDSP.ctx.state === 'suspended') {
+                    AudioDSP.ctx.resume().catch(() => {});
+                }
                 if (
                     !isDirectPlayTrigger &&
                     this.audio &&
@@ -1266,6 +1341,12 @@ const Player = {
         deck.addEventListener('loadedmetadata', () => {
             if (deck === this.audio) this.onLoaded();
         });
+        deck.addEventListener('canplay', () => {
+            if (deck === this.audio) this._clearStreamWatchdog();
+        });
+        deck.addEventListener('playing', () => {
+            if (deck === this.audio) this._clearStreamWatchdog();
+        });
         deck.addEventListener('ended', () => {
             if (deck === this.audio) this.onEnded();
         });
@@ -1416,7 +1497,7 @@ const Player = {
         track.id = trackId;
         track.thumbnail = track.thumbnail || `https://i.ytimg.com/vi/${trackId}/hqdefault.jpg`;
 
-        const { fromHistory = false, fromForward = false } = arguments[1] || {};
+        const { fromHistory = false, fromForward = false, fromPairSync = false } = arguments[1] || {};
         const prevTrack = this.currentTrack;
         const prevTrackId = prevTrack?.video_id;
 
@@ -1461,6 +1542,9 @@ const Player = {
         this.updateTrackUI(track);
         this.updateMediaSession(track);
         this.updateSiugStatusUI();
+        if (!fromPairSync && typeof PairManager !== 'undefined' && PairManager.isSender()) {
+            PairManager.notifySenderStateChange(track, true, 0);
+        }
 
         // If actively casting to a TV / Wave Connect device, delegate playback directly
         if (typeof CastManager !== 'undefined' && CastManager.isCasting() && !track.isLocal) {
@@ -1513,7 +1597,17 @@ const Player = {
 
         this.activeEngine = 'audio';
         this._ytFallbackTrackId = null;
-        this.ensureYTBridge(); // Lazy-init YTBridge now in case this play fails and we need fallback
+        this._unlocked = true;
+        this._clearStreamWatchdog();
+        this.ensureYTBridge(); // Ensure YTBridge is ready in case this stream stalls/fails
+
+        // Prime AudioDSP synchronously inside user gesture before any await
+        if (typeof AudioDSP !== 'undefined' && (!AudioDSP.isMobile || AudioDSP.siug?.enabled)) {
+            AudioDSP.attachDeck(this.audio, Boolean(AudioDSP.siug?.enabled));
+            if (AudioDSP.ctx && AudioDSP.ctx.state === 'suspended') {
+                AudioDSP.ctx.resume().catch(() => {});
+            }
+        }
 
         // Save track to local storage recently played
         if (!track.isLocal) {
@@ -1555,8 +1649,29 @@ const Player = {
         } catch (e) {}
         this.audio.src = streamSrc;
 
+        // Fail over automatically if upstream audio takes too long (> 8s) on cloud deployments
+        if (!track.isLocal && track.video_id && !track.video_id.startsWith('ext_')) {
+            this._streamWatchdogTimer = setTimeout(() => {
+                this._streamWatchdogTimer = null;
+                if (
+                    this.currentTrack?.video_id === trackId &&
+                    this.activeEngine === 'audio' &&
+                    this.audio &&
+                    !this.audio.paused &&
+                    this.audio.readyState < 2
+                ) {
+                    console.warn('Audio stream start timed out (>8s), switching to YouTube Audio Engine');
+                    this.playViaYTBridge(track, prevTrackId);
+                }
+            }, 8000);
+        }
+
         const onPlaybackStarted = () => {
             if (this.currentTrack?.video_id !== trackId) return;
+            this._clearStreamWatchdog();
+            if (typeof AudioDSP !== 'undefined' && AudioDSP.ctx && AudioDSP.ctx.state === 'suspended') {
+                AudioDSP.ctx.resume().catch(() => {});
+            }
             this.isPlaying = true;
             this.onPlayState(true);
             this.startPrecisionSyncLoop();
@@ -1570,6 +1685,7 @@ const Player = {
 
         const onPlaybackFailed = (error) => {
             if (this.currentTrack?.video_id !== trackId) return;
+            this._clearStreamWatchdog();
             this._currentLoadingId = null;
             console.warn('Native audio stream error, falling back to YouTube Audio Engine:', error);
             if (!track.isLocal && track.video_id && !track.video_id.startsWith('ext_')) {
@@ -1627,8 +1743,39 @@ const Player = {
         }
     },
 
+    _clearStreamWatchdog() {
+        if (this._streamWatchdogTimer) {
+            clearTimeout(this._streamWatchdogTimer);
+            this._streamWatchdogTimer = null;
+        }
+    },
+
+    unlockAudioFromUserGesture() {
+        this._unlocked = true;
+        this.ensureYTBridge();
+        if (typeof AudioDSP !== 'undefined' && AudioDSP.ctx && AudioDSP.ctx.state === 'suspended') {
+            AudioDSP.ctx.resume().catch(() => {});
+        }
+        if (this.audio && !this.audio.getAttribute('src') && !this._currentLoadingId && !this.currentTrack) {
+            try {
+                const silentWav = 'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
+                this.audio.src = silentWav;
+                const p = this.audio.play();
+                if (p !== undefined) {
+                    p.then(() => {
+                        if (this.audio && this.audio.src === silentWav) {
+                            this.audio.pause();
+                            this.audio.removeAttribute('src');
+                        }
+                    }).catch(() => {});
+                }
+            } catch (e) {}
+        }
+    },
+
     playViaYTBridge(track, prevTrackId) {
         const trackId = track?.video_id || track?.id;
+        this._clearStreamWatchdog();
         if (this.activeEngine === 'yt' && YTBridge.active && this._ytFallbackTrackId === trackId) {
             return;
         }
@@ -1930,6 +2077,11 @@ const Player = {
 
 
     togglePlay() {
+        this._unlocked = true;
+        if (typeof AudioDSP !== 'undefined' && AudioDSP.ctx && AudioDSP.ctx.state === 'suspended') {
+            AudioDSP.ctx.resume().catch(() => {});
+        }
+
         if (this.activeEngine === 'cast' && typeof CastManager !== 'undefined' && CastManager.isCasting()) {
             CastManager.togglePlay();
             return;
@@ -1949,7 +2101,10 @@ const Player = {
         }
 
         if (this.activeEngine === 'yt') {
-            if (this.isPlaying) {
+            // Use actual YouTube IFrame ground-truth state so an autoplay-blocked player
+            // starts immediately on the FIRST Play click instead of wasting a click on pause()
+            const ytPlaying = YTBridge.isActuallyPlaying();
+            if (ytPlaying) {
                 YTBridge.pause();
                 this.isPlaying = false;
                 this.onPlayState(false);
@@ -1961,7 +2116,7 @@ const Player = {
             return;
         }
 
-        if (!this.audio.src) {
+        if (!this.audio.src || this.audio.error || this.audio.networkState === 3) {
             if (this.queue.length > 0) {
                 this.play(this.queue[this.queueIndex || 0]);
             } else if (this.currentTrack) {
@@ -1970,6 +2125,9 @@ const Player = {
                 this.play(AppState.searchResults[0]);
             } else if (typeof AppState !== 'undefined' && AppState.recentlyPlayed && AppState.recentlyPlayed.length > 0) {
                 this.play(AppState.recentlyPlayed[0]);
+            } else if (typeof AppState !== 'undefined' && AppState.homeFeed) {
+                const firstFeedTrack = AppState.homeFeed.mood_mix?.[0] || AppState.homeFeed.trending?.[0] || AppState.homeFeed.for_you?.[0];
+                if (firstFeedTrack) this.play(firstFeedTrack);
             }
             return;
         }
@@ -1998,6 +2156,7 @@ const Player = {
                 this._syncSiugVocalPlayback(true);
             }
         } else {
+            this._clearStreamWatchdog();
             this.audio.pause();
             if (this._siugVocalAudio && !this._siugVocalAudio.paused) {
                 try { this._siugVocalAudio.pause(); } catch (e) {}
@@ -2168,6 +2327,9 @@ const Player = {
         }
         if (this.activeEngine === 'yt') {
             YTBridge.seekTo(seconds);
+            if (typeof PairManager !== 'undefined' && PairManager.isSender()) {
+                PairManager.notifySenderStateChange(this.currentTrack, this.isPlaying, seconds);
+            }
             return;
         }
         if (this.audio) {
@@ -2197,6 +2359,9 @@ const Player = {
             }
             this.audio.currentTime = seconds;
             this._syncSiugVocalPlayback(true);
+        }
+        if (typeof PairManager !== 'undefined' && PairManager.isSender()) {
+            PairManager.notifySenderStateChange(this.currentTrack, this.isPlaying, seconds);
         }
     },
 
@@ -2651,6 +2816,9 @@ const Player = {
         if (typeof Lyrics !== 'undefined') {
             Lyrics.syncToTime(cur);
         }
+        if (typeof PairManager !== 'undefined' && PairManager.isReceiver()) {
+            PairManager.updateReceiverProgress(cur, dur);
+        }
 
         // Pre-fetch next radio tracks when song is halfway through to ensure continuous lock-screen play
         if (dur > 0 && (cur / dur) > 0.45) {
@@ -2703,6 +2871,9 @@ const Player = {
         if (typeof Lyrics !== 'undefined') {
             Lyrics.syncToTime(currentTime);
         }
+        if (typeof PairManager !== 'undefined' && PairManager.isReceiver()) {
+            PairManager.updateReceiverProgress(currentTime, duration);
+        }
     },
 
     onLoaded() {
@@ -2751,6 +2922,11 @@ const Player = {
     },
 
     onEnded() {
+        if (typeof PairManager !== 'undefined' && PairManager.isReceiver()) {
+            this.isPlaying = false;
+            this.onPlayState(false);
+            return;
+        }
         // If a Siug AI preview window finished before full AI stems arrived, continue seamlessly on Instant DSP
         if (this._siugState?.mode === 'ai_preview') {
             const pe = this._siugState.previewEnd || 0;
@@ -2905,6 +3081,18 @@ const Player = {
         document.querySelectorAll('.track-row').forEach(row => {
             row.classList.toggle('playing', row.dataset.videoId === this.currentTrack?.video_id);
         });
+
+        if (typeof PairManager !== 'undefined') {
+            if (PairManager.isReceiver()) {
+                PairManager.updateReceiverPlayButton(playing);
+            } else if (PairManager.isSender()) {
+                PairManager.notifySenderStateChange(
+                    this.currentTrack,
+                    playing,
+                    PairManager._getLocalPlayerTime()
+                );
+            }
+        }
     },
 
     onError(e) {
@@ -2912,6 +3100,7 @@ const Player = {
         if (!this.audio?.getAttribute('src') || this.activeEngine === 'yt') {
             return;
         }
+        this._clearStreamWatchdog();
         console.warn('Native audio stream error on host:', e);
         if (typeof API !== 'undefined' && API.nodes && API.nodes.length > 1 && API.rotateServer()) {
             console.info('Retrying stream on backup server node...');
@@ -2990,6 +3179,10 @@ const Player = {
         } else {
             this.elements.artImg?.removeAttribute('src');
             this.elements.artContainer?.classList.remove('has-art');
+        }
+
+        if (typeof HeroScenes !== 'undefined' && typeof HeroScenes.applySceneToUI === 'function') {
+            HeroScenes.applySceneToUI();
         }
 
         // Asynchronously resolve official 600x600 album artwork to replace YouTube thumbnail

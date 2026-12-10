@@ -95,6 +95,7 @@ async def stream_audio(
     upstream_headers: dict = {}
     expected_ext = "mp4"
 
+    stream_format = ""
     if is_provider:
         prov = await resolve_provider_stream(
             db=db,
@@ -109,7 +110,7 @@ async def stream_audio(
     else:
         # In HEAD /api/stream/{video_id}:
         # If stream info is in cache and contains content_length, return 200 immediately.
-        if is_head and db is not None:
+        if is_head:
             try:
                 cached = await get_cached_stream_meta(video_id, codec=codec_norm)
                 if cached:
@@ -136,6 +137,7 @@ async def stream_audio(
                 status_code=404,
                 detail="Could not extract audio stream"
             )
+        stream_format = (stream_info.get("format") if stream_info else None) or ""
         expected_ext = (stream_info.get("ext") if stream_info else None) or "mp4"
         raw_hdrs = (stream_info.get("http_headers") if stream_info else None) or {}
         upstream_headers = {
@@ -170,14 +172,30 @@ async def stream_audio(
         return s, e
 
     async def _try_bounded_chunked_stream() -> Optional[Response]:
-        """Fallback for YouTube CDN nodes that return 403 on unbounded/open-ended Range requests."""
+        """Fast streaming fallback for YouTube CDN nodes that require bounded Range requests."""
         req_start, req_end = _parse_req_range(range_header)
-        probe_len = 262144  # 256 KB
-        probe_end = min(req_end, req_start + probe_len - 1) if req_end is not None else (req_start + probe_len - 1)
+        chunk_window = 1 if is_head else 524288  # 512 KB bounded range window (or 2B probe for HEAD)
+        probe_end = 1 if is_head else (
+            min(req_end, req_start + chunk_window - 1) if req_end is not None else (req_start + chunk_window - 1)
+        )
         probe_hdrs = {k: v for k, v in headers.items() if k.lower() != "range"}
         probe_hdrs["Range"] = f"bytes={req_start}-{probe_end}"
-        probe_resp = await client.get(stream_url, headers=probe_hdrs)
-        if probe_resp.status_code not in (200, 206) or not probe_resp.content:
+        probe_resp = await client.send(
+            client.build_request("GET", stream_url, headers=probe_hdrs),
+            stream=True,
+        )
+        if probe_resp.status_code == 403 and not is_head and chunk_window > 262144:
+            await probe_resp.aclose()
+            chunk_window = 262144
+            probe_end = min(req_end, req_start + chunk_window - 1) if req_end is not None else (req_start + chunk_window - 1)
+            probe_hdrs["Range"] = f"bytes={req_start}-{probe_end}"
+            probe_resp = await client.send(
+                client.build_request("GET", stream_url, headers=probe_hdrs),
+                stream=True,
+            )
+
+        if probe_resp.status_code not in (200, 206):
+            await probe_resp.aclose()
             return None
 
         c_type = probe_resp.headers.get("content-type", "")
@@ -193,8 +211,21 @@ async def stream_audio(
                 total_int = int(cr.split("/")[-1])
             except ValueError:
                 total_int = None
-        if total_int is None and probe_resp.status_code == 200:
-            total_int = len(probe_resp.content)
+        if total_int is None and probe_resp.status_code == 200 and "content-length" in probe_resp.headers:
+            try:
+                total_int = int(probe_resp.headers["content-length"])
+            except ValueError:
+                total_int = None
+
+        if not is_provider and total_int and db is not None:
+            try:
+                from app.services.stream_service import _stream_cache_key
+                await db.stream_cache.update_one(
+                    {"_id": _stream_cache_key(video_id, codec_norm)},
+                    {"$set": {"content_length": total_int, "filesize": total_int}}
+                )
+            except Exception:
+                pass
 
         final_end = min(req_end, total_int - 1) if (req_end is not None and total_int is not None) else (
             (total_int - 1) if total_int is not None else None
@@ -210,30 +241,64 @@ async def stream_audio(
                 resp_hdrs["Content-Range"] = f"bytes {req_start}-{final_end}/{total_int}"
 
         if is_head:
+            await probe_resp.aclose()
             return Response(
                 status_code=206 if range_header else 200,
                 headers=resp_hdrs,
                 media_type=c_type,
             )
 
-        first_chunk = probe_resp.content
-
         async def _chunked_gen():
-            yield first_chunk
-            offset = req_start + len(first_chunk)
+            offset = req_start
+            first_bytes = 0
+            try:
+                async for piece in probe_resp.aiter_bytes(chunk_size=STREAM_CHUNK_SIZE):
+                    if piece:
+                        first_bytes += len(piece)
+                        yield piece
+            except (asyncio.CancelledError, GeneratorExit):
+                await probe_resp.aclose()
+                return
+            finally:
+                await probe_resp.aclose()
+
+            if first_bytes == 0:
+                return
+            offset += first_bytes
+            if probe_resp.status_code == 200:
+                return
+
             target_end = final_end if final_end is not None else (total_int - 1 if total_int is not None else None)
             while target_end is None or offset <= target_end:
-                nxt_end = offset + probe_len - 1
+                nxt_end = offset + chunk_window - 1
                 if target_end is not None:
                     nxt_end = min(nxt_end, target_end)
                 chunk_hdrs = {k: v for k, v in headers.items() if k.lower() != "range"}
                 chunk_hdrs["Range"] = f"bytes={offset}-{nxt_end}"
-                r = await client.get(stream_url, headers=chunk_hdrs)
-                if r.status_code not in (200, 206) or not r.content:
+                r = await client.send(
+                    client.build_request("GET", stream_url, headers=chunk_hdrs),
+                    stream=True,
+                )
+                if r.status_code not in (200, 206):
+                    await r.aclose()
                     break
-                yield r.content
-                offset += len(r.content)
-                if r.status_code == 200 or len(r.content) < (nxt_end - (offset - len(r.content)) + 1):
+                received = 0
+                try:
+                    async for piece in r.aiter_bytes(chunk_size=STREAM_CHUNK_SIZE):
+                        if piece:
+                            received += len(piece)
+                            yield piece
+                except (asyncio.CancelledError, GeneratorExit):
+                    await r.aclose()
+                    return
+                finally:
+                    await r.aclose()
+
+                if received == 0:
+                    break
+                expected_len = (nxt_end - offset) + 1
+                offset += received
+                if r.status_code == 200 or received < expected_len:
                     break
 
         return StreamingResponse(
@@ -245,12 +310,27 @@ async def stream_audio(
 
     client = get_stream_client()
     try:
+        # Clients like ANDROID_VR/IOS always reject open-ended Range with 403; use bounded streaming directly to avoid a wasted roundtrip
+        needs_bounded_range = (
+            not is_provider
+            and (
+                stream_format.startswith("pytubefix-")
+                or "c=ANDROID_VR" in stream_url
+                or "c=IOS" in stream_url
+                or "c=ANDROID" in stream_url
+            )
+        )
+        if needs_bounded_range:
+            bounded_direct = await _try_bounded_chunked_stream()
+            if bounded_direct is not None:
+                return bounded_direct
+
         response = await client.send(
             client.build_request("GET", stream_url, headers=headers),
             stream=True,
         )
 
-        # If upstream rejects open-ended/unranged request with 403, try bounded 256KB Range chunking first
+        # If upstream rejects open-ended/unranged request with 403, try bounded Range chunking first
         if not is_provider and response.status_code == 403:
             await response.aclose()
             bounded_resp = await _try_bounded_chunked_stream()
@@ -272,6 +352,11 @@ async def stream_audio(
                     if k.lower() not in ("host", "range", "accept-encoding", "content-length")
                 }
                 headers.update(upstream_headers)
+                fresh_format = (fresh_info.get("format") if fresh_info else None) or ""
+                if fresh_format.startswith("pytubefix-") or "c=ANDROID_VR" in stream_url or "c=IOS" in stream_url:
+                    bounded_resp = await _try_bounded_chunked_stream()
+                    if bounded_resp is not None:
+                        return bounded_resp
                 response = await client.send(
                     client.build_request("GET", stream_url, headers=headers),
                     stream=True,

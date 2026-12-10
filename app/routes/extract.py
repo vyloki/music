@@ -17,9 +17,9 @@ from app.services.extractor_service import (
     get_extraction_history,
     delete_extraction_history,
     clear_extraction_history,
+    resolve_extracted_stream,
 )
 from app.services.http_client import get_stream_client
-from app.database import database
 from app.utils.db import to_object_id
 from app.utils.security import (
     get_current_user,
@@ -47,6 +47,7 @@ EXTRACT_CORS_HEADERS = {
 EXTRACTION_HISTORY_PROJECTION = {
     "_id": 1,
     "url": 1,
+    "canonical_url": 1,
     "title": 1,
     "artist": 1,
     "movie": 1,
@@ -128,55 +129,328 @@ async def stream_extracted_options(extraction_id: str):
     return Response(status_code=204, headers=EXTRACT_CORS_HEADERS)
 
 
+_EXT_MIME_MAP = {
+    "webm": "audio/webm",
+    "opus": "audio/webm",
+    "m4a": "audio/mp4",
+    "mp4": "audio/mp4",
+    "aac": "audio/aac",
+    "flac": "audio/flac",
+    "wav": "audio/wav",
+    "ogg": "audio/ogg",
+    "oga": "audio/ogg",
+    "mp3": "audio/mpeg",
+}
+
+
+def _mime_for_ext(ext: str, fallback: str = "audio/mp4") -> str:
+    return _EXT_MIME_MAP.get((ext or "").lower().strip(), fallback)
+
+
+def _build_upstream_headers(stream_info: dict, range_header: Optional[str] = None, is_head: bool = False) -> dict:
+    raw_hdrs = stream_info.get("http_headers") or {}
+    safe_extra = {
+        k: v for k, v in raw_hdrs.items()
+        if k.lower() not in ("host", "range", "accept-encoding", "content-length")
+    }
+    headers = {
+        "User-Agent": DEFAULT_USER_AGENT,
+        "Accept": "*/*",
+        "Accept-Encoding": "identity",
+        **safe_extra,
+    }
+    if range_header:
+        headers["Range"] = range_header
+    elif is_head:
+        headers["Range"] = "bytes=0-1"
+    return headers
+
+
+def _parse_req_range(hdr: Optional[str]) -> tuple[int, Optional[int]]:
+    if not hdr:
+        return 0, None
+    m = re.match(r"bytes=(\d+)-(\d*)", hdr.strip())
+    if not m:
+        return 0, None
+    s = int(m.group(1))
+    e = int(m.group(2)) if m.group(2) else None
+    return s, e
+
+
+def _needs_bounded_range(stream_info: dict, stream_url: str) -> bool:
+    fmt = (stream_info.get("format") or "").strip()
+    return (
+        fmt.startswith("pytubefix-")
+        or "c=ANDROID_VR" in stream_url
+        or "c=IOS" in stream_url
+        or "c=ANDROID" in stream_url
+    )
+
+
+async def _try_bounded_chunked_stream(
+    client,
+    stream_url: str,
+    headers: dict,
+    expected_ext: str,
+    range_header: Optional[str] = None,
+    is_head: bool = False,
+    chunk_size: int = STREAM_CHUNK_SIZE,
+    extra_response_headers: Optional[dict] = None,
+    fallback_mime: str = "audio/mp4",
+) -> Optional[Response]:
+    """Bounded Range proxy fallback for CDN nodes (e.g. pytubefix ANDROID_VR/IOS) that reject open-ended Range with 403."""
+    req_start, req_end = _parse_req_range(range_header)
+    chunk_window = 1 if is_head else 524288
+    probe_end = 1 if is_head else (
+        min(req_end, req_start + chunk_window - 1) if req_end is not None else (req_start + chunk_window - 1)
+    )
+    probe_hdrs = {k: v for k, v in headers.items() if k.lower() != "range"}
+    probe_hdrs["Range"] = f"bytes={req_start}-{probe_end}"
+    probe_resp = await client.send(
+        client.build_request("GET", stream_url, headers=probe_hdrs),
+        stream=True,
+    )
+    if probe_resp.status_code == 403 and not is_head and chunk_window > 262144:
+        await probe_resp.aclose()
+        chunk_window = 262144
+        probe_end = min(req_end, req_start + chunk_window - 1) if req_end is not None else (req_start + chunk_window - 1)
+        probe_hdrs["Range"] = f"bytes={req_start}-{probe_end}"
+        probe_resp = await client.send(
+            client.build_request("GET", stream_url, headers=probe_hdrs),
+            stream=True,
+        )
+
+    if probe_resp.status_code not in (200, 206):
+        await probe_resp.aclose()
+        return None
+
+    c_type = probe_resp.headers.get("content-type", "")
+    if c_type.startswith("video/"):
+        c_type = c_type.replace("video/", "audio/")
+    elif not c_type.startswith("audio/"):
+        c_type = _mime_for_ext(expected_ext, fallback=fallback_mime)
+
+    cr = probe_resp.headers.get("content-range", "")
+    total_int: Optional[int] = None
+    if "/" in cr:
+        try:
+            total_int = int(cr.split("/")[-1])
+        except ValueError:
+            total_int = None
+    if total_int is None and probe_resp.status_code == 200 and "content-length" in probe_resp.headers:
+        try:
+            total_int = int(probe_resp.headers["content-length"])
+        except ValueError:
+            total_int = None
+
+    final_end = min(req_end, total_int - 1) if (req_end is not None and total_int is not None) else (
+        (total_int - 1) if total_int is not None else None
+    )
+    resp_hdrs = {
+        "Accept-Ranges": "bytes",
+        "Cache-Control": "no-cache",
+        **(extra_response_headers or {}),
+    }
+    if total_int is not None and final_end is not None and final_end >= req_start:
+        resp_hdrs["Content-Length"] = str((final_end - req_start) + 1)
+        if range_header:
+            resp_hdrs["Content-Range"] = f"bytes {req_start}-{final_end}/{total_int}"
+
+    if is_head:
+        await probe_resp.aclose()
+        return Response(
+            status_code=206 if range_header else 200,
+            headers=resp_hdrs,
+            media_type=c_type,
+        )
+
+    async def _chunked_gen():
+        offset = req_start
+        first_bytes = 0
+        try:
+            async for piece in probe_resp.aiter_bytes(chunk_size=chunk_size):
+                if piece:
+                    first_bytes += len(piece)
+                    yield piece
+        except (asyncio.CancelledError, GeneratorExit):
+            await probe_resp.aclose()
+            return
+        finally:
+            await probe_resp.aclose()
+
+        if first_bytes == 0:
+            return
+        offset += first_bytes
+        if probe_resp.status_code == 200:
+            return
+
+        target_end = final_end if final_end is not None else (total_int - 1 if total_int is not None else None)
+        while target_end is None or offset <= target_end:
+            nxt_end = offset + chunk_window - 1
+            if target_end is not None:
+                nxt_end = min(nxt_end, target_end)
+            chunk_hdrs = {k: v for k, v in headers.items() if k.lower() != "range"}
+            chunk_hdrs["Range"] = f"bytes={offset}-{nxt_end}"
+            r = await client.send(
+                client.build_request("GET", stream_url, headers=chunk_hdrs),
+                stream=True,
+            )
+            if r.status_code not in (200, 206):
+                await r.aclose()
+                break
+            received = 0
+            try:
+                async for piece in r.aiter_bytes(chunk_size=chunk_size):
+                    if piece:
+                        received += len(piece)
+                        yield piece
+            except (asyncio.CancelledError, GeneratorExit):
+                await r.aclose()
+                return
+            finally:
+                await r.aclose()
+
+            if received == 0:
+                break
+            expected_len = (nxt_end - offset) + 1
+            offset += received
+            if r.status_code == 200 or received < expected_len:
+                break
+
+    return StreamingResponse(
+        _chunked_gen(),
+        status_code=206 if range_header else 200,
+        media_type=c_type,
+        headers=resp_hdrs,
+    )
+
+
+async def _open_upstream_with_recovery(
+    extraction_id: str,
+    stream_info: dict,
+    client,
+    range_header: Optional[str] = None,
+    is_head: bool = False,
+    chunk_size: int = STREAM_CHUNK_SIZE,
+    extra_response_headers: Optional[dict] = None,
+    fallback_mime: str = "audio/mp4",
+):
+    """Open upstream stream with header forwarding, bounded Range fallback, and 403/404/410 refresh."""
+    stream_url = validate_public_http_url(stream_info["url"])
+    expected_ext = stream_info.get("ext") or "mp4"
+    headers = _build_upstream_headers(stream_info, range_header=range_header, is_head=is_head)
+
+    if _needs_bounded_range(stream_info, stream_url):
+        bounded = await _try_bounded_chunked_stream(
+            client, stream_url, headers, expected_ext,
+            range_header=range_header, is_head=is_head,
+            chunk_size=chunk_size, extra_response_headers=extra_response_headers,
+            fallback_mime=fallback_mime,
+        )
+        if bounded is not None:
+            return None, bounded, stream_info
+
+    response = await client.send(
+        client.build_request("GET", stream_url, headers=headers),
+        stream=True,
+    )
+
+    if response.status_code == 403:
+        await response.aclose()
+        bounded = await _try_bounded_chunked_stream(
+            client, stream_url, headers, expected_ext,
+            range_header=range_header, is_head=is_head,
+            chunk_size=chunk_size, extra_response_headers=extra_response_headers,
+            fallback_mime=fallback_mime,
+        )
+        if bounded is not None:
+            return None, bounded, stream_info
+
+    if response.status_code in (403, 404, 410):
+        await response.aclose()
+        logger.info(f"🔄 Extracted stream rejected (HTTP {response.status_code}) for {extraction_id}, refreshing...")
+        fresh_info = await resolve_extracted_stream(extraction_id, force_refresh=True)
+        if not fresh_info or not fresh_info.get("url"):
+            raise HTTPException(status_code=502, detail="Extracted stream source expired or unavailable")
+        stream_info = fresh_info
+        stream_url = validate_public_http_url(stream_info["url"])
+        expected_ext = stream_info.get("ext") or "mp4"
+        headers = _build_upstream_headers(stream_info, range_header=range_header, is_head=is_head)
+        if _needs_bounded_range(stream_info, stream_url):
+            bounded = await _try_bounded_chunked_stream(
+                client, stream_url, headers, expected_ext,
+                range_header=range_header, is_head=is_head,
+                chunk_size=chunk_size, extra_response_headers=extra_response_headers,
+                fallback_mime=fallback_mime,
+            )
+            if bounded is not None:
+                return None, bounded, stream_info
+        response = await client.send(
+            client.build_request("GET", stream_url, headers=headers),
+            stream=True,
+        )
+        if response.status_code == 403:
+            await response.aclose()
+            bounded = await _try_bounded_chunked_stream(
+                client, stream_url, headers, expected_ext,
+                range_header=range_header, is_head=is_head,
+                chunk_size=chunk_size, extra_response_headers=extra_response_headers,
+                fallback_mime=fallback_mime,
+            )
+            if bounded is not None:
+                return None, bounded, stream_info
+            raise HTTPException(status_code=502, detail="Extracted stream source temporarily unavailable")
+
+    if response.status_code >= 400:
+        status_code = response.status_code
+        await response.aclose()
+        raise HTTPException(status_code=status_code, detail="Extracted stream source error")
+
+    return response, None, stream_info
+
+
 @router.api_route("/stream/{extraction_id}", methods=["GET", "HEAD"], summary="Stream extracted audio")
 async def stream_extracted_media(
     extraction_id: str,
     request: Request,
 ):
     """
-    Proxy stream extracted audio using pooled HTTP client with Range, HEAD, and 256KB chunk streaming.
+    Proxy stream extracted audio using pooled HTTP client with Range, HEAD,
+    bounded Range chunking, upstream header forwarding, and automatic refresh.
     """
     extraction_id = validate_safe_id(extraction_id, "extraction_id")
-    db = database.db
-    if db is None:
-        raise HTTPException(status_code=500, detail="Database not connected")
-
-    cached = await db.stream_cache.find_one({"_id": extraction_id})
-    if not cached or not cached.get("stream_url"):
+    stream_info = await resolve_extracted_stream(extraction_id)
+    if not stream_info or not stream_info.get("url"):
         raise HTTPException(status_code=404, detail="Extracted audio stream not found or expired")
 
     try:
-        stream_url = validate_public_http_url(cached["stream_url"])
+        validate_public_http_url(stream_info["url"])
     except ValueError:
         raise HTTPException(status_code=400, detail="Invalid upstream stream URL")
 
-    headers = {
-        "User-Agent": DEFAULT_USER_AGENT,
-        "Accept": "*/*",
-        "Accept-Encoding": "identity",
-    }
     range_header = request.headers.get("range")
-    if range_header:
-        headers["Range"] = range_header
-    elif request.method == "HEAD":
-        headers["Range"] = "bytes=0-1"
-
+    is_head = request.method == "HEAD"
     client = get_stream_client()
     try:
-        response = await client.send(
-            client.build_request("GET", stream_url, headers=headers),
-            stream=True,
+        response, direct_resp, stream_info = await _open_upstream_with_recovery(
+            extraction_id=extraction_id,
+            stream_info=stream_info,
+            client=client,
+            range_header=range_header,
+            is_head=is_head,
+            chunk_size=STREAM_CHUNK_SIZE,
+            extra_response_headers=EXTRACT_CORS_HEADERS,
+            fallback_mime="audio/mp4",
         )
+        if direct_resp is not None:
+            return direct_resp
 
-        if response.status_code >= 400:
-            await response.aclose()
-            raise HTTPException(status_code=response.status_code, detail="Extracted stream source error")
-
-        content_type = response.headers.get("content-type", "audio/mp4")
+        expected_ext = stream_info.get("ext") or "mp4"
+        content_type = response.headers.get("content-type", "")
         if content_type.startswith("video/"):
             content_type = content_type.replace("video/", "audio/")
         elif not content_type.startswith("audio/"):
-            content_type = "audio/mp4"
+            content_type = _mime_for_ext(expected_ext, fallback="audio/mp4")
 
         response_headers = {
             "Accept-Ranges": "bytes",
@@ -188,8 +462,7 @@ async def stream_extracted_media(
         if "content-range" in response.headers:
             response_headers["Content-Range"] = response.headers["content-range"]
 
-        # Handle HEAD requests accurately
-        if request.method == "HEAD":
+        if is_head:
             content_range = response.headers.get("content-range")
             await response.aclose()
             if range_header:
@@ -198,22 +471,20 @@ async def stream_extracted_media(
                     headers=response_headers,
                     media_type=content_type,
                 )
-            else:
-                total_size = None
-                if content_range:
-                    match = re.search(r"/(\d+)$", content_range)
-                    if match:
-                        total_size = match.group(1)
-                if not total_size and "content-length" in response.headers:
-                    total_size = response.headers["content-length"]
-                if total_size:
-                    response_headers["Content-Length"] = total_size
-
-                return Response(
-                    status_code=200,
-                    headers=response_headers,
-                    media_type=content_type,
-                )
+            total_size = None
+            if content_range:
+                match = re.search(r"/(\d+)$", content_range)
+                if match:
+                    total_size = match.group(1)
+            if not total_size and "content-length" in response.headers:
+                total_size = response.headers["content-length"]
+            if total_size:
+                response_headers["Content-Length"] = total_size
+            return Response(
+                status_code=200,
+                headers=response_headers,
+                media_type=content_type,
+            )
 
         async def stream_generator():
             try:
@@ -249,40 +520,46 @@ async def download_extracted_media(
     artist: str = "artist",
 ):
     """
-    Download extracted audio file as an MP3 attachment using pooled HTTP client with 512KB chunk buffer.
+    Download extracted audio file using pooled HTTP client with 512KB chunk buffer,
+    upstream header forwarding, bounded Range fallback, and 403/404 refresh.
     """
     extraction_id = validate_safe_id(extraction_id, "extraction_id")
-    db = database.db
-    if db is None:
-        raise HTTPException(status_code=500, detail="Database not connected")
-
-    cached = await db.stream_cache.find_one({"_id": extraction_id})
-    if not cached or not cached.get("stream_url"):
+    stream_info = await resolve_extracted_stream(extraction_id)
+    if not stream_info or not stream_info.get("url"):
         raise HTTPException(status_code=404, detail="Extracted audio not found for download")
 
     try:
-        stream_url = validate_public_http_url(cached["stream_url"])
+        validate_public_http_url(stream_info["url"])
     except ValueError:
         raise HTTPException(status_code=400, detail="Invalid upstream stream URL")
+
     safe_name = "".join(c for c in f"{artist} - {title}" if c.isalnum() or c in " ._-").strip() or "extracted_song"
-    filename = f"{safe_name}.mp3"
+    ext = (stream_info.get("ext") or "mp3").lower().strip()
+    if ext not in ("mp3", "m4a", "mp4", "webm", "opus", "aac", "ogg", "wav", "flac"):
+        ext = "mp3"
+    filename = f"{safe_name}.{ext}"
+    dl_headers = {
+        "Content-Disposition": f'attachment; filename="{filename}"',
+        "Cache-Control": "no-cache",
+    }
 
     client = get_stream_client()
     try:
-        response = await client.send(
-            client.build_request("GET", stream_url),
-            stream=True,
+        response, direct_resp, stream_info = await _open_upstream_with_recovery(
+            extraction_id=extraction_id,
+            stream_info=stream_info,
+            client=client,
+            range_header=None,
+            is_head=False,
+            chunk_size=DOWNLOAD_CHUNK_SIZE,
+            extra_response_headers=dl_headers,
+            fallback_mime=_mime_for_ext(ext, "audio/mpeg"),
         )
+        if direct_resp is not None:
+            return direct_resp
 
-        if response.status_code >= 400:
-            await response.aclose()
-            raise HTTPException(status_code=502, detail="Unable to fetch extracted audio from source")
-
-        content_type = response.headers.get("content-type", "audio/mpeg")
-        response_headers = {
-            "Content-Disposition": f'attachment; filename="{filename}"',
-            "Cache-Control": "no-cache",
-        }
+        content_type = response.headers.get("content-type", _mime_for_ext(ext, "audio/mpeg"))
+        response_headers = dict(dl_headers)
         if "content-length" in response.headers:
             response_headers["Content-Length"] = response.headers["content-length"]
 

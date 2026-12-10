@@ -157,7 +157,7 @@ const Extract = {
                         track: data.track,
                     };
                     let list = JSON.parse(localStorage.getItem('wave_extract_history') || '[]');
-                    list = [entry, ...list.filter(i => !(i.url === entry.url && i.mode === entry.mode))].slice(0, 15);
+                    list = this._dedupeHistory([entry, ...list]).slice(0, 15);
                     localStorage.setItem('wave_extract_history', JSON.stringify(list));
                 } catch (e) {}
                 this.loadHistory();
@@ -316,6 +316,60 @@ const Extract = {
         document.body.removeChild(link);
     },
 
+    _canonicalUrl(rawUrl) {
+        const raw = String(rawUrl || '').trim();
+        if (!raw) return '';
+        try {
+            const u = new URL(raw.startsWith('http') ? raw : `https://${raw}`);
+            const host = u.hostname.toLowerCase().replace(/^www\./, '');
+            const parts = u.pathname.split('/').filter(Boolean);
+            let ytId = '';
+            if (host === 'youtu.be' && parts[0]) {
+                ytId = parts[0];
+            } else if (['youtube.com', 'm.youtube.com', 'music.youtube.com', 'youtube-nocookie.com'].includes(host)) {
+                if (u.pathname === '/watch') ytId = u.searchParams.get('v') || '';
+                else if (parts.length >= 2 && ['shorts', 'embed', 'live', 'v'].includes(parts[0])) ytId = parts[1];
+            }
+            if (/^[A-Za-z0-9_-]{11}$/.test(ytId)) return `yt:${ytId}`;
+
+            const tracking = new Set(['si', 'igsh', 'igshid', 'fbclid', 'gclid', 's', 't', 'ref', 'ref_src', '_r', 'sender_device', 'is_from_webapp', 'feature', 'pp']);
+            const kept = [];
+            u.searchParams.forEach((val, key) => {
+                const k = key.toLowerCase();
+                if (!tracking.has(k) && !k.startsWith('utm_')) kept.push([key, val]);
+            });
+            kept.sort((a, b) => a[0].localeCompare(b[0]) || a[1].localeCompare(b[1]));
+            const q = kept.map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`).join('&');
+            const path = u.pathname.replace(/\/+$/, '') || '/';
+            return `${u.protocol.toLowerCase()}//${host}${u.port ? ':' + u.port : ''}${path}${q ? '?' + q : ''}`;
+        } catch (e) {
+            return raw;
+        }
+    },
+
+    _dedupeHistory(items) {
+        if (!Array.isArray(items)) return [];
+        const seenVidDur = new Set();
+        const seenUrlDur = new Set();
+        const out = [];
+        for (const item of items) {
+            if (!item || typeof item !== 'object') continue;
+            const dur = Number(item.duration || item.track?.duration || 0);
+            const rawVid = String(item.track?.video_id || '').trim();
+            const vid = rawVid && !/^https?:\/\//i.test(rawVid) ? rawVid : '';
+            const canon = this._canonicalUrl(item.url || item.track?.source_url || '');
+            const vidKey = vid ? `${vid}::${dur}` : '';
+            const urlKey = canon ? `${canon}::${dur}` : '';
+            if ((vidKey && seenVidDur.has(vidKey)) || (urlKey && seenUrlDur.has(urlKey))) {
+                continue;
+            }
+            if (vidKey) seenVidDur.add(vidKey);
+            if (urlKey) seenUrlDur.add(urlKey);
+            out.push(item);
+        }
+        return out;
+    },
+
     _isLoadingHistory: false,
 
     async loadHistory() {
@@ -329,7 +383,7 @@ const Extract = {
         // 1. Try local storage first
         try {
             const raw = localStorage.getItem('wave_extract_history');
-            if (raw) historyItems = JSON.parse(raw);
+            if (raw) historyItems = this._dedupeHistory(JSON.parse(raw));
         } catch (e) {}
 
         // 2. Fetch from backend API only when authenticated
@@ -339,8 +393,8 @@ const Extract = {
         try {
             if (hasAuthSession) {
                 const data = await API.get('/api/extract/history?limit=15');
-                if (data && Array.isArray(data.history) && data.history.length > 0) {
-                    historyItems = data.history;
+                if (data && Array.isArray(data.history)) {
+                    historyItems = this._dedupeHistory(data.history);
                     localStorage.setItem('wave_extract_history', JSON.stringify(historyItems));
                 }
             }

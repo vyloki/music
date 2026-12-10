@@ -41,8 +41,8 @@
     <link rel="stylesheet" href="/static/css/astryx/theme-neutral.css?v=15.0">
 
     <!-- Wave App Stylesheets -->
-    <link rel="stylesheet" href="/static/css/index.css?v=15.1">
-    <link rel="stylesheet" href="/static/css/player.css?v=15.1">
+    <link rel="stylesheet" href="/static/css/index.css?v=15.3">
+    <link rel="stylesheet" href="/static/css/player.css?v=15.4">
     <link rel="stylesheet" href="/static/css/animations.css?v=15.0">
 </head>
 <body>
@@ -51,6 +51,14 @@
     <!-- ============================== -->
     <div id="auth-overlay" class="auth-overlay hidden">
         <div class="auth-modal">
+            <div class="auth-scene-banner" aria-hidden="true">
+                <img
+                    id="auth-scene-banner-img"
+                    src="/static/assets/hero/scenes/female-friends-640.webp"
+                    alt=""
+                    decoding="async"
+                >
+            </div>
             <div class="auth-brand">
                 <div class="auth-logo">
                     <svg viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg">
@@ -286,6 +294,7 @@
                 <li class="nav-item" id="mobile-nav-profile" data-page="profile">
                     <i data-lucide="user"></i>
                     <span>Profile</span>
+                    <span class="notif-dot hidden" id="mobile-notif-dot" aria-hidden="true"></span>
                 </li>
             </ul>
 
@@ -299,11 +308,21 @@
                             <span id="top-user-initial">V</span>
                         </span>
                         <span class="sidebar-profile-label">Profile</span>
+                        <span class="notif-dot hidden" id="profile-notif-dot" aria-hidden="true"></span>
                     </button>
                     <div class="profile-dropdown hidden" id="profile-dropdown" role="menu">
                         <div class="profile-dropdown-header">
                             <span class="user-name" id="user-display-name">Guest</span>
+                            <span class="user-pair-code-meta hidden" id="user-pair-id-badge"></span>
                         </div>
+                        <button type="button" class="profile-dropdown-item pair-invite-item hidden" id="btn-dropdown-pair-invite" title="Pair Mode Request" role="menuitem">
+                            <i data-lucide="radio"></i>
+                            <span id="dropdown-pair-invite-label">Pair Mode Request</span>
+                        </button>
+                        <button type="button" class="profile-dropdown-item" id="btn-dropdown-notifications" title="Notifications" role="menuitem">
+                            <i data-lucide="bell"></i>
+                            <span id="dropdown-notifications-label">Notifications</span>
+                        </button>
                         <button type="button" class="profile-dropdown-item" id="btn-dropdown-theme" title="Switch Theme" role="menuitem">
                             <i data-lucide="sun-moon"></i>
                             <span id="dropdown-theme-label">Dark Mode</span>
@@ -328,7 +347,7 @@
         <main id="main-content" class="main-content">
             <!-- ===== HOME PAGE ===== -->
             <section id="page-home" class="page active">
-                <div class="hero-stage">
+                <div class="hero-stage" data-scene="female-friends">
                     <img
                         class="hero-stage-bg hero-stage-bg--light"
                         src="/static/assets/hero/hero-light-1080.webp"
@@ -349,12 +368,33 @@
                         decoding="async"
                         fetchpriority="high"
                     >
+                    <img
+                        id="hero-scene-img"
+                        class="hero-stage-scene"
+                        src="/static/assets/hero/scenes/female-friends-1080.webp"
+                        srcset="/static/assets/hero/scenes/female-friends-640.webp 640w, /static/assets/hero/scenes/female-friends-1080.webp 1080w, /static/assets/hero/scenes/female-friends-1920.webp 1920w"
+                        sizes="(max-width: 768px) 100vw, 1280px"
+                        alt=""
+                        aria-hidden="true"
+                        decoding="async"
+                        fetchpriority="high"
+                    >
                     <div class="hero-stage-inner">
-                        <h1 class="page-title">Good <span id="greeting-time">day</span></h1>
-                        <p class="page-subtitle">Discover and play your favorite songs worldwide</p>
+                        <p class="hero-listener-eyebrow" id="hero-listener-eyebrow">Personalized Vibe</p>
+                        <h1 class="page-title"><span id="greeting-time">Good day</span></h1>
+                        <p class="page-subtitle" id="hero-scene-caption">Discover and play your favorite songs worldwide</p>
                         <div class="hero-glass-cta">
-                            <span class="hero-glass-cta-text">Evening Vibes • Curated for right now</span>
+                            <span class="hero-glass-cta-text" id="hero-mood-cta-text">Curated for right now</span>
                             <button type="button" class="btn-hero-pill" id="btn-hero-play-mix" onclick="document.getElementById('btn-mood-play-all')?.click()">Play Mix</button>
+                        </div>
+                        <div class="hero-scene-switcher" id="hero-scene-switcher" role="group" aria-label="Listening mood artwork">
+                            <button type="button" class="hero-scene-chip active" data-scene-key="auto" aria-pressed="true">Auto</button>
+                            <button type="button" class="hero-scene-chip" data-scene-key="male-solo" aria-pressed="false">Morning Solo</button>
+                            <button type="button" class="hero-scene-chip" data-scene-key="female-friends" aria-pressed="false">Friends Vibe</button>
+                            <button type="button" class="hero-scene-chip" data-scene-key="couple-sharing" aria-pressed="false">Duet &amp; Love</button>
+                            <button type="button" class="hero-scene-chip" data-scene-key="energetic-groove" aria-pressed="false">High Energy</button>
+                            <button type="button" class="hero-scene-chip" data-scene-key="walk-melody" aria-pressed="false">Melody Walk</button>
+                            <button type="button" class="hero-scene-chip" data-scene-key="night-soul" aria-pressed="false">Late Night</button>
                         </div>
                     </div>
                 </div>
@@ -385,9 +425,19 @@
                 <!-- Contextual Time-of-Day Mood Mix -->
                 <div class="section glass-section" id="section-mood">
                     <div class="section-header-row">
-                        <div>
-                            <h2 class="section-title" id="mood-title">Evening Vibes</h2>
-                            <p class="section-subtitle" id="mood-subtitle">Curated for right now</p>
+                        <div class="section-header-with-art">
+                            <img
+                                id="mood-scene-vignette"
+                                class="section-scene-vignette"
+                                src="/static/assets/hero/scenes/female-friends-640.webp"
+                                alt=""
+                                aria-hidden="true"
+                                loading="lazy"
+                            >
+                            <div>
+                                <h2 class="section-title" id="mood-title">Today's Vibe</h2>
+                                <p class="section-subtitle" id="mood-subtitle">Curated for right now</p>
+                            </div>
                         </div>
                         <button class="btn-text" id="btn-mood-play-all">Play Mix</button>
                     </div>
@@ -406,7 +456,7 @@
                     <div class="section-header-row">
                         <div>
                             <h2 class="section-title">Made For You</h2>
-                            <p class="section-subtitle">Based on your favorite artists &amp; vibes</p>
+                            <p class="section-subtitle" id="for-you-subtitle">Based on your favorite artists &amp; vibes</p>
                         </div>
                         <button class="btn-text" id="btn-foryou-play-all">Play All</button>
                     </div>
@@ -850,6 +900,96 @@
             </div>
         </aside>
 
+        <!-- Right Drawer: Pair Listening -->
+        <aside id="pair-drawer" class="connect-drawer pair-drawer hidden" aria-label="Pair listening">
+            <div class="drawer-header">
+                <div class="drawer-title-group">
+                    <i data-lucide="users" class="drawer-header-icon"></i>
+                    <h3 class="drawer-title">Pair</h3>
+                </div>
+                <div class="connect-header-actions">
+                    <button type="button" class="btn-icon btn-drawer-close" id="btn-pair-add-toggle" title="Add new pair" aria-label="Add new pair">
+                        <i data-lucide="plus"></i>
+                    </button>
+                    <button type="button" class="btn-icon btn-drawer-close" id="btn-close-pair" title="Close Pair" aria-label="Close Pair">
+                        <i data-lucide="x"></i>
+                    </button>
+                </div>
+            </div>
+
+            <div class="pair-drawer-body">
+                <!-- Active Session Quick Banner inside Drawer -->
+                <div class="pair-active-session-card hidden" id="pair-drawer-session-card">
+                    <img
+                        id="pair-scene-vignette"
+                        class="pair-scene-vignette"
+                        src="/static/assets/hero/scenes/couple-sharing-640.webp"
+                        alt=""
+                        aria-hidden="true"
+                        loading="lazy"
+                    >
+                    <div class="pair-active-session-info">
+                        <span class="pair-active-session-role" id="pair-drawer-session-role">Pair Mode Active</span>
+                        <span class="pair-active-session-partner" id="pair-drawer-session-partner"></span>
+                    </div>
+                    <button type="button" class="btn btn-secondary btn-sm" id="btn-pair-drawer-exit">Exit</button>
+                </div>
+
+                <!-- Friends / Pairs List (Online clickable on top, Offline non-clickable below) -->
+                <div class="pair-friends-section">
+                    <div class="connect-section-header">
+                        <span class="connect-section-title">Pairs</span>
+                        <span class="connect-scan-status" id="pair-online-count"></span>
+                    </div>
+                    <div class="pair-friends-list" id="pair-friends-list">
+                        <div class="pair-empty-state" id="pair-friends-empty">
+                            No pairs added yet. Use the + icon or share your 6-digit ID / QR code below.
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Lower Card: Logged-in User's 6-Digit ID, QR Code & Add Pair Form -->
+                <div class="pair-identity-card" id="pair-identity-card">
+                    <div class="pair-my-id-row">
+                        <div class="pair-my-id-meta">
+                            <span class="pair-card-label">Your 6-Digit Pair ID</span>
+                            <span class="pair-my-code-value" id="pair-my-code">------</span>
+                        </div>
+                        <button type="button" class="btn btn-ghost btn-sm" id="btn-copy-pair-code" title="Copy Pair ID">Copy</button>
+                    </div>
+
+                    <div class="pair-qr-box" id="pair-qr-box">
+                        <div class="pair-qr-svg-wrap" id="pair-my-qr-container" aria-label="Your Pair QR Code"></div>
+                        <div class="pair-qr-caption">
+                            <span class="pair-qr-user-name" id="pair-qr-user-name">Scan to auto-add pair</span>
+                            <span class="pair-qr-hint">Anyone scanning this QR adds you automatically</span>
+                        </div>
+                    </div>
+
+                    <div class="pair-add-section" id="pair-add-section">
+                        <form class="pair-add-form" id="pair-add-form">
+                            <input
+                                type="text"
+                                id="pair-code-input"
+                                class="pair-code-input"
+                                placeholder="Enter 6-digit user ID"
+                                maxlength="6"
+                                inputmode="numeric"
+                                autocomplete="off"
+                                aria-label="Enter other user 6-digit ID"
+                            >
+                            <button type="submit" class="connect-pair-submit" id="btn-pair-send-request">Add</button>
+                        </form>
+                        <div class="pair-add-feedback hidden" id="pair-add-feedback" role="status"></div>
+                        <button type="button" class="connect-action-btn pair-scan-btn" id="btn-pair-scan-qr">
+                            <i data-lucide="qr-code"></i>
+                            <span>Scan QR Code</span>
+                        </button>
+                    </div>
+                </div>
+            </div>
+        </aside>
+
         <!-- ============================== -->
         <!--      BOTTOM PLAYER BAR         -->
         <!-- ============================== -->
@@ -969,6 +1109,16 @@
                 <span id="lyrics-artist">Artist</span>
             </div>
             <div class="lyrics-header-actions">
+                <button
+                    type="button"
+                    class="btn-lyrics-pair"
+                    id="btn-pair-open"
+                    title="Pair Listening"
+                    aria-haspopup="true"
+                    aria-expanded="false"
+                >
+                    <span>Pair</span>
+                </button>
                 <div class="lyrics-fonts-wrapper" id="lyrics-fonts-wrapper">
                     <button
                         type="button"
@@ -1167,11 +1317,150 @@
         </div>
     </div>
 
+    <!-- ============================== -->
+    <!--    PAIR NOTIFICATIONS MODAL    -->
+    <!-- ============================== -->
+    <div id="notifications-modal" class="modal-overlay hidden">
+        <div class="modal-card pair-modal-card">
+            <div class="modal-header">
+                <h2>Notifications</h2>
+                <button type="button" class="btn-icon" id="btn-close-notifications" title="Close Notifications">
+                    <i data-lucide="x"></i>
+                </button>
+            </div>
+            <div class="notifications-modal-body" id="notifications-modal-body">
+                <div class="notif-section hidden" id="notif-pair-mode-section">
+                    <div class="notif-section-title">Pair Mode Invites</div>
+                    <div class="notif-list" id="notif-pair-mode-list"></div>
+                </div>
+                <div class="notif-section hidden" id="notif-pair-requests-section">
+                    <div class="notif-section-title">Pair Requests</div>
+                    <div class="notif-list" id="notif-pair-requests-list"></div>
+                </div>
+                <div class="notif-empty-state" id="notif-empty-state">
+                    No notifications right now.
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- ============================== -->
+    <!--     PAIR QR SCANNER MODAL      -->
+    <!-- ============================== -->
+    <div id="pair-qr-scan-modal" class="modal-overlay hidden">
+        <div class="modal-card pair-modal-card">
+            <div class="modal-header">
+                <h2>Scan Pair QR Code</h2>
+                <button type="button" class="btn-icon" id="btn-close-qr-scan" title="Close Scanner">
+                    <i data-lucide="x"></i>
+                </button>
+            </div>
+            <div class="pair-qr-scan-body">
+                <div class="pair-qr-video-wrap hidden" id="pair-qr-video-wrap">
+                    <video id="pair-qr-video" autoplay playsinline muted></video>
+                </div>
+                <p class="pair-qr-scan-status" id="pair-qr-scan-status">Point your camera at a friend's Wave QR code or upload/paste it below.</p>
+                <div class="pair-qr-scan-actions">
+                    <label class="btn btn-secondary btn-sm pair-qr-upload-label" for="pair-qr-file-input">
+                        <span>Upload QR Image</span>
+                        <input type="file" id="pair-qr-file-input" accept="image/*" class="hidden">
+                    </label>
+                </div>
+                <form class="pair-qr-manual-form" id="pair-qr-manual-form">
+                    <input
+                        type="text"
+                        id="pair-qr-manual-input"
+                        class="pair-code-input"
+                        placeholder="Paste scanned QR link or 6-digit code"
+                        autocomplete="off"
+                    >
+                    <button type="submit" class="connect-pair-submit">Connect</button>
+                </form>
+            </div>
+        </div>
+    </div>
+
+    <!-- ============================== -->
+    <!--     PAIR ROLE SWAP PROMPT      -->
+    <!-- ============================== -->
+    <div id="pair-swap-modal" class="modal-overlay hidden">
+        <div class="modal-card pair-modal-card">
+            <div class="modal-header">
+                <h2>Sender Request</h2>
+            </div>
+            <p class="pair-swap-message" id="pair-swap-message">Your pair wants to take the Sender position.</p>
+            <div class="modal-actions">
+                <button type="button" class="btn btn-ghost" id="btn-pair-swap-decline">Decline</button>
+                <button type="button" class="btn btn-primary" id="btn-pair-swap-accept">Accept</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- ============================== -->
+    <!--     SENDER PAIR MODE BANNER    -->
+    <!-- ============================== -->
+    <div id="pair-sender-banner" class="pair-sender-banner hidden" role="status">
+        <div class="pair-sender-banner-info">
+            <span class="pair-status-dot" aria-hidden="true"></span>
+            <span id="pair-sender-banner-text">Paired • Sender</span>
+        </div>
+        <button type="button" class="pair-banner-exit-btn" id="btn-pair-exit-sender">Exit</button>
+    </div>
+
+    <!-- ============================== -->
+    <!--    PAIR RECEIVER MODE SCREEN   -->
+    <!-- ============================== -->
+    <div id="pair-receiver-overlay" class="pair-receiver-overlay hidden" role="dialog" aria-label="Pair Receiver Mode">
+        <div class="pair-receiver-header">
+            <div class="pair-receiver-badge">
+                <span class="pair-status-dot" aria-hidden="true"></span>
+                <span id="pair-receiver-partner-label">Listening with Pair</span>
+            </div>
+            <div class="pair-receiver-header-actions">
+                <button type="button" class="btn-pair-rx-action" id="btn-pair-request-sender">Sender</button>
+                <button type="button" class="btn-pair-rx-exit" id="btn-pair-exit-receiver">Exit</button>
+            </div>
+        </div>
+
+        <div class="pair-receiver-stage">
+            <div class="pair-receiver-art" id="pair-receiver-art">
+                <img id="pair-receiver-art-img" src="" alt="" class="hidden">
+                <div class="pair-receiver-art-placeholder" id="pair-receiver-art-placeholder">
+                    <i data-lucide="music"></i>
+                </div>
+            </div>
+
+            <div class="pair-receiver-track-meta">
+                <h2 class="pair-receiver-title" id="pair-receiver-title">Waiting for song...</h2>
+                <p class="pair-receiver-artist" id="pair-receiver-artist">Sender will pick a song</p>
+            </div>
+
+            <div class="pair-receiver-progress-wrap">
+                <div class="pair-receiver-progress-bar">
+                    <div class="pair-receiver-progress-fill" id="pair-receiver-progress-fill"></div>
+                </div>
+                <div class="pair-receiver-times">
+                    <span id="pair-receiver-time-current">0:00</span>
+                    <span id="pair-receiver-time-duration">0:00</span>
+                </div>
+            </div>
+
+            <div class="pair-receiver-controls">
+                <button type="button" class="btn-icon btn-pair-rx-ctrl" id="btn-pair-rx-prev" title="Previous Song" aria-label="Previous Song">
+                    <i data-lucide="skip-back"></i>
+                </button>
+                <button type="button" class="btn-icon btn-pair-rx-play" id="btn-pair-rx-play" title="Play / Pause" aria-label="Play or Pause">
+                    <i data-lucide="play" id="icon-pair-rx-play"></i>
+                </button>
+                <button type="button" class="btn-icon btn-pair-rx-ctrl" id="btn-pair-rx-next" title="Next Song" aria-label="Next Song">
+                    <i data-lucide="skip-forward"></i>
+                </button>
+            </div>
+        </div>
+    </div>
+
     <!-- Toast Notifications -->
     <div id="toast-container" class="toast-container"></div>
-
-    <!-- Visualizer Canvas -->
-    <canvas id="visualizer-canvas" class="visualizer-canvas"></canvas>
 
     <!-- Scripts -->
     <script>
@@ -1185,18 +1474,20 @@
             caches.keys().then((keys) => keys.forEach((k) => caches.delete(k)));
         }
     </script>
-    <script src="/static/js/app.js?v=15.3"></script>
+    <script src="/static/js/hero_scenes.js?v=1.0"></script>
+    <script src="/static/js/app.js?v=15.5"></script>
     <script src="/static/js/auth.js?v=15.1"></script>
     <script src="/static/js/audio_dsp.js?v=15.2"></script>
     <script src="/static/js/musickit_engine.js?v=15.0"></script>
     <script src="/static/js/providers.js?v=15.0"></script>
-    <script src="/static/js/player.js?v=15.4"></script>
+    <script src="/static/js/player.js?v=15.5"></script>
     <script src="/static/js/library.js?v=15.2"></script>
     <script src="/static/js/extract.js?v=15.1"></script>
     <script src="/static/js/lyrics.js?v=15.0"></script>
     <script src="/static/js/local_import.js?v=15.0"></script>
-    <script src="/static/js/visualizer.js?v=15.0"></script>
+    <script src="/static/js/visualizer.js?v=15.1"></script>
     <script src="/static/js/cast.js?v=15.0"></script>
+    <script src="/static/js/pair.js?v=15.0"></script>
 
     <script>
         document.addEventListener('DOMContentLoaded', () => {

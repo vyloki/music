@@ -47,6 +47,9 @@ const Auth = {
                 if (typeof Lyrics !== 'undefined' && typeof Lyrics.syncWithCurrentUser === 'function') {
                     Lyrics.syncWithCurrentUser();
                 }
+                if (typeof PairManager !== 'undefined' && typeof PairManager.onAuthChanged === 'function') {
+                    PairManager.onAuthChanged(true);
+                }
             }
         } catch (e) {
             // Keep locally cached profile if offline or temporarily unreachable
@@ -198,6 +201,9 @@ const Auth = {
         if (typeof Lyrics !== 'undefined' && typeof Lyrics.syncWithCurrentUser === 'function') {
             Lyrics.syncWithCurrentUser();
         }
+        if (typeof PairManager !== 'undefined' && typeof PairManager.onAuthChanged === 'function') {
+            PairManager.onAuthChanged(true);
+        }
     },
 
     _refreshPromise: null,
@@ -287,8 +293,14 @@ const Auth = {
             if (typeof Lyrics.closeFontDropdown === 'function') Lyrics.closeFontDropdown();
             if (typeof Lyrics.syncWithCurrentUser === 'function') Lyrics.syncWithCurrentUser();
         }
+        if (typeof PairManager !== 'undefined' && typeof PairManager.onAuthChanged === 'function') {
+            PairManager.onAuthChanged(false);
+        }
 
         this.showAuthModal();
+        if (typeof HeroScenes !== 'undefined' && typeof HeroScenes.applySceneToUI === 'function') {
+            HeroScenes.applySceneToUI();
+        }
         if (wasAuthenticated) {
             showToast('Logged out', 'info');
         }
@@ -322,6 +334,9 @@ const Auth = {
             topAvatarCircleEl.replaceChildren(avatarImg);
         } else if (topInitialEl) {
             topInitialEl.textContent = displayName.trim().charAt(0).toUpperCase() || 'W';
+        }
+        if (typeof HeroScenes !== 'undefined' && typeof HeroScenes.applySceneToUI === 'function') {
+            HeroScenes.applySceneToUI();
         }
     },
 

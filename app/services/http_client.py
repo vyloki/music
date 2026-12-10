@@ -38,7 +38,7 @@ def get_stream_client() -> httpx.AsyncClient:
     global _stream_client
     if _stream_client is None or _stream_client.is_closed:
         _stream_client = httpx.AsyncClient(
-            timeout=httpx.Timeout(connect=10.0, read=60.0, write=10.0, pool=15.0),
+            timeout=httpx.Timeout(connect=5.0, read=12.0, write=10.0, pool=5.0),
             limits=httpx.Limits(
                 max_keepalive_connections=30,
                 max_connections=60,

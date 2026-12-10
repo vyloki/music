@@ -12,10 +12,12 @@ from typing import Dict, Optional
 
 from app.database import database
 from app.services.youtube_service import get_stream_url
+from app.utils.cache import stream_l1_cache
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_STREAM_TTL = timedelta(hours=4)
+EXTRACTION_TIMEOUT_SECONDS = 12.0
 
 # In-flight extraction deduplication so concurrent /info and /stream requests
 # share one yt-dlp extraction instead of running twice.
@@ -94,10 +96,21 @@ def format_quality_label(
     return codec_u or "AUDIO"
 
 
-async def update_stream_cache(video_id: str, stream_info: dict, codec: str = "auto") -> None:
-    """Helper to update stream cache in database."""
+async def invalidate_stream_cache(video_id: str, codec: str = "auto") -> None:
+    """Evict a cached stream entry from L1 memory cache (and MongoDB if present)."""
+    cache_id = _stream_cache_key(video_id, codec)
+    stream_l1_cache.delete(cache_id)
     db = database.db
-    if db is None or not stream_info or not stream_info.get("url"):
+    if db is not None:
+        try:
+            await db.stream_cache.delete_one({"_id": cache_id})
+        except Exception:
+            pass
+
+
+async def update_stream_cache(video_id: str, stream_info: dict, codec: str = "auto") -> None:
+    """Helper to update stream cache in L1 memory and database."""
+    if not stream_info or not stream_info.get("url"):
         return
 
     url = stream_info["url"]
@@ -124,6 +137,13 @@ async def update_stream_cache(video_id: str, stream_info: dict, codec: str = "au
     if stream_info.get("http_headers"):
         set_data["http_headers"] = dict(stream_info["http_headers"])
 
+    ttl_secs = max(60.0, min(1800.0, (expires_at - datetime.now(timezone.utc)).total_seconds()))
+    stream_l1_cache.set(cache_id, dict(set_data), ttl=ttl_secs)
+
+    db = database.db
+    if db is None:
+        return
+
     await db.stream_cache.update_one(
         {"_id": cache_id},
         {"$set": set_data},
@@ -133,30 +153,50 @@ async def update_stream_cache(video_id: str, stream_info: dict, codec: str = "au
 
 
 async def get_cached_stream_meta(video_id: str, codec: str = "auto") -> Optional[dict]:
-    """Return cached stream metadata dict if valid and unexpired."""
+    """Return cached stream metadata dict if valid and unexpired (L1 RAM first, then MongoDB)."""
+    cache_id = _stream_cache_key(video_id, codec)
+    l1_hit = stream_l1_cache.get(cache_id)
+    if l1_hit and l1_hit.get("stream_url"):
+        exp = l1_hit.get("expires_at")
+        if isinstance(exp, datetime):
+            exp_utc = exp if exp.tzinfo else exp.replace(tzinfo=timezone.utc)
+            if exp_utc > datetime.now(timezone.utc):
+                return l1_hit
+        else:
+            return l1_hit
+
     db = database.db
     if db is None:
         return None
-    cache_id = _stream_cache_key(video_id, codec)
     cached = await db.stream_cache.find_one({
         "_id": cache_id,
         "expires_at": {"$gt": datetime.now(timezone.utc)},
     })
     if cached and cached.get("stream_url"):
+        exp = cached.get("expires_at")
+        ttl_secs = 1800.0
+        if isinstance(exp, datetime):
+            exp_utc = exp if exp.tzinfo else exp.replace(tzinfo=timezone.utc)
+            ttl_secs = max(60.0, min(1800.0, (exp_utc - datetime.now(timezone.utc)).total_seconds()))
+        stream_l1_cache.set(cache_id, dict(cached), ttl=ttl_secs)
         return cached
     return None
 
 
-async def _extract_and_cache_singleflight(video_id: str, codec: str = "auto") -> Optional[dict]:
-    """Extract stream info via singleflight deduplication and persist to MongoDB stream_cache."""
+async def _extract_and_cache_singleflight(
+    video_id: str,
+    codec: str = "auto",
+    prefer_alternate: bool = False,
+) -> Optional[dict]:
+    """Extract stream info via singleflight deduplication and persist to L1 + MongoDB stream_cache."""
     cache_id = _stream_cache_key(video_id, codec)
     existing_task = _inflight_extractions.get(cache_id)
-    if existing_task is not None and not existing_task.done():
-        return await asyncio.shield(existing_task)
+    if existing_task is not None and not existing_task.done() and not prefer_alternate:
+        return await asyncio.wait_for(asyncio.shield(existing_task), timeout=EXTRACTION_TIMEOUT_SECONDS)
 
     async def _worker() -> Optional[dict]:
-        result = await get_stream_url(video_id, codec=codec)
-        if result and result.get("url") and database.db is not None:
+        result = await get_stream_url(video_id, codec=codec, prefer_alternate=prefer_alternate)
+        if result and result.get("url"):
             try:
                 await update_stream_cache(video_id, result, codec=codec)
             except Exception as e:
@@ -166,7 +206,10 @@ async def _extract_and_cache_singleflight(video_id: str, codec: str = "auto") ->
     task = asyncio.create_task(_worker())
     _inflight_extractions[cache_id] = task
     try:
-        return await asyncio.shield(task)
+        return await asyncio.wait_for(asyncio.shield(task), timeout=EXTRACTION_TIMEOUT_SECONDS)
+    except asyncio.TimeoutError:
+        logger.warning(f"⏱️ Stream extraction timed out after {EXTRACTION_TIMEOUT_SECONDS}s for {cache_id}")
+        return None
     finally:
         if _inflight_extractions.get(cache_id) is task:
             _inflight_extractions.pop(cache_id, None)
@@ -178,7 +221,9 @@ async def get_cached_stream_info(
     codec: str = "auto",
 ) -> Optional[dict]:
     """Return cached or freshly extracted stream info dict (deduplicated across concurrent callers)."""
-    if not force_refresh:
+    if force_refresh:
+        stream_l1_cache.delete(_stream_cache_key(video_id, codec))
+    else:
         cached = await get_cached_stream_meta(video_id, codec=codec)
         if cached and cached.get("stream_url"):
             logger.debug(f"📦 Stream cache hit: {video_id} ({codec})")
@@ -194,7 +239,7 @@ async def get_cached_stream_info(
                 "http_headers": cached.get("http_headers") or {},
             }
 
-    return await _extract_and_cache_singleflight(video_id, codec=codec)
+    return await _extract_and_cache_singleflight(video_id, codec=codec, prefer_alternate=force_refresh)
 
 
 async def get_cached_stream_url(video_id: str, force_refresh: bool = False, codec: str = "auto") -> str | None:

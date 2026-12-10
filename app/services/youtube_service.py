@@ -366,13 +366,15 @@ STREAM_OPTS = {
     "format": "ba[acodec^=opus]/ba[ext=m4a][acodec^=mp4a]/ba[acodec!=none]/bestaudio/ba/b/18/best",
     "extractor_args": {
         "youtube": {
-            "player_client": ["visionos", "default"],
+            "player_client": ["visionos"],
         }
     },
     "ignoreerrors": False,
     "ignore_no_formats_error": True,
     "no_color": True,
-    "socket_timeout": 15,
+    "socket_timeout": 5,
+    "retries": 0,
+    "extractor_retries": 1,
 }
 
 
@@ -381,13 +383,13 @@ def get_stream_opts(codec: str = "auto") -> dict:
     codec_norm = (codec or "auto").lower().strip()
     if codec_norm == "opus":
         fmt = "ba[acodec^=opus]/ba[ext=webm]/ba[acodec!=none]/bestaudio/ba/b/18/best"
-        clients = ["visionos", "tv_simply", "default"]
+        clients = ["visionos"]
     elif codec_norm == "aac":
         fmt = "ba[ext=m4a][acodec^=mp4a]/ba[ext=m4a]/ba[acodec!=none]/bestaudio/ba/b/18/best"
-        clients = ["visionos", "ios", "default"]
+        clients = ["visionos"]
     else:
         fmt = STREAM_OPTS["format"]
-        clients = ["visionos", "tv_simply", "default"]
+        clients = ["visionos"]
     opts = dict(STREAM_OPTS)
     opts["format"] = fmt
     opts["extractor_args"] = {"youtube": {"player_client": clients}}
@@ -987,9 +989,15 @@ async def get_video_info(video_id: str) -> Optional[dict]:
     return result
 
 
-async def get_stream_url(video_id: str, codec: str = "auto") -> Optional[dict]:
+async def get_stream_url(
+    video_id: str,
+    codec: str = "auto",
+    prefer_alternate: bool = False,
+) -> Optional[dict]:
     """
     Extract the direct audio stream URL for a YouTube video using device-aware codec preference.
+    Races fast yt-dlp (visionos) and pytubefix (ANDROID_VR/IOS) in parallel with bounded timeouts
+    so cloud deployments resolve in ~0.5-2s instead of hanging on sequential retries.
     """
     codec_norm = (codec or "auto").lower().strip()
     if codec_norm not in ("opus", "aac", "auto"):
@@ -1143,42 +1151,81 @@ async def get_stream_url(video_id: str, codec: str = "auto") -> Optional[dict]:
                 logger.debug(f"pytubefix fallback ({client}) failed for {video_id}: {e}")
         return None
 
-    def _extract():
+    def _extract_ytdlp_primary() -> Optional[dict]:
+        url = f"https://www.youtube.com/watch?v={video_id}"
+        try:
+            return _extract_with_opts(url, get_stream_opts(codec_norm))
+        except Exception as e:
+            logger.debug(f"Primary yt-dlp extraction failed for {video_id} ({codec_norm}): {e}")
+            return None
+
+    def _extract_ytdlp_fallback() -> Optional[dict]:
         url = f"https://www.youtube.com/watch?v={video_id}"
         js_opts = _base_ytdlp_js_opts()
-        primary_opts = get_stream_opts(codec_norm)
-        fallback_tv_safari = {
-            **dict(STREAM_OPTS),
-            **js_opts,
-            "format": "bestaudio/best",
-            "extractor_args": {"youtube": {"player_client": ["tv_simply", "web_safari", "mweb"]}},
-        }
         fallback_default = {
             **{k: v for k, v in STREAM_OPTS.items() if k != "extractor_args"},
             **js_opts,
             "format": "bestaudio/best",
         }
-        last_err = None
-        for idx, opts in enumerate((primary_opts, fallback_tv_safari, fallback_default)):
-            try:
-                extracted = _extract_with_opts(url, opts)
-                if extracted:
-                    return extracted
-            except Exception as e:
-                last_err = e
-                logger.debug(f"Stream extraction attempt {idx + 1} failed for {video_id} ({codec_norm}): {e}")
+        try:
+            return _extract_with_opts(url, fallback_default)
+        except Exception as e:
+            logger.debug(f"Fallback yt-dlp extraction failed for {video_id} ({codec_norm}): {e}")
+            return None
 
-        # Secondary engine fallback: pytubefix
-        pt_result = _extract_with_pytubefix(url)
-        if pt_result:
-            return pt_result
-
-        if last_err is not None:
-            logger.error(f"Stream extraction error for {video_id} ({codec_norm}): {last_err}")
-        return None
+    def _extract_pytubefix_only() -> Optional[dict]:
+        return _extract_with_pytubefix(f"https://www.youtube.com/watch?v={video_id}")
 
     loop = asyncio.get_running_loop()
-    result = await loop.run_in_executor(_ytdlp_executor, _extract)
+    result: Optional[dict] = None
+
+    ytdlp_task = loop.run_in_executor(_ytdlp_executor, _extract_ytdlp_primary)
+    pt_task = loop.run_in_executor(_ytdlp_executor, _extract_pytubefix_only)
+
+    try:
+        if prefer_alternate:
+            # On 403 recovery, prefer pytubefix (ANDROID_VR/IOS) first, fallback to yt-dlp
+            done, pending = await asyncio.wait({pt_task, ytdlp_task}, timeout=6.0, return_when=asyncio.FIRST_COMPLETED)
+            if pt_task in done:
+                result = pt_task.result()
+            if not result and ytdlp_task in done:
+                result = ytdlp_task.result()
+            if not result and pending:
+                done2, _ = await asyncio.wait(pending, timeout=3.0)
+                for t in done2:
+                    if t.result():
+                        result = t.result()
+                        break
+        else:
+            # Race fast yt-dlp (visionos) vs pytubefix; wait briefly for yt-dlp if pytubefix wins first
+            done, pending = await asyncio.wait({ytdlp_task, pt_task}, timeout=6.0, return_when=asyncio.FIRST_COMPLETED)
+            if ytdlp_task in done and ytdlp_task.result():
+                result = ytdlp_task.result()
+            elif pt_task in done and pt_task.result():
+                # Give yt-dlp a short 1.5s grace window for direct progressive stream; otherwise take pytubefix immediately
+                if ytdlp_task in pending:
+                    done_grace, _ = await asyncio.wait({ytdlp_task}, timeout=1.5)
+                    if ytdlp_task in done_grace and ytdlp_task.result():
+                        result = ytdlp_task.result()
+                if not result:
+                    result = pt_task.result()
+            elif pending:
+                done2, _ = await asyncio.wait(pending, timeout=4.0)
+                for t in done2:
+                    if t.result():
+                        result = t.result()
+                        break
+    except Exception as e:
+        logger.debug(f"Parallel stream extraction note for {video_id}: {e}")
+
+    if not result:
+        try:
+            result = await asyncio.wait_for(
+                loop.run_in_executor(_ytdlp_executor, _extract_ytdlp_fallback),
+                timeout=5.0,
+            )
+        except Exception as e:
+            logger.debug(f"Default yt-dlp fallback skipped/timed out for {video_id}: {e}")
 
     if result:
         logger.info(

@@ -482,12 +482,11 @@ async def _resolve_and_download_source(
         return
 
     if track_id.startswith("ext_"):
-        if db is None:
-            raise RuntimeError("Database unavailable for extracted track lookup")
-        cached = await db.stream_cache.find_one({"_id": track_id})
-        if not cached or not cached.get("stream_url"):
+        from app.services.extractor_service import resolve_extracted_stream
+        resolved = await resolve_extracted_stream(track_id)
+        if not resolved or not resolved.get("url"):
             raise RuntimeError("Extracted audio stream expired or not found")
-        await _download_url_to_file(cached["stream_url"], dest_path)
+        await _download_url_to_file(resolved["url"], dest_path, headers=resolved.get("http_headers") or {})
         return
 
     resolved_video_id = track_id

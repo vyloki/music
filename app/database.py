@@ -51,6 +51,11 @@ class Database:
             # Users collection
             ("users", "email", {"unique": True}),
             ("users", "username", {"unique": True}),
+            ("users", "pair_code", {"unique": True, "sparse": True}),
+
+            # Pair requests & notifications
+            ("pair_requests", [("to_user_id", 1), ("status", 1), ("created_at", -1)], {}),
+            ("pair_requests", [("from_user_id", 1), ("to_user_id", 1)], {}),
 
             # Playlists collection
             ("playlists", "user_id", {}),

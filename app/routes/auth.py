@@ -35,10 +35,56 @@ from app.utils.db import to_object_id
 from datetime import datetime, timezone
 import asyncio
 import logging
+import secrets
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/auth", tags=["Authentication"])
+
+
+async def generate_unique_pair_code(db) -> str:
+    """Generate a unique 6-digit numeric pair ID for a user account."""
+    for _ in range(25):
+        candidate = f"{secrets.randbelow(900000) + 100000}"
+        if db is None:
+            return candidate
+        try:
+            existing = await db.users.find_one({"pair_code": candidate}, {"_id": 1})
+            if not existing:
+                return candidate
+        except Exception:
+            return candidate
+    return f"{secrets.randbelow(900000) + 100000}"
+
+
+async def ensure_user_pair_code(db, user: dict) -> dict:
+    """Lazily assign a unique 6-digit pair_code if an existing user lacks one."""
+    if not user or user.get("pair_code"):
+        return user
+    if db is None:
+        user["pair_code"] = f"{secrets.randbelow(900000) + 100000}"
+        return user
+    user_oid = to_object_id(str(user.get("_id")), "user_id")
+    for _ in range(10):
+        candidate = await generate_unique_pair_code(db)
+        try:
+            updated = await db.users.find_one_and_update(
+                {"_id": user_oid, "$or": [{"pair_code": {"$exists": False}}, {"pair_code": None}, {"pair_code": ""}]},
+                {"$set": {"pair_code": candidate}},
+                return_document=ReturnDocument.AFTER,
+            )
+            if updated:
+                updated["_id"] = str(updated["_id"])
+                return updated
+            existing = await db.users.find_one({"_id": user_oid}, {"password_hash": 0})
+            if existing and existing.get("pair_code"):
+                existing["_id"] = str(existing["_id"])
+                return existing
+        except DuplicateKeyError:
+            continue
+        except Exception:
+            return user
+    return user
 
 
 def user_to_response(user: dict) -> UserResponse:
@@ -50,6 +96,7 @@ def user_to_response(user: dict) -> UserResponse:
         display_name=user.get("display_name"),
         avatar_url=user.get("avatar_url"),
         created_at=user.get("created_at"),
+        pair_code=user.get("pair_code"),
         liked_tracks=user.get("liked_tracks", []),
         settings=user.get("settings", {
             "theme": "sand",
@@ -101,14 +148,17 @@ async def register(data: UserRegister, db=Depends(get_db)):
     # Hash password asynchronously
     password_hash = await hash_password_async(data.password)
 
-    # Create user document
+    # Create user document with unique 6-digit pair code
     now = datetime.now(timezone.utc)
+    pair_code = await generate_unique_pair_code(db)
     user_doc = {
         "username": data.username,
         "email": data.email,
         "password_hash": password_hash,
         "display_name": data.display_name or data.username,
         "avatar_url": None,
+        "pair_code": pair_code,
+        "pairs": [],
         "created_at": now,
         "updated_at": now,
         "liked_tracks": [],
@@ -179,6 +229,8 @@ async def login(data: UserLogin, db=Depends(get_db)):
         )
 
     logger.info(f"✅ User logged in: {user['username']}")
+
+    user = await ensure_user_pair_code(db, user)
 
     # Generate tokens
     user_id = str(user["_id"])
@@ -253,6 +305,7 @@ async def refresh_token(data: RefreshTokenRequest, db=Depends(get_db)):
             logger.debug(f"Revoke token note: {e}")
 
     # Generate new tokens
+    user = await ensure_user_pair_code(db, user)
     new_access_token = create_access_token(
         str(user["_id"]),
         user["username"]
@@ -299,11 +352,12 @@ async def logout(data: Optional[RefreshTokenRequest] = None, db=Depends(get_db))
     response_model=UserResponse,
     summary="Get current user profile"
 )
-async def get_me(user: dict = Depends(get_current_user)):
+async def get_me(user: dict = Depends(get_current_user), db=Depends(get_db)):
     """
     Get the profile of the currently authenticated user.
     Requires a valid JWT access token.
     """
+    user = await ensure_user_pair_code(db, user)
     return user_to_response(user)
 
 

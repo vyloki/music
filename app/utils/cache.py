@@ -77,4 +77,5 @@ trending_l1_cache = TTLCache(maxsize=100, default_ttl=3600.0)
 provider_search_cache = TTLCache(maxsize=300, default_ttl=120.0)
 provider_stream_cache = TTLCache(maxsize=500, default_ttl=600.0)
 musickit_token_cache = TTLCache(maxsize=4, default_ttl=43200.0)
+stream_l1_cache = TTLCache(maxsize=500, default_ttl=1800.0)
 
