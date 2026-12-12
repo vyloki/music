@@ -6,9 +6,10 @@ deduplication, URL expiry parsing, and recovery.
 
 import asyncio
 import logging
+import time
 import urllib.parse
 from datetime import datetime, timedelta, timezone
-from typing import Dict, Optional
+from typing import Dict, List, Optional
 
 from app.database import database
 from app.services.youtube_service import get_stream_url
@@ -18,10 +19,49 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_STREAM_TTL = timedelta(hours=4)
 EXTRACTION_TIMEOUT_SECONDS = 12.0
+PREWARM_CONCURRENCY = 3
+PROXY_DEGRADED_WINDOW_SECONDS = 180.0
+PROXY_FAILURE_THRESHOLD = 2
 
 # In-flight extraction deduplication so concurrent /info and /stream requests
 # share one yt-dlp extraction instead of running twice.
 _inflight_extractions: Dict[str, asyncio.Task] = {}
+_prewarm_semaphore: Optional[asyncio.Semaphore] = None
+_proxy_failure_count: int = 0
+_proxy_last_failure_ts: float = 0.0
+
+
+def _get_prewarm_semaphore() -> asyncio.Semaphore:
+    global _prewarm_semaphore
+    if _prewarm_semaphore is None:
+        _prewarm_semaphore = asyncio.Semaphore(PREWARM_CONCURRENCY)
+    return _prewarm_semaphore
+
+
+def record_stream_proxy_success() -> None:
+    """Reset consecutive proxy failure tracking after a healthy upstream stream."""
+    global _proxy_failure_count, _proxy_last_failure_ts
+    _proxy_failure_count = 0
+    _proxy_last_failure_ts = 0.0
+
+
+def record_stream_proxy_failure() -> None:
+    """Record an upstream extraction or streaming failure for cloud degradation telemetry."""
+    global _proxy_failure_count, _proxy_last_failure_ts
+    now = time.monotonic()
+    if _proxy_last_failure_ts and (now - _proxy_last_failure_ts) > PROXY_DEGRADED_WINDOW_SECONDS:
+        _proxy_failure_count = 0
+    _proxy_failure_count += 1
+    _proxy_last_failure_ts = now
+
+
+def is_proxy_degraded() -> bool:
+    """Return True when recent upstream extractions/streams repeatedly failed (e.g. datacenter IP block)."""
+    if _proxy_failure_count < PROXY_FAILURE_THRESHOLD or not _proxy_last_failure_ts:
+        return False
+    if (time.monotonic() - _proxy_last_failure_ts) > PROXY_DEGRADED_WINDOW_SECONDS:
+        return False
+    return True
 
 
 def _stream_cache_key(video_id: str, codec: str = "auto") -> str:
@@ -197,10 +237,13 @@ async def _extract_and_cache_singleflight(
     async def _worker() -> Optional[dict]:
         result = await get_stream_url(video_id, codec=codec, prefer_alternate=prefer_alternate)
         if result and result.get("url"):
+            record_stream_proxy_success()
             try:
                 await update_stream_cache(video_id, result, codec=codec)
             except Exception as e:
                 logger.debug(f"Cache update skipped for {cache_id}: {e}")
+        else:
+            record_stream_proxy_failure()
         return result
 
     task = asyncio.create_task(_worker())
@@ -252,3 +295,55 @@ async def get_cached_stream_url(video_id: str, force_refresh: bool = False, code
         logger.error(f"❌ Failed to extract stream URL for {video_id} ({codec})")
         return None
     return info["url"]
+
+
+async def persist_stream_size(video_id: str, codec: str, total_size: int) -> None:
+    """Persist discovered upstream Content-Length in MongoDB without blocking stream response."""
+    db = database.db
+    if db is None or not total_size:
+        return
+    cache_id = _stream_cache_key(video_id, codec)
+    cached = stream_l1_cache.get(cache_id)
+    if isinstance(cached, dict):
+        cached["content_length"] = int(total_size)
+        cached["filesize"] = int(total_size)
+    await db.stream_cache.update_one(
+        {"_id": cache_id},
+        {"$set": {"content_length": int(total_size), "filesize": int(total_size)}},
+    )
+
+
+async def prewarm_stream_candidates(video_ids: List[str], codec: str = "auto") -> Dict[str, object]:
+    """Identify cached vs uncached tracks and pre-extract missing ones under bounded concurrency."""
+    from app.tasks import run_background
+
+    codec_norm = (codec or "auto").lower().strip()
+    if codec_norm not in ("opus", "aac", "auto"):
+        codec_norm = "auto"
+
+    cached_ids: List[str] = []
+    queued_ids: List[str] = []
+
+    async def _warm_one(vid: str) -> None:
+        async with _get_prewarm_semaphore():
+            await get_cached_stream_info(vid, codec=codec_norm)
+
+    for vid in video_ids:
+        meta = await get_cached_stream_meta(vid, codec=codec_norm)
+        if meta and meta.get("stream_url"):
+            cached_ids.append(vid)
+            continue
+        cache_key = _stream_cache_key(vid, codec_norm)
+        inflight = _inflight_extractions.get(cache_key)
+        if inflight is not None and not inflight.done():
+            queued_ids.append(vid)
+            continue
+        if len(queued_ids) < 5:
+            queued_ids.append(vid)
+            await run_background(_warm_one, vid)
+
+    return {
+        "cached": cached_ids,
+        "queued": queued_ids,
+        "proxy_degraded": is_proxy_degraded(),
+    }

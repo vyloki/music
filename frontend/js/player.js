@@ -249,7 +249,11 @@ const Player = {
     _siugState: null,
     _siugAppliedPhase: null,
     _siugPrewarmedIds: new Set(),
+    _prewarmedStreamIds: new Set(),
     _prebufferedTrackId: null,
+    _nextShuffledIndex: -1,
+    _proxyDegradedUntil: 0,
+    _proxyFailureCount: 0,
     _supportsOpusWebm: false,
     _supportsAlac: false,
     currentTrack: null,
@@ -1643,14 +1647,21 @@ const Player = {
             return;
         }
 
+        const isYouTubeTrack = !track.isLocal && track.video_id && !track.video_id.startsWith('ext_') && !/^(sub_|jf_|plex_)/.test(track.video_id);
+        if (isYouTubeTrack && !this.siugEnabled && this._isProxyDegraded() && YTBridge.isReady) {
+            this._fastRouteToYT(track, prevTrackId);
+            return;
+        }
+
         // Safely pause prior playback before assigning new src to eliminate WebKit AbortError
         try {
             this.audio.pause();
         } catch (e) {}
         this.audio.src = streamSrc;
 
-        // Fail over automatically if upstream audio takes too long (> 8s) on cloud deployments
+        // Fail over automatically if upstream audio takes too long on cloud deployments
         if (!track.isLocal && track.video_id && !track.video_id.startsWith('ext_')) {
+            const watchdogMs = this._proxyFailureCount > 0 ? 2500 : 4500;
             this._streamWatchdogTimer = setTimeout(() => {
                 this._streamWatchdogTimer = null;
                 if (
@@ -1660,15 +1671,21 @@ const Player = {
                     !this.audio.paused &&
                     this.audio.readyState < 2
                 ) {
-                    console.warn('Audio stream start timed out (>8s), switching to YouTube Audio Engine');
+                    console.warn(`Audio stream start timed out (>${watchdogMs}ms), switching to YouTube Audio Engine`);
+                    if (isYouTubeTrack) {
+                        this._recordProxyFailure(true);
+                    }
                     this.playViaYTBridge(track, prevTrackId);
                 }
-            }, 8000);
+            }, watchdogMs);
         }
 
         const onPlaybackStarted = () => {
             if (this.currentTrack?.video_id !== trackId) return;
             this._clearStreamWatchdog();
+            if (isYouTubeTrack) {
+                this._recordProxySuccess();
+            }
             if (typeof AudioDSP !== 'undefined' && AudioDSP.ctx && AudioDSP.ctx.state === 'suspended') {
                 AudioDSP.ctx.resume().catch(() => {});
             }
@@ -1677,6 +1694,7 @@ const Player = {
             this.startPrecisionSyncLoop();
             this.postPlayTracking(track, prevTrackId);
             this.checkAndPrefetchRadio(track);
+            this.prebufferNextTrack();
             this._currentLoadingId = null;
             if (this.siugEnabled) {
                 this.startSiugPreparation(track);
@@ -1689,6 +1707,9 @@ const Player = {
             this._currentLoadingId = null;
             console.warn('Native audio stream error, falling back to YouTube Audio Engine:', error);
             if (!track.isLocal && track.video_id && !track.video_id.startsWith('ext_')) {
+                if (isYouTubeTrack) {
+                    this._recordProxyFailure(false);
+                }
                 this.playViaYTBridge(track, prevTrackId);
             } else {
                 this.isPlaying = false;
@@ -1750,6 +1771,53 @@ const Player = {
         }
     },
 
+    _isProxyDegraded() {
+        return Boolean(this._proxyDegradedUntil && Date.now() < this._proxyDegradedUntil);
+    },
+
+    _recordProxySuccess() {
+        this._proxyFailureCount = 0;
+        this._proxyDegradedUntil = 0;
+    },
+
+    _recordProxyFailure(immediateDegrade = false) {
+        this._proxyFailureCount = (this._proxyFailureCount || 0) + 1;
+        if (immediateDegrade || this._proxyFailureCount >= 2) {
+            // Fast-path YTBridge for 5 minutes on cloud IPs where YouTube blocks backend extraction
+            this._proxyDegradedUntil = Date.now() + 5 * 60 * 1000;
+        }
+    },
+
+    prewarmStreams(tracksOrIds) {
+        if (!Array.isArray(tracksOrIds) || tracksOrIds.length === 0) return;
+        if (this._isProxyDegraded() || typeof API === 'undefined') return;
+        const ids = [];
+        for (const item of tracksOrIds) {
+            if (!item) continue;
+            if (typeof item === 'object' && item.isLocal) continue;
+            const rawId = typeof item === 'string' ? item : (item.video_id || item.id);
+            if (!rawId || typeof rawId !== 'string') continue;
+            if (/^(am_|ext_|sub_|jf_|plex_)/.test(rawId)) continue;
+            if (this._prewarmedStreamIds.has(rawId)) continue;
+            this._prewarmedStreamIds.add(rawId);
+            if (this._prewarmedStreamIds.size > 200) {
+                const first = this._prewarmedStreamIds.values().next().value;
+                this._prewarmedStreamIds.delete(first);
+            }
+            ids.push(rawId);
+            if (ids.length >= 5) break;
+        }
+        if (ids.length === 0) return;
+        API.post('/api/stream/prewarm', {
+            video_ids: ids,
+            codec: this.getPreferredStreamCodec(),
+        }).then((res) => {
+            if (res && res.proxy_degraded) {
+                this._recordProxyFailure(true);
+            }
+        }).catch(() => {});
+    },
+
     unlockAudioFromUserGesture() {
         this._unlocked = true;
         this.ensureYTBridge();
@@ -1796,6 +1864,10 @@ const Player = {
         if (this.siugEnabled) {
             this.startSiugPreparation(track);
         }
+    },
+
+    _fastRouteToYT(track, prevTrackId) {
+        this.playViaYTBridge(track, prevTrackId);
     },
 
     postPlayTracking(track, prevTrackId) {
@@ -2185,27 +2257,40 @@ const Player = {
         }
 
         if (this.shuffleEnabled && this.queue.length > 1) {
-            let randomIndex;
-            do {
-                randomIndex = Math.floor(Math.random() * this.queue.length);
-            } while (randomIndex === this.queueIndex && this.queue.length > 1);
-            this.queueIndex = randomIndex;
-            this.play(this.queue[this.queueIndex]);
-            this.checkAndPrefetchRadio(this.queue[this.queueIndex]);
+            const nextIdx = this._getUpcomingQueueIndex(true);
+            const nextTrack = nextIdx >= 0 ? this.queue[nextIdx] : null;
+            this._nextShuffledIndex = -1;
+            if (nextTrack && this._activatePrebufferedDeck(nextIdx, nextTrack)) {
+                return;
+            }
+            if (nextTrack) {
+                this.queueIndex = nextIdx;
+                this.play(nextTrack);
+                this.checkAndPrefetchRadio(nextTrack);
+            }
             return;
         }
 
         // Advance in current queue if tracks exist
         if (this.queueIndex + 1 < this.queue.length) {
-            this.queueIndex++;
-            this.play(this.queue[this.queueIndex]);
-            this.checkAndPrefetchRadio(this.queue[this.queueIndex]);
+            const nextIdx = this.queueIndex + 1;
+            const nextTrack = this.queue[nextIdx];
+            if (this._activatePrebufferedDeck(nextIdx, nextTrack)) {
+                return;
+            }
+            this.queueIndex = nextIdx;
+            this.play(nextTrack);
+            this.checkAndPrefetchRadio(nextTrack);
             return;
         }
 
         if (this.repeatMode === 'all' && this.queue.length > 0) {
+            const nextTrack = this.queue[0];
+            if (this._activatePrebufferedDeck(0, nextTrack)) {
+                return;
+            }
             this.queueIndex = 0;
-            this.play(this.queue[0]);
+            this.play(nextTrack);
             return;
         }
 
@@ -2445,6 +2530,9 @@ const Player = {
                 if (newTracks.length > 0) {
                     this.queue.push(...newTracks);
                     this.renderQueue();
+                    if (this.isPlaying) {
+                        this.prebufferNextTrack();
+                    }
                     console.info(`✨ Auto-queued ${newTracks.length} similar tracks for continuous play.`);
                 }
             }
@@ -2510,9 +2598,17 @@ const Player = {
             };
         });
         this.queueIndex = startIndex;
+        this._nextShuffledIndex = -1;
         this.renderQueue();
         if (this.queue[startIndex]) {
             this.checkAndPrefetchRadio(this.queue[startIndex]);
+        }
+        const upcoming = this.queue.slice(startIndex + 1, startIndex + 4);
+        if (upcoming.length > 0) {
+            this.prewarmStreams(upcoming);
+        }
+        if (this.isPlaying) {
+            this.prebufferNextTrack();
         }
     },
 
@@ -2710,8 +2806,12 @@ const Player = {
 
     toggleShuffle() {
         this.shuffleEnabled = !this.shuffleEnabled;
+        this._nextShuffledIndex = -1;
         this.elements.shuffleBtn?.classList.toggle('active', this.shuffleEnabled);
         showToast(this.shuffleEnabled ? 'Shuffle on' : 'Shuffle off', 'info');
+        if (this.isPlaying) {
+            this.prebufferNextTrack();
+        }
     },
 
     toggleRepeat() {
@@ -2887,17 +2987,48 @@ const Player = {
         this.updatePositionState();
     },
 
+    _getUpcomingQueueIndex(ensureShufflePick = true) {
+        if (this.repeatMode === 'one' || this.queue.length === 0) return -1;
+        if (this.shuffleEnabled && this.queue.length > 1) {
+            if (
+                this._nextShuffledIndex >= 0 &&
+                this._nextShuffledIndex < this.queue.length &&
+                this._nextShuffledIndex !== this.queueIndex
+            ) {
+                return this._nextShuffledIndex;
+            }
+            if (!ensureShufflePick) return -1;
+            let randomIndex;
+            do {
+                randomIndex = Math.floor(Math.random() * this.queue.length);
+            } while (randomIndex === this.queueIndex && this.queue.length > 1);
+            this._nextShuffledIndex = randomIndex;
+            return randomIndex;
+        }
+        if (this.queueIndex + 1 < this.queue.length) {
+            return this.queueIndex + 1;
+        }
+        if (this.repeatMode === 'all' && this.queue.length > 0) {
+            return 0;
+        }
+        return -1;
+    },
+
     async prebufferNextTrack() {
         if (typeof Providers !== 'undefined' && Providers.gaplessEnabled === false) return;
-        if (!this._standbyAudio || this.shuffleEnabled || this.activeEngine !== 'audio') return;
-        const nextIdx = this.queueIndex + 1 < this.queue.length
-            ? this.queueIndex + 1
-            : (this.repeatMode === 'all' && this.queue.length > 0 ? 0 : -1);
+        const nextIdx = this._getUpcomingQueueIndex(true);
         if (nextIdx < 0) return;
 
         const nextTrack = this.queue[nextIdx];
         const nextId = nextTrack?.id || nextTrack?.video_id;
-        if (!nextId || nextId.startsWith('am_') || this._prebufferedTrackId === nextId) return;
+        if (!nextId || nextId.startsWith('am_')) return;
+
+        // Even when playing via YTBridge, keep upcoming queue warm on backend unless proxy is degraded
+        if (this.activeEngine !== 'audio') {
+            this.prewarmStreams([nextTrack]);
+            return;
+        }
+        if (!this._standbyAudio || this._prebufferedTrackId === nextId) return;
 
         this._prebufferedTrackId = nextId;
         try {
@@ -2911,6 +3042,75 @@ const Player = {
         } catch (e) {
             this._prebufferedTrackId = null;
         }
+    },
+
+    _activatePrebufferedDeck(nextIdx, nextTrack) {
+        if (!nextTrack || this._forwardHistory.length > 0 || this.activeEngine !== 'audio') return false;
+        const nextId = nextTrack.id || nextTrack.video_id;
+        if (!nextId || this._prebufferedTrackId !== nextId) return false;
+        if (!this._standbyAudio || this._standbyAudio.readyState < 2) return false;
+
+        this._clearStreamWatchdog();
+        const oldDeck = this.audio;
+        this.audio = this._standbyAudio;
+        this._standbyAudio = oldDeck;
+        this._prebufferedTrackId = null;
+        this._nextShuffledIndex = -1;
+
+        try {
+            oldDeck.pause();
+            oldDeck.removeAttribute('src');
+        } catch (e) {}
+
+        const prevTrack = this.currentTrack;
+        const prevTrackId = prevTrack?.video_id;
+        if (prevTrack && prevTrackId && prevTrackId !== nextId) {
+            const top = this._playHistory[this._playHistory.length - 1];
+            if (!top || top.track?.video_id !== prevTrackId) {
+                this._playHistory.push({
+                    track: { ...prevTrack },
+                    queueIndex: this.queueIndex,
+                });
+                if (this._playHistory.length > 50) {
+                    this._playHistory.shift();
+                }
+            }
+        }
+        if (this._langFetchTimer) {
+            clearTimeout(this._langFetchTimer);
+            this._langFetchTimer = null;
+        }
+        this.currentLanguageVersions = [];
+        this.renderLangSwitcher([], '', nextTrack);
+
+        this.queueIndex = nextIdx;
+        nextTrack.video_id = nextId;
+        nextTrack.id = nextId;
+        this.currentTrack = nextTrack;
+        this.audio.volume = this.volume / 100;
+        this.updateTrackUI(nextTrack);
+        this.updateMediaSession(nextTrack);
+        this.updateQualityBadge(nextTrack);
+        this.renderQueue();
+
+        if (typeof AudioDSP !== 'undefined' && AudioDSP.ctx && AudioDSP.ctx.state === 'suspended') {
+            AudioDSP.ctx.resume().catch(() => {});
+        }
+
+        this.audio.play().then(() => {
+            this.isPlaying = true;
+            this.onPlayState(true);
+            this.startPrecisionSyncLoop();
+            this.postPlayTracking(nextTrack, prevTrackId);
+            this.checkAndPrefetchRadio(nextTrack);
+            this.prebufferNextTrack();
+            if (this.siugEnabled) {
+                this.startSiugPreparation(nextTrack);
+            }
+        }).catch(() => {
+            this.play(nextTrack);
+        });
+        return true;
     },
 
     async updateQualityBadge(track) {
@@ -2962,75 +3162,11 @@ const Player = {
             return;
         }
 
-        const nextIdx = this.queueIndex + 1 < this.queue.length
-            ? this.queueIndex + 1
-            : (this.repeatMode === 'all' && this.queue.length > 0 ? 0 : -1);
+        const nextIdx = this._getUpcomingQueueIndex(true);
         const nextTrack = nextIdx >= 0 ? this.queue[nextIdx] : null;
-        const nextId = nextTrack?.id || nextTrack?.video_id;
+        this._nextShuffledIndex = -1;
 
-        if (
-            this._forwardHistory.length === 0 &&
-            !this.shuffleEnabled &&
-            this.activeEngine === 'audio' &&
-            nextTrack &&
-            nextId &&
-            this._prebufferedTrackId === nextId &&
-            this._standbyAudio &&
-            this._standbyAudio.readyState >= 3
-        ) {
-            const oldDeck = this.audio;
-            this.audio = this._standbyAudio;
-            this._standbyAudio = oldDeck;
-            this._prebufferedTrackId = null;
-
-            try {
-                oldDeck.pause();
-                oldDeck.removeAttribute('src');
-            } catch (e) {}
-
-            const prevTrack = this.currentTrack;
-            const prevTrackId = prevTrack?.video_id;
-            if (prevTrack && prevTrackId && prevTrackId !== nextId) {
-                const top = this._playHistory[this._playHistory.length - 1];
-                if (!top || top.track?.video_id !== prevTrackId) {
-                    this._playHistory.push({
-                        track: { ...prevTrack },
-                        queueIndex: this.queueIndex,
-                    });
-                    if (this._playHistory.length > 50) {
-                        this._playHistory.shift();
-                    }
-                }
-            }
-            if (this._langFetchTimer) {
-                clearTimeout(this._langFetchTimer);
-                this._langFetchTimer = null;
-            }
-            this.currentLanguageVersions = [];
-            this.renderLangSwitcher([], '', nextTrack);
-
-            this.queueIndex = nextIdx;
-            nextTrack.video_id = nextId;
-            nextTrack.id = nextId;
-            this.currentTrack = nextTrack;
-            this.audio.volume = this.volume / 100;
-            this.updateTrackUI(nextTrack);
-            this.updateMediaSession(nextTrack);
-            this.updateQualityBadge(nextTrack);
-            this.renderQueue();
-
-            this.audio.play().then(() => {
-                this.isPlaying = true;
-                this.onPlayState(true);
-                this.startPrecisionSyncLoop();
-                this.postPlayTracking(nextTrack, prevTrackId);
-                this.checkAndPrefetchRadio(nextTrack);
-                if (this.siugEnabled) {
-                    this.startSiugPreparation(nextTrack);
-                }
-            }).catch(() => {
-                this.play(nextTrack);
-            });
+        if (nextTrack && this._activatePrebufferedDeck(nextIdx, nextTrack)) {
             return;
         }
 

@@ -40,12 +40,15 @@ class TestHeroScenesEngine(unittest.TestCase):
             'id="hero-scene-img"',
             '<span id="greeting-time">Good day</span>',
             "Discover and play your favorite songs worldwide",
-            'id="mood-scene-vignette"',
             'id="for-you-subtitle"',
             'id="pair-scene-vignette"',
         ):
             self.assertIn(token, html)
         for removed in (
+            'id="section-mood"',
+            'id="mood-scene-vignette"',
+            'id="mood-title"',
+            'id="mood-subtitle"',
             'id="hero-listener-eyebrow"',
             'id="hero-scene-caption"',
             'id="hero-mood-cta-text"',
@@ -80,7 +83,6 @@ const domEls = {{
     getAttribute: function(name) {{ return name === 'src' ? this.src : ''; }},
   }},
   'for-you-subtitle': {{ textContent: '' }},
-  'mood-scene-vignette': {{ src: '', alt: '', style: {{}}, getAttribute: function(n) {{ return n === 'src' ? this.src : ''; }} }},
   'pair-scene-vignette': {{ src: '', getAttribute: function(n) {{ return n === 'src' ? this.src : ''; }} }},
 }};
 

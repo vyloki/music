@@ -90,6 +90,7 @@ class Database:
             ("recommendation_cache", "cached_at", {"expireAfterSeconds": 86400}),
             ("song_cache", "cached_at", {"expireAfterSeconds": 86400 * 7}),
             ("lyrics_cache", "cached_at", {"expireAfterSeconds": 86400 * 30}),
+            ("artist_image_cache", "cached_at", {"expireAfterSeconds": 86400 * 30}),
         ]
 
         for coll_name, keys, kwargs in index_definitions:

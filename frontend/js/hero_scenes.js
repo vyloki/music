@@ -435,17 +435,6 @@ const HeroScenes = (function () {
                 : 'Based on your favorite artists & vibes';
         }
 
-        const vignetteImg = document.getElementById('mood-scene-vignette');
-        if (vignetteImg) {
-            const vignetteUrl = `/static/assets/hero/scenes/${scene.id}-640.webp`;
-            const curVignette = vignetteImg.getAttribute('src') || '';
-            if (!curVignette || (curVignette !== vignetteUrl && allowSwap)) {
-                vignetteImg.src = vignetteUrl;
-                vignetteImg.style.objectPosition = scene.objectPosition;
-                vignetteImg.alt = scene.label;
-            }
-        }
-
         const pairArtImg = document.getElementById('pair-scene-vignette');
         const pairCard = document.getElementById('pair-drawer-session-card');
         if (pairArtImg && (!pairCard || !pairCard.classList?.contains('hidden'))) {

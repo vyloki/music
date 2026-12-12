@@ -1184,33 +1184,38 @@ async def get_stream_url(
 
     try:
         if prefer_alternate:
-            # On 403 recovery, prefer pytubefix (ANDROID_VR/IOS) first, fallback to yt-dlp
-            done, pending = await asyncio.wait({pt_task, ytdlp_task}, timeout=6.0, return_when=asyncio.FIRST_COMPLETED)
-            if pt_task in done:
-                result = pt_task.result()
-            if not result and ytdlp_task in done:
-                result = ytdlp_task.result()
-            if not result and pending:
-                done2, _ = await asyncio.wait(pending, timeout=3.0)
-                for t in done2:
-                    if t.result():
-                        result = t.result()
-                        break
-        else:
-            # Race fast yt-dlp (visionos) vs pytubefix; wait briefly for yt-dlp if pytubefix wins first
-            done, pending = await asyncio.wait({ytdlp_task, pt_task}, timeout=6.0, return_when=asyncio.FIRST_COMPLETED)
+            # On 403 recovery, prefer yt-dlp (full progressive range support) first, fallback to pytubefix
+            done, pending = await asyncio.wait({ytdlp_task, pt_task}, timeout=4.5, return_when=asyncio.FIRST_COMPLETED)
             if ytdlp_task in done and ytdlp_task.result():
                 result = ytdlp_task.result()
             elif pt_task in done and pt_task.result():
-                # Give yt-dlp a short 1.5s grace window for direct progressive stream; otherwise take pytubefix immediately
                 if ytdlp_task in pending:
-                    done_grace, _ = await asyncio.wait({ytdlp_task}, timeout=1.5)
+                    done_grace, _ = await asyncio.wait({ytdlp_task}, timeout=2.5)
                     if ytdlp_task in done_grace and ytdlp_task.result():
                         result = ytdlp_task.result()
                 if not result:
                     result = pt_task.result()
             elif pending:
-                done2, _ = await asyncio.wait(pending, timeout=4.0)
+                done2, _ = await asyncio.wait(pending, timeout=2.5)
+                for t in done2:
+                    if t.result():
+                        result = t.result()
+                        break
+        else:
+            # Race fast yt-dlp (visionos) vs pytubefix; give yt-dlp up to 2.5s when pytubefix finishes first
+            # because yt-dlp yields full progressive range URLs without mid-stream 403 cutoffs.
+            done, pending = await asyncio.wait({ytdlp_task, pt_task}, timeout=4.5, return_when=asyncio.FIRST_COMPLETED)
+            if ytdlp_task in done and ytdlp_task.result():
+                result = ytdlp_task.result()
+            elif pt_task in done and pt_task.result():
+                if ytdlp_task in pending:
+                    done_grace, _ = await asyncio.wait({ytdlp_task}, timeout=2.5)
+                    if ytdlp_task in done_grace and ytdlp_task.result():
+                        result = ytdlp_task.result()
+                if not result:
+                    result = pt_task.result()
+            elif pending:
+                done2, _ = await asyncio.wait(pending, timeout=2.5)
                 for t in done2:
                     if t.result():
                         result = t.result()
@@ -1222,7 +1227,7 @@ async def get_stream_url(
         try:
             result = await asyncio.wait_for(
                 loop.run_in_executor(_ytdlp_executor, _extract_ytdlp_fallback),
-                timeout=5.0,
+                timeout=3.5,
             )
         except Exception as e:
             logger.debug(f"Default yt-dlp fallback skipped/timed out for {video_id}: {e}")

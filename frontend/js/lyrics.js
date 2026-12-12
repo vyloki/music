@@ -488,7 +488,9 @@ const Lyrics = {
                 (track.video_id && /^(sub_|jf_|plex_|am_)/.test(track.video_id))
             );
 
-            const res = await API.get(`/api/lyrics/${track.video_id}?title=${title}&artist=${artist}&movie=${movie}&duration=${duration}&language=${language}&channel=${channel}${isArt ? '&art_track=true' : ''}`);
+            const trackType = encodeURIComponent(track.track_type || '');
+
+            const res = await API.get(`/api/lyrics/${track.video_id}?title=${title}&artist=${artist}&movie=${movie}&duration=${duration}&language=${language}&channel=${channel}${trackType ? `&track_type=${trackType}` : ''}${isArt ? '&art_track=true' : ''}`);
             if (this.currentTrackId !== track.video_id) return;
             loadingEl?.classList.add('hidden');
 
@@ -513,7 +515,10 @@ const Lyrics = {
                 if (contentEl) contentEl.innerHTML = `<div class="lyrics-plain">${escapeHtml(res.plain)}</div>`;
             } else {
                 if (badgeEl) badgeEl.style.display = 'none';
-                if (contentEl) contentEl.innerHTML = `<p class="lyrics-placeholder">No lyrics available for this song</p>`;
+                const emptyMsg = res?.source === 'instrumental'
+                    ? 'Instrumental / BGM — no lyrics available'
+                    : 'No lyrics available for this song';
+                if (contentEl) contentEl.innerHTML = `<p class="lyrics-placeholder">${emptyMsg}</p>`;
             }
         } catch (error) {
             loadingEl?.classList.add('hidden');

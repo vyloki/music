@@ -125,6 +125,9 @@ const Auth = {
                 if (typeof loadHomeRecentlyPlayed === 'function') {
                     await loadHomeRecentlyPlayed(true);
                 }
+                if (typeof loadFeaturedArtists === 'function') {
+                    loadFeaturedArtists();
+                }
                 if (typeof HeroScenes !== 'undefined' && typeof HeroScenes.applySceneToUI === 'function') {
                     HeroScenes.applySceneToUI(undefined, { allowSceneSwap: true });
                 }
@@ -178,6 +181,9 @@ const Auth = {
                 }
                 if (typeof loadHomeRecentlyPlayed === 'function') {
                     await loadHomeRecentlyPlayed(true);
+                }
+                if (typeof loadFeaturedArtists === 'function') {
+                    loadFeaturedArtists();
                 }
                 if (typeof HeroScenes !== 'undefined' && typeof HeroScenes.applySceneToUI === 'function') {
                     HeroScenes.applySceneToUI(undefined, { allowSceneSwap: true });
@@ -285,6 +291,9 @@ const Auth = {
         if (typeof loadHomeRecentlyPlayed === 'function') {
             loadHomeRecentlyPlayed(true);
         }
+        if (typeof loadFeaturedArtists === 'function') {
+            loadFeaturedArtists();
+        }
         if (typeof Library !== 'undefined') {
             Library.playlists = [];
             Library.likedTracks = [];
@@ -352,6 +361,9 @@ const Auth = {
         const uploadedGuestHistory = await this.syncLocalHistoryToCloud();
         if (typeof loadHomeRecentlyPlayed === 'function') {
             await loadHomeRecentlyPlayed(Boolean(uploadedGuestHistory));
+        }
+        if (typeof loadFeaturedArtists === 'function') {
+            loadFeaturedArtists();
         }
     },
 

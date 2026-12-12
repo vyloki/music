@@ -3,15 +3,21 @@ Wave - Stream Routes
 Audio streaming endpoints that proxy YouTube & self-hosted lossless audio through our backend.
 """
 
-from typing import Optional
+from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse, Response
+from pydantic import BaseModel, Field
 from app.services.stream_service import (
     format_quality_label,
     get_cached_stream_info,
     get_cached_stream_meta,
     get_cached_stream_url,
+    persist_stream_size,
+    prewarm_stream_candidates,
+    record_stream_proxy_failure,
+    record_stream_proxy_success,
 )
+from app.tasks import run_background
 from app.services.lossless_provider_service import (
     is_provider_track_id,
     resolve_provider_stream,
@@ -59,6 +65,31 @@ CAST_CORS_HEADERS = {
     "Access-Control-Allow-Headers": "Range, Content-Type, Accept",
     "Access-Control-Expose-Headers": "Content-Range, Accept-Ranges, Content-Length, Content-Type",
 }
+
+
+class StreamPrewarmRequest(BaseModel):
+    video_ids: List[str] = Field(default_factory=list, max_length=8)
+    codec: str = Field(default="auto", max_length=16)
+
+
+@router.post("/prewarm", summary="Pre-warm stream URLs for upcoming tracks")
+async def prewarm_streams_endpoint(body: StreamPrewarmRequest):
+    """Non-blocking endpoint to warm L1/MongoDB stream_cache before the user clicks play."""
+    clean_ids: List[str] = []
+    seen = set()
+    for raw_id in body.video_ids[:8]:
+        vid = (raw_id or "").strip()
+        if not vid or vid in seen:
+            continue
+        if vid.startswith(("am_", "ext_", "sub_", "jf_", "plex_")):
+            continue
+        safe_id = validate_safe_id(vid, "video_id")
+        seen.add(safe_id)
+        clean_ids.append(safe_id)
+
+    if not clean_ids:
+        return {"cached": [], "queued": [], "proxy_degraded": False}
+    return await prewarm_stream_candidates(clean_ids, codec=body.codec)
 
 
 @router.options("/{video_id}", include_in_schema=False)
@@ -206,9 +237,17 @@ async def stream_audio(
 
         cr = probe_resp.headers.get("content-range", "")
         total_int: Optional[int] = None
+        probe_actual_start = req_start
+        probe_actual_end: Optional[int] = None
         if "/" in cr:
             try:
-                total_int = int(cr.split("/")[-1])
+                range_part, total_part = cr.split("/", 1)
+                total_int = int(total_part)
+                if "-" in range_part:
+                    _, span = range_part.strip().split(" ", 1) if " " in range_part.strip() else ("", range_part.strip())
+                    s_p, e_p = span.split("-", 1)
+                    probe_actual_start = int(s_p)
+                    probe_actual_end = int(e_p)
             except ValueError:
                 total_int = None
         if total_int is None and probe_resp.status_code == 200 and "content-length" in probe_resp.headers:
@@ -219,26 +258,28 @@ async def stream_audio(
 
         if not is_provider and total_int and db is not None:
             try:
-                from app.services.stream_service import _stream_cache_key
-                await db.stream_cache.update_one(
-                    {"_id": _stream_cache_key(video_id, codec_norm)},
-                    {"$set": {"content_length": total_int, "filesize": total_int}}
-                )
+                await run_background(persist_stream_size, video_id, codec_norm, int(total_int))
             except Exception:
                 pass
 
-        final_end = min(req_end, total_int - 1) if (req_end is not None and total_int is not None) else (
-            (total_int - 1) if total_int is not None else None
-        )
+        # When serving a Range request via bounded chunking, return the exact verified upstream
+        # probe window so Content-Length always matches bytes streamed (never truncating mid-stream on 403).
+        single_window_206 = bool(range_header and not is_head and probe_resp.status_code == 206 and probe_actual_end is not None)
+        if single_window_206:
+            final_end = min(probe_actual_end, req_end) if req_end is not None else probe_actual_end
+        else:
+            final_end = min(req_end, total_int - 1) if (req_end is not None and total_int is not None) else (
+                (total_int - 1) if total_int is not None else None
+            )
         resp_hdrs = {
             "Accept-Ranges": "bytes",
             "Cache-Control": "no-cache",
             **CAST_CORS_HEADERS,
         }
-        if total_int is not None and final_end is not None and final_end >= req_start:
-            resp_hdrs["Content-Length"] = str((final_end - req_start) + 1)
+        if total_int is not None and final_end is not None and final_end >= probe_actual_start:
+            resp_hdrs["Content-Length"] = str((final_end - probe_actual_start) + 1)
             if range_header:
-                resp_hdrs["Content-Range"] = f"bytes {req_start}-{final_end}/{total_int}"
+                resp_hdrs["Content-Range"] = f"bytes {probe_actual_start}-{final_end}/{total_int}"
 
         if is_head:
             await probe_resp.aclose()
@@ -249,7 +290,10 @@ async def stream_audio(
             )
 
         async def _chunked_gen():
-            offset = req_start
+            active_url = stream_url
+            active_hdrs = dict(headers)
+            refreshed_midstream = False
+            offset = probe_actual_start
             first_bytes = 0
             try:
                 async for piece in probe_resp.aiter_bytes(chunk_size=STREAM_CHUNK_SIZE):
@@ -262,7 +306,7 @@ async def stream_audio(
             finally:
                 await probe_resp.aclose()
 
-            if first_bytes == 0:
+            if first_bytes == 0 or single_window_206:
                 return
             offset += first_bytes
             if probe_resp.status_code == 200:
@@ -273,12 +317,35 @@ async def stream_audio(
                 nxt_end = offset + chunk_window - 1
                 if target_end is not None:
                     nxt_end = min(nxt_end, target_end)
-                chunk_hdrs = {k: v for k, v in headers.items() if k.lower() != "range"}
+                chunk_hdrs = {k: v for k, v in active_hdrs.items() if k.lower() != "range"}
                 chunk_hdrs["Range"] = f"bytes={offset}-{nxt_end}"
                 r = await client.send(
-                    client.build_request("GET", stream_url, headers=chunk_hdrs),
+                    client.build_request("GET", active_url, headers=chunk_hdrs),
                     stream=True,
                 )
+                if r.status_code in (403, 404, 410) and not is_provider and not refreshed_midstream:
+                    await r.aclose()
+                    refreshed_midstream = True
+                    fresh_info = await get_cached_stream_info(video_id, force_refresh=True, codec=codec_norm)
+                    fresh_u = fresh_info.get("url") if fresh_info else None
+                    if fresh_u:
+                        try:
+                            active_url = validate_public_http_url(fresh_u)
+                            raw_h = (fresh_info.get("http_headers") if fresh_info else None) or {}
+                            active_hdrs.update({
+                                k: v for k, v in raw_h.items()
+                                if k.lower() not in ("host", "range", "accept-encoding", "content-length")
+                            })
+                            chunk_hdrs = {k: v for k, v in active_hdrs.items() if k.lower() != "range"}
+                            chunk_hdrs["Range"] = f"bytes={offset}-{nxt_end}"
+                            r = await client.send(
+                                client.build_request("GET", active_url, headers=chunk_hdrs),
+                                stream=True,
+                            )
+                        except ValueError:
+                            break
+                    else:
+                        break
                 if r.status_code not in (200, 206):
                     await r.aclose()
                     break
@@ -320,10 +387,44 @@ async def stream_audio(
                 or "c=ANDROID" in stream_url
             )
         )
+        already_refreshed = False
         if needs_bounded_range:
             bounded_direct = await _try_bounded_chunked_stream()
             if bounded_direct is not None:
+                record_stream_proxy_success()
                 return bounded_direct
+            # Bounded probe failed (e.g. 403 past 512KB on ANDROID_VR); force refresh directly to yt-dlp
+            already_refreshed = True
+            fresh_info = await get_cached_stream_info(video_id, force_refresh=True, codec=codec_norm)
+            fresh_url = fresh_info.get("url") if fresh_info else None
+            if fresh_url:
+                try:
+                    stream_url = validate_public_http_url(fresh_url)
+                except ValueError:
+                    raise HTTPException(status_code=502, detail="Invalid upstream stream URL")
+                raw_hdrs = (fresh_info.get("http_headers") if fresh_info else None) or {}
+                upstream_headers = {
+                    k: v for k, v in raw_hdrs.items()
+                    if k.lower() not in ("host", "range", "accept-encoding", "content-length")
+                }
+                headers.update(upstream_headers)
+                stream_format = (fresh_info.get("format") if fresh_info else None) or ""
+                if stream_format.startswith("pytubefix-") or "c=ANDROID_VR" in stream_url or "c=IOS" in stream_url:
+                    bounded_retry = await _try_bounded_chunked_stream()
+                    if bounded_retry is not None:
+                        record_stream_proxy_success()
+                        return bounded_retry
+                    record_stream_proxy_failure()
+                    raise HTTPException(
+                        status_code=502,
+                        detail="Audio stream temporarily unavailable from upstream source"
+                    )
+            else:
+                record_stream_proxy_failure()
+                raise HTTPException(
+                    status_code=502,
+                    detail="Audio stream temporarily unavailable from upstream source"
+                )
 
         response = await client.send(
             client.build_request("GET", stream_url, headers=headers),
@@ -335,7 +436,15 @@ async def stream_audio(
             await response.aclose()
             bounded_resp = await _try_bounded_chunked_stream()
             if bounded_resp is not None:
+                record_stream_proxy_success()
                 return bounded_resp
+
+            if already_refreshed:
+                record_stream_proxy_failure()
+                raise HTTPException(
+                    status_code=502,
+                    detail="Audio stream temporarily unavailable from upstream source"
+                )
 
             # Otherwise treat as expired CDN URL and refresh once
             logger.info(f"🔄 Stream URL expired (HTTP 403) for {video_id}, refreshing...")
@@ -365,12 +474,15 @@ async def stream_audio(
                     await response.aclose()
                     bounded_resp = await _try_bounded_chunked_stream()
                     if bounded_resp is not None:
+                        record_stream_proxy_success()
                         return bounded_resp
+                    record_stream_proxy_failure()
                     raise HTTPException(
                         status_code=502,
                         detail="Audio stream temporarily unavailable from upstream source"
                     )
             else:
+                record_stream_proxy_failure()
                 raise HTTPException(
                     status_code=502,
                     detail="Audio stream temporarily unavailable from upstream source"
@@ -397,10 +509,15 @@ async def stream_audio(
         if response.status_code >= 400:
             status_code = response.status_code
             await response.aclose()
+            if not is_provider:
+                record_stream_proxy_failure()
             raise HTTPException(
                 status_code=status_code,
                 detail="Upstream streaming error"
             )
+
+        if not is_provider:
+            record_stream_proxy_success()
 
         # Determine accurate audio MIME type
         content_type = response.headers.get("content-type", "")
@@ -426,11 +543,7 @@ async def stream_audio(
 
         if not is_provider and total_size and db is not None:
             try:
-                from app.services.stream_service import _stream_cache_key
-                await db.stream_cache.update_one(
-                    {"_id": _stream_cache_key(video_id, codec_norm)},
-                    {"$set": {"content_length": int(total_size), "filesize": int(total_size)}}
-                )
+                await run_background(persist_stream_size, video_id, codec_norm, int(total_size))
             except Exception:
                 pass
 

@@ -5,8 +5,9 @@ Fetch and serve song lyrics with sync timestamps.
 
 from typing import Optional
 from fastapi import APIRouter, Depends, Query
-from app.services.lyrics_service import get_lyrics
+from app.services.lyrics_service import get_lyrics, is_instrumental_or_bgm_track
 from app.utils.security import get_optional_user
+from app.utils.transliterator import transliterate_indic_to_english
 from app.database import get_db
 from datetime import datetime, timezone, timedelta
 import logging
@@ -29,11 +30,13 @@ async def fetch_lyrics(
     channel: str = Query("", description="Channel or record label name"),
     uploader: str = Query("", description="Video uploader"),
     art_track: Optional[bool] = Query(None, description="True if clean YouTube Music studio audio track"),
+    track_type: str = Query("", description="Track classification (song or bgm)"),
     user=Depends(get_optional_user),
     db=Depends(get_db),
 ):
     """Fetch synced or plain lyrics for a track. Language-aware and movie-aware caching with Auto-Sync."""
     is_art_track = bool(art_track) if art_track is not None else False
+    resolved_track_type = (track_type or "").strip().lower()
     if db is not None:
         try:
             track_cache = await db.song_cache.find_one({"_id": video_id})
@@ -50,6 +53,8 @@ async def fetch_lyrics(
                     language = track_cache.get("language", "")
                 if not channel:
                     channel = track_cache.get("channel") or track_cache.get("uploader", "")
+                if not resolved_track_type:
+                    resolved_track_type = (track_cache.get("track_type") or "").strip().lower()
                 if art_track is None and (
                     track_cache.get("is_art_track")
                     or track_cache.get("source") in ("ytmusic", "ytmusic_related", "navidrome", "jellyfin", "plex")
@@ -60,6 +65,21 @@ async def fetch_lyrics(
 
     # Language-keyed cache so Telugu and Tamil lyrics for the same video_id are stored separately
     cache_id = f"{video_id}_{language.lower()}" if language else video_id
+
+    if is_instrumental_or_bgm_track(title, movie, artist, resolved_track_type):
+        if db is not None:
+            try:
+                await db.lyrics_cache.delete_one({"_id": cache_id})
+            except Exception:
+                pass
+        return {
+            "video_id": video_id,
+            "synced": [],
+            "plain": "",
+            "has_synced": False,
+            "source": "instrumental",
+            "auto_offset": 0.0,
+        }
 
     # Check cache
     if db is not None:
@@ -84,6 +104,7 @@ async def fetch_lyrics(
                             }
                 elif cached.get("synced_lyrics") or cached.get("plain_lyrics"):
                     plain = cached.get("plain_lyrics", "")
+                    synced_list = cached.get("synced_lyrics", [])
                     is_contaminated = False
                     if language and language.lower() == "telugu":
                         if any('\u0B80' <= ch <= '\u0BFF' for ch in plain):
@@ -98,12 +119,31 @@ async def fetch_lyrics(
                         logger.info(f"🧹 Purging stale/contaminated lyrics cache: {cache_id}")
                         await db.lyrics_cache.delete_one({"_id": cache_id})
                     else:
+                        # Self-heal legacy cached entries that still contain stray Indic Unicode (e.g. 'ஜோ')
+                        has_raw_indic = any('\u0900' <= ch <= '\u0D7F' for ch in plain) or any(
+                            any('\u0900' <= ch <= '\u0D7F' for ch in (item.get("text") or ""))
+                            for item in synced_list
+                        )
+                        if has_raw_indic:
+                            plain = transliterate_indic_to_english(plain)
+                            synced_list = [
+                                {**item, "text": transliterate_indic_to_english(item.get("text") or "")}
+                                for item in synced_list
+                            ]
+                            try:
+                                await db.lyrics_cache.update_one(
+                                    {"_id": cache_id},
+                                    {"$set": {"plain_lyrics": plain, "synced_lyrics": synced_list}},
+                                )
+                            except Exception:
+                                pass
+
                         logger.info(f"📦 Lyrics cache hit: {cache_id}")
                         return {
                             "video_id": video_id,
-                            "synced": cached.get("synced_lyrics", []),
-                            "plain": cached.get("plain_lyrics", ""),
-                            "has_synced": len(cached.get("synced_lyrics", [])) > 0,
+                            "synced": synced_list,
+                            "plain": plain,
+                            "has_synced": len(synced_list) > 0,
                             "source": cached.get("source", "cache"),
                             "auto_offset": cached.get("auto_offset", 0.0),
                         }
@@ -124,6 +164,7 @@ async def fetch_lyrics(
         channel=channel,
         uploader=uploader,
         is_art_track=is_art_track,
+        track_type=resolved_track_type,
     )
 
     if result:

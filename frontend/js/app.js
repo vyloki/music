@@ -312,6 +312,9 @@ function navigateTo(page, updateHash = true, extra = {}) {
         const hasSession = typeof Auth !== 'undefined' && typeof Auth.hasSession === 'function' && Auth.hasSession();
         const isStale = (Date.now() - homeRecentlyPlayedCacheTime) > 3000;
         loadHomeRecentlyPlayed(Boolean(hasSession && isStale));
+        if (artistsNeedsRefresh) {
+            loadFeaturedArtists();
+        }
     }
 }
 
@@ -343,20 +346,6 @@ async function initHomeFeed() {
                 renderSearchBrowseTags(feed.categories);
             }
 
-            // Contextual Mood Mix
-            const moodMix = feed.mood_mix || [];
-            renderTrackCards(moodMix, 'mood-scroll');
-            const btnMood = document.getElementById('btn-mood-play-all');
-            if (btnMood) {
-                btnMood.onclick = moodMix.length > 0 ? () => {
-                    if (typeof Player !== 'undefined') {
-                        Player.setQueue(moodMix, 0);
-                        Player.play(moodMix[0]);
-                        showToast('Playing Time-of-Day Mood Mix', 'info');
-                    }
-                } : null;
-            }
-
             // Made For You Personalized Mix
             const forYou = feed.for_you || [];
             renderTrackCards(forYou, 'for-you-scroll');
@@ -377,11 +366,19 @@ async function initHomeFeed() {
             renderTrackCards(feed.hindi || [], 'hindi-scroll');
             renderTrackCards(feed.english || [], 'english-scroll');
             renderTrackCards(feed.lofi || [], 'lofi-scroll');
+
+            if (typeof Player !== 'undefined' && typeof Player.prewarmStreams === 'function') {
+                const topVisible = [
+                    ...(forYou.slice(0, 2)),
+                    ...((feed.trending || []).slice(0, 3)),
+                ];
+                Player.prewarmStreams(topVisible);
+            }
         }
     } catch (e) {
         console.debug('Home feed error:', e);
         updateGreeting();
-        ['mood-scroll', 'for-you-scroll', 'trending-scroll', 'telugu-scroll', 'hindi-scroll', 'english-scroll', 'lofi-scroll'].forEach(id => {
+        ['for-you-scroll', 'trending-scroll', 'telugu-scroll', 'hindi-scroll', 'english-scroll', 'lofi-scroll'].forEach(id => {
             const el = document.getElementById(id);
             if (el && el.querySelector('.skeleton-scroll')) {
                 renderTrackCards([], id);
@@ -396,17 +393,66 @@ async function initHomeFeed() {
 // Featured Artists & Artist Profiles
 // ============================================
 
+let artistsNeedsRefresh = false;
+let featuredArtistsRefreshTimer = null;
+
+function _collectRecentArtistContext() {
+    const scope = typeof getRecentlyPlayedUserScope === 'function' ? getRecentlyPlayedUserScope() : 'guest';
+    let list = [];
+    if (Array.isArray(homeRecentlyPlayedCache) && homeRecentlyPlayedCacheScope === scope && homeRecentlyPlayedCache.length > 0) {
+        list = homeRecentlyPlayedCache;
+    } else if (typeof readStoredRecentlyPlayed === 'function') {
+        list = readStoredRecentlyPlayed(scope);
+    } else if (Array.isArray(AppState?.recentlyPlayed)) {
+        list = AppState.recentlyPlayed;
+    }
+    return (list || []).slice(0, 20).map(t => ({
+        video_id: t.video_id || t.id || '',
+        title: t.track_name || t.title || '',
+        artist: t.artist || '',
+        subtitle: t.subtitle || '',
+        language: t.language || '',
+        movie: t.movie || '',
+        thumbnail: t.thumbnail || t.album_art || '',
+    })).filter(t => t.video_id || t.artist);
+}
+
+function scheduleFeaturedArtistsRefresh(immediate = false) {
+    artistsNeedsRefresh = true;
+    if (featuredArtistsRefreshTimer) {
+        clearTimeout(featuredArtistsRefreshTimer);
+        featuredArtistsRefreshTimer = null;
+    }
+    if (immediate) {
+        loadFeaturedArtists();
+        return;
+    }
+    if (AppState?.currentPage === 'home') {
+        featuredArtistsRefreshTimer = setTimeout(() => {
+            featuredArtistsRefreshTimer = null;
+            loadFeaturedArtists();
+        }, 1200);
+    }
+}
+
 async function loadFeaturedArtists() {
     const container = document.getElementById('artists-scroll');
     if (!container) return;
+    artistsNeedsRefresh = false;
 
     try {
-        const artists = await API.get('/api/artists/featured');
+        const recentTracks = _collectRecentArtistContext();
+        let artists = null;
+        try {
+            artists = await API.post('/api/artists/featured', { recent_tracks: recentTracks, limit: 12 });
+        } catch (postErr) {
+            artists = await API.get('/api/artists/featured');
+        }
         if (artists && artists.length > 0) {
             container.innerHTML = artists.map(artist => `
                 <div class="artist-card" onclick="openArtistPage('${escapeHtml(artist.name)}')">
                     <div class="artist-card-avatar">
-                        <img src="${artist.image}" alt="${escapeHtml(artist.name)}" loading="lazy" onerror="this.src='https://cdn-images.dzcdn.net/images/artist/fbe3e1d17fc6958e047f011f74233f82/500x500-000000-80-0-0.jpg'">
+                        <img src="${artist.image}" alt="${escapeHtml(artist.name)}" decoding="async" onerror="this.onerror=null;this.src='https://cdn-images.dzcdn.net/images/artist/ac5350cff290edd5b69fa584b8b1bd4f/500x500-000000-80-0-0.jpg'">
                     </div>
                     <div class="artist-card-name">${escapeHtml(artist.name)}</div>
                 </div>
@@ -770,6 +816,9 @@ function addRecentlyPlayedOptimistic(track) {
     }
     if (typeof HeroScenes !== 'undefined' && typeof HeroScenes.applySceneToUI === 'function') {
         HeroScenes.applySceneToUI(undefined, { allowSceneSwap: true });
+    }
+    if (typeof scheduleFeaturedArtistsRefresh === 'function') {
+        scheduleFeaturedArtistsRefresh(false);
     }
 }
 
@@ -1563,6 +1612,10 @@ function renderSearchResults(results, filter) {
 
     container.innerHTML = html;
     safeCreateIcons({ nodes: [container] });
+
+    if (songs.length > 0 && typeof Player !== 'undefined' && typeof Player.prewarmStreams === 'function') {
+        Player.prewarmStreams(songs.slice(0, 3));
+    }
 }
 
 
@@ -2097,12 +2150,6 @@ function updateGreeting(timeInput) {
 
     const el = document.getElementById('greeting-time');
     if (el) el.textContent = ctx.greeting;
-
-    const moodTitleEl = document.getElementById('mood-title');
-    if (moodTitleEl) moodTitleEl.textContent = ctx.title;
-
-    const moodSubEl = document.getElementById('mood-subtitle');
-    if (moodSubEl) moodSubEl.textContent = ctx.subtitle;
 
     if (typeof HeroScenes !== 'undefined' && typeof HeroScenes.applySceneToUI === 'function') {
         HeroScenes.applySceneToUI(ctx);

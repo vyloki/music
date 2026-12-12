@@ -96,8 +96,6 @@ const code = fs.readFileSync({json.dumps(str(APP_JS_PATH))}, 'utf8');
 
 const domEls = {{
   'greeting-time': {{ textContent: '' }},
-  'mood-title': {{ textContent: '' }},
-  'mood-subtitle': {{ textContent: '' }},
 }};
 
 const sandbox = {{
@@ -167,9 +165,6 @@ for (const [input, expHour, expGreeting, expTitle] of cases) {{
   }}
   if (domEls['greeting-time'].textContent !== expGreeting) {{
     throw new Error(`DOM greeting mismatch for ${{input}}: got ${{domEls['greeting-time'].textContent}}`);
-  }}
-  if (domEls['mood-title'].textContent !== expTitle) {{
-    throw new Error(`DOM mood-title mismatch for ${{input}}: got ${{domEls['mood-title'].textContent}}`);
   }}
 }}
 

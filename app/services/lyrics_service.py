@@ -55,6 +55,109 @@ CHANNEL_BUMPER_PROFILES = {
     "mythri movie makers": 4.0,
 }
 
+# Explicit instrumental / BGM / score indicators that have no vocal lyrics
+_BGM_PATTERN = re.compile(
+    r"\b("
+    r"bgm|orchestral(?:\s+suite)?|instrumental|background\s+score|film\s+score|"
+    r"original\s+score|motion\s+picture\s+score|soundtrack\s+suite|theme\s+music|"
+    r"bgm\s+theme|main\s+title|end\s+credits|opening\s+credits|karaoke|"
+    r"minus\s+one|off[\s-]+vocal|no\s+vocals|accompaniment|overture|interlude|"
+    r"piano\s+cover|guitar\s+cover|violin\s+cover|flute\s+cover|saxophone\s+cover|"
+    r"lofi\s+beats?|study\s+beats|beats\s+to\s+relax"
+    r")\b",
+    re.IGNORECASE,
+)
+_THEME_ONLY_PATTERN = re.compile(r"\btheme\b(?!\s+song)", re.IGNORECASE)
+_SUITE_ONLY_PATTERN = re.compile(r"\bsuite\b", re.IGNORECASE)
+_VOCAL_OVERRIDE_PATTERN = re.compile(r"\b(lyrical|lyrics|full\s+song|vocal\s+version)\b", re.IGNORECASE)
+
+
+def is_instrumental_or_bgm_track(
+    track_name: str = "",
+    album_name: str = "",
+    artist_name: str = "",
+    track_type: str = "",
+) -> bool:
+    """Return True when track metadata clearly indicates an instrumental/BGM/score with no lyrics."""
+    if (track_type or "").strip().lower() == "bgm":
+        return True
+    title_l = (track_name or "").strip()
+    album_l = (album_name or "").strip()
+    combined = f"{title_l} {album_l}".strip()
+    if not combined:
+        return False
+    if _VOCAL_OVERRIDE_PATTERN.search(title_l):
+        return False
+    if _BGM_PATTERN.search(combined):
+        return True
+    if _THEME_ONLY_PATTERN.search(title_l) or _THEME_ONLY_PATTERN.search(album_l):
+        return True
+    if _SUITE_ONLY_PATTERN.search(album_l):
+        return True
+    return False
+
+
+_STOP_META_WORDS = {
+    "the", "and", "from", "original", "motion", "picture", "soundtrack", "ost",
+    "official", "audio", "video", "song", "songs", "music", "records", "label",
+    "feat", "featuring", "ft", "with", "various", "artists", "unknown", "artist",
+}
+
+
+def _meta_tokens(raw: str, exclude_labels: bool = False) -> set[str]:
+    """Extract normalized meaningful words from artist/album strings for identity verification."""
+    text = (raw or "").strip().lower()
+    if not text:
+        return set()
+    if exclude_labels and text in RECORD_LABELS:
+        return set()
+    tokens = set(re.findall(r"[a-z0-9]{2,}", text))
+    return {t for t in tokens if t not in _STOP_META_WORDS}
+
+
+def is_candidate_metadata_mismatch(
+    result: dict,
+    track_name: str = "",
+    artist_name: str = "",
+    album_name: str = "",
+    duration: int = 0,
+    lang_score: int = 0,
+) -> bool:
+    """
+    Reject LRCLIB false-positive matches on shared short titles (e.g. 'Dude' BGM matching
+    an unrelated rap song titled 'Dude') when neither artist nor album matches.
+    """
+    if result.get("instrumental"):
+        return True
+
+    r_artist = (result.get("artistName") or "").lower()
+    r_album = (result.get("albumName") or "").lower()
+    r_track = (result.get("trackName") or "").lower()
+    r_meta_tokens = _meta_tokens(f"{r_artist} {r_album} {r_track}")
+
+    exp_artist = _meta_tokens(artist_name, exclude_labels=True)
+    exp_album = _meta_tokens(album_name)
+    artist_match = bool(exp_artist and exp_artist.intersection(_meta_tokens(r_artist)))
+    # Compare expected album strictly against candidate albumName (not trackName, which can match title alone)
+    album_match = bool(exp_album and exp_album.intersection(_meta_tokens(r_album)))
+
+    if (exp_artist or exp_album) and not artist_match and not album_match:
+        # Check if artist tokens appear anywhere in candidate metadata before rejecting
+        if exp_artist and exp_artist.intersection(r_meta_tokens):
+            artist_match = True
+
+    if (exp_artist or exp_album) and not artist_match and not album_match:
+        clean_t = re.sub(r"[\(\[\{].*?[\)\]\}]", "", track_name or "").strip()
+        title_words = re.findall(r"[a-zA-Z0-9]{2,}", clean_t)
+        r_dur = float(result.get("duration") or 0)
+        dur_diff = abs(r_dur - float(duration)) if (duration > 0 and r_dur > 0) else 0.0
+        # Short/ambiguous titles or mismatched durations without any artist/album overlap are false matches
+        if len(title_words) <= 2 or dur_diff > 10.0 or lang_score < 35:
+            return True
+
+    return False
+
+
 # Unambiguous Tamil phonetic tokens that must never appear in Telugu lyrics
 TAMIL_PHONETIC_MARKERS = {
     "thalaivan", "thalaivanthaan", "chonnaa", "sonnaa", "innaikkum", "ennennaikkum",
@@ -416,14 +519,19 @@ async def get_lyrics(
     channel: str = "",
     uploader: str = "",
     is_art_track: bool = False,
+    track_type: str = "",
 ) -> Optional[dict]:
     """
     Fetch lyrics using multi-tier query fallback:
-    1. Query LRCLIB with strict language isolation (e.g. Telugu strictly rejects Tamil).
-    2. Apply Wave Auto-Sync Model to compensate for intro bumpers & logo ads (Saregama, Aditya, Sun Pictures).
-    3. If LRCLIB only has the wrong language (e.g. Tamil for a Telugu song), automatically fallback
-       to the Web Lyrics Engine for the authentic Telugu lyrics.
+    1. Reject instrumental / BGM / orchestral score tracks immediately without scraping.
+    2. Query LRCLIB with strict language, artist, and album isolation.
+    3. Apply Wave Auto-Sync Model to compensate for intro bumpers & logo ads.
+    4. Fallback to the Web Lyrics Engine if LRCLIB had no verified target-language lyrics.
     """
+    if is_instrumental_or_bgm_track(track_name, album_name, artist_name, track_type):
+        logger.info(f"🎼 Skipping lyrics lookup for instrumental/BGM track '{track_name}' (album={album_name!r})")
+        return None
+
     db = database.db
     cache_id = f"{video_id}_{language.lower()}" if (video_id and language) else (video_id or "")
 
@@ -488,6 +596,19 @@ async def get_lyrics(
                     # Strictly disqualified due to language mismatch (e.g. Tamil for Telugu)
                     continue
 
+                if is_candidate_metadata_mismatch(
+                    r,
+                    track_name=track_name,
+                    artist_name=artist_name,
+                    album_name=album_name,
+                    duration=duration,
+                    lang_score=lang_score,
+                ):
+                    continue
+
+                exp_artist = _meta_tokens(artist_name, exclude_labels=True)
+                artist_bonus = 45 if (exp_artist and exp_artist.intersection(_meta_tokens(r.get("artistName") or ""))) else 0
+
                 has_synced = bool(r.get("syncedLyrics"))
 
                 # Duration proximity score
@@ -504,7 +625,7 @@ async def get_lyrics(
                     elif diff > 45:
                         dur_score = -25
 
-                total_score = lang_score + (25 if has_synced else 0) + dur_score
+                total_score = lang_score + artist_bonus + (25 if has_synced else 0) + dur_score
                 all_scored.append((total_score, has_synced, dur_score, r, q))
 
         if all_scored:

@@ -16,7 +16,10 @@ from app.services.lyrics_service import (
     calculate_auto_sync_offset,
     get_lyrics,
     clean_song_titles,
+    is_instrumental_or_bgm_track,
+    is_candidate_metadata_mismatch,
 )
+from app.utils.transliterator import transliterate_indic_to_english
 
 
 class TestLyricsAutoSync(unittest.TestCase):
@@ -190,6 +193,68 @@ class TestLyricsAutoSync(unittest.TestCase):
             txt = item["text"].lower()
             self.assertNotIn("thalaivanthaan", txt)
             self.assertNotIn("chonnaa", txt)
+
+    def test_tamil_grantha_ja_and_indic_scripts_fully_romanized(self):
+        """Verify Tamil Grantha 'ஜ' (ஜோ/ஜி/ஜ) and mixed Indic words leave zero Indic Unicode characters."""
+        samples = [
+            "Molaicham cheeஜோ peஜோ ketaikkum raw-vaa",
+            "Oru petthanaiya paatthukkalaam maஜிli chovaa",
+            "Katthura ஜnangka kai ongkanum",
+            "ஜெயம் ராஜா ரோஜா ஃபேன்",
+        ]
+        for s in samples:
+            out = transliterate_indic_to_english(s)
+            self.assertFalse(
+                any("\u0900" <= ch <= "\u0D7F" for ch in out),
+                f"Stray Indic character left in transliteration: {out!r}",
+            )
+        self.assertIn("cheejo", transliterate_indic_to_english(samples[0]).lower())
+        self.assertIn("majili", transliterate_indic_to_english(samples[1]).lower())
+        self.assertIn("janangka", transliterate_indic_to_english(samples[2]).lower())
+
+    def test_bgm_and_orchestral_tracks_return_no_lyrics(self):
+        """Verify instrumental/BGM/Orchestral Suite tracks skip lyrics and return source='instrumental'."""
+        self.assertTrue(is_instrumental_or_bgm_track("Dude", "Orchestral Suite", "Sai Abhyankkar", ""))
+        self.assertTrue(is_instrumental_or_bgm_track("Rolex BGM", "", "Anirudh", ""))
+        self.assertTrue(is_instrumental_or_bgm_track("Random Title", "", "", "bgm"))
+        self.assertFalse(is_instrumental_or_bgm_track("Alaakaa Loova", "O.M: Operation Mole", "Sai Abhyankkar", "song"))
+
+        res = self.client.get(
+            "/api/lyrics/CdwNrYUVs9Q",
+            params={
+                "title": "Dude",
+                "artist": "Sai Abhyankkar",
+                "movie": "Orchestral Suite",
+                "duration": 126,
+            },
+        )
+        self.assertEqual(res.status_code, 200)
+        data = res.json()
+        self.assertFalse(data["has_synced"])
+        self.assertEqual(data["synced"], [])
+        self.assertEqual(data["plain"], "")
+        self.assertEqual(data["source"], "instrumental")
+
+    def test_unrelated_short_title_candidate_disqualified(self):
+        """Verify LRCLIB candidate with zero artist/album overlap on a short title is rejected."""
+        unrelated = {
+            "trackName": "Dude",
+            "artistName": "Some Western Rapper",
+            "albumName": "East Side Mixtape",
+            "duration": 190,
+            "instrumental": False,
+            "plainLyrics": "She was living on the East Side",
+        }
+        self.assertTrue(
+            is_candidate_metadata_mismatch(
+                unrelated,
+                track_name="Dude",
+                artist_name="Sai Abhyankkar",
+                album_name="Dude",
+                duration=126,
+                lang_score=0,
+            )
+        )
 
 
 if __name__ == "__main__":
