@@ -4,8 +4,10 @@ Music search endpoints with YouTube + MusicBrainz enrichment, L1 cache, and DB c
 """
 
 from typing import Optional, List, Dict
-from fastapi import APIRouter, Depends, Query, HTTPException
-from app.utils.security import get_optional_user
+from fastapi import APIRouter, Depends, Query, HTTPException, Response, status
+from pydantic import BaseModel, Field
+from bson import ObjectId
+from app.utils.security import get_optional_user, get_optional_user_or_401
 from app.utils.cache import search_l1_cache
 from app.services.youtube_service import (
     search_youtube,
@@ -49,7 +51,7 @@ async def search(
     Search for songs by query.
     Uses L1 in-memory TTL caching and MongoDB persistent caching, with bulk writes for song cache.
     """
-    cache_key = f"search:{q}:{type}:{language}"
+    cache_key = f"search_v2:{q.lower().strip()}:{type}:{language}:{limit}"
 
     # 1. Check in-memory L1 cache (instant O(1))
     cached_l1 = search_l1_cache.get(cache_key)
@@ -72,11 +74,6 @@ async def search(
                 "_id": cache_key,
                 "cached_at": {"$gt": datetime.now(timezone.utc).replace(hour=0, minute=0)}
             })
-            if not cached:
-                cached = await db.search_cache.find_one({
-                    "_id": f"search:{q.lower().strip()}:{limit}",
-                    "cached_at": {"$gt": datetime.now(timezone.utc).replace(hour=0, minute=0)}
-                })
             if cached and cached.get("results"):
                 c_tracks = cached["results"]
                 if type == "song":
@@ -261,6 +258,112 @@ async def suggestions(
     from app.services.youtube_service import get_youtube_suggestions
     results = await get_youtube_suggestions(q)
     return {"query": q, "suggestions": results}
+
+
+class SearchHistoryEntry(BaseModel):
+    query: str = Field(..., min_length=1, max_length=200)
+
+
+def _normalize_search_query(raw: str) -> str:
+    return " ".join((raw or "").split())
+
+
+def _resolve_user_id(user: dict):
+    raw_id = user.get("_id")
+    return ObjectId(raw_id) if ObjectId.is_valid(raw_id) else raw_id
+
+
+@router.get("/history", summary="Get user's saved search history")
+async def get_search_history(
+    response: Response,
+    limit: int = Query(default=15, ge=1, le=30),
+    user: dict = Depends(get_optional_user_or_401),
+    db=Depends(get_db),
+):
+    """Return the authenticated user's most recent search queries (lean projection)."""
+    response.headers["Cache-Control"] = "no-store"
+    if not user or db is None:
+        return {"history": []}
+
+    try:
+        user_id = _resolve_user_id(user)
+        cursor = db.search_history.find(
+            {"user_id": user_id},
+            {"_id": 0, "query": 1, "searched_at": 1},
+        ).sort("searched_at", -1).limit(limit)
+        history = [
+            {
+                "query": doc.get("query", ""),
+                "searched_at": doc.get("searched_at"),
+            }
+            async for doc in cursor
+            if doc.get("query")
+        ]
+        return {"history": history}
+    except Exception as e:
+        logger.debug(f"Search history fetch skipped: {e}")
+        return {"history": []}
+
+
+@router.post("/history", summary="Save a search query to history")
+async def save_search_history(
+    body: SearchHistoryEntry,
+    user: dict = Depends(get_optional_user_or_401),
+    db=Depends(get_db),
+):
+    """Persist a search query for the authenticated user (atomic deduplicated upsert)."""
+    clean_query = _normalize_search_query(body.query)
+    if not clean_query:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Search query cannot be empty",
+        )
+
+    if user and db is not None:
+        try:
+            user_id = _resolve_user_id(user)
+            now = datetime.now(timezone.utc)
+            await db.search_history.update_one(
+                {"user_id": user_id, "query_norm": clean_query.lower()},
+                {
+                    "$set": {
+                        "query": clean_query,
+                        "searched_at": now,
+                    },
+                    "$setOnInsert": {
+                        "user_id": user_id,
+                        "query_norm": clean_query.lower(),
+                    },
+                },
+                upsert=True,
+            )
+        except Exception as e:
+            logger.debug(f"Search history save skipped: {e}")
+
+    return {"status": "recorded", "query": clean_query}
+
+
+@router.delete("/history", summary="Delete one or all search history entries")
+async def delete_search_history(
+    q: Optional[str] = Query(default=None, max_length=200),
+    user: dict = Depends(get_optional_user_or_401),
+    db=Depends(get_db),
+):
+    """Delete a specific query (when q is set) or clear all search history for the user."""
+    if user and db is not None:
+        try:
+            user_id = _resolve_user_id(user)
+            clean_query = _normalize_search_query(q or "")
+            if clean_query:
+                await db.search_history.delete_one(
+                    {"user_id": user_id, "query_norm": clean_query.lower()}
+                )
+            else:
+                await db.search_history.delete_many({"user_id": user_id})
+        except Exception as e:
+            logger.debug(f"Search history delete skipped: {e}")
+
+    return {"status": "cleared"}
 
 
 @router.get("/track/{video_id}", summary="Get track details")

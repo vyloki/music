@@ -290,9 +290,9 @@ function navigateTo(page, updateHash = true, extra = {}) {
             showDefaultSearchPlaceholder();
         }
         const isTouchDevice = window.matchMedia('(pointer: coarse)').matches || window.matchMedia('(hover: none)').matches;
-        if (!isTouchDevice) {
+        if (!isTouchDevice && !q && !AppState.isSearching) {
             setTimeout(() => {
-                mainInput?.focus();
+                if (!AppState.isSearching) mainInput?.focus();
             }, 100);
         }
     } else if (page === 'library') {
@@ -343,7 +343,6 @@ async function initHomeFeed() {
 
             if (feed.categories) {
                 AppState.categories = feed.categories;
-                renderSearchBrowseTags(feed.categories);
             }
 
             // Made For You Personalized Mix
@@ -452,7 +451,7 @@ async function loadFeaturedArtists() {
             container.innerHTML = artists.map(artist => `
                 <div class="artist-card" onclick="openArtistPage('${escapeHtml(artist.name)}')">
                     <div class="artist-card-avatar">
-                        <img src="${artist.image}" alt="${escapeHtml(artist.name)}" decoding="async" onerror="this.onerror=null;this.src='https://cdn-images.dzcdn.net/images/artist/ac5350cff290edd5b69fa584b8b1bd4f/500x500-000000-80-0-0.jpg'">
+                        <img src="${artist.image}" alt="${escapeHtml(artist.name)}" decoding="async" onerror="this.onerror=null;this.style.display='none';if(this.parentElement){this.parentElement.textContent=(this.alt||'A').slice(0,1).toUpperCase();}">
                     </div>
                     <div class="artist-card-name">${escapeHtml(artist.name)}</div>
                 </div>
@@ -628,7 +627,7 @@ function renderArtistTracks(tracks) {
                      onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();playTrackFromArtist(${index});}">
                     <div class="track-row-art">
                         <img src="${escapeHtml(track.thumbnail || track.album_art || '')}"
-                             alt="" loading="lazy"
+                             alt="" loading="lazy" referrerpolicy="no-referrer"
                              onerror="if(!this.dataset.fb && '${escapeHtml(track.video_id || '')}'.length===11){this.dataset.fb='1';this.src='https://i.ytimg.com/vi/${escapeHtml(track.video_id || '')}/hqdefault.jpg';}else{this.style.display='none';this.parentElement?.classList.add('no-art');}">
                     </div>
                     <div class="track-row-info">
@@ -671,15 +670,194 @@ function addToQueueFromArtist(index) {
 }
 
 
-function renderSearchBrowseTags(categories) {
-    const container = document.getElementById('search-browse-tags');
-    if (!container) return;
+const MAX_SEARCH_HISTORY = 15;
+let searchHistoryCache = null;
+let searchHistoryCacheScope = null;
+let searchHistoryCloudLoadedScope = null;
 
-    container.innerHTML = categories.map(cat => `
-        <button class="category-pill" onclick="searchForCategory('${escapeHtml(cat.name)}')">
-            <span>${escapeHtml(cat.name)}</span>
-        </button>
-    `).join('');
+function getSearchHistoryStorageKey(scope = getRecentlyPlayedUserScope()) {
+    return scope === 'guest' ? 'wave_search_history_guest' : `wave_search_history_${scope}`;
+}
+
+function _normalizeSearchQueryText(raw) {
+    return String(raw || '').trim().replace(/\s+/g, ' ');
+}
+
+function readStoredSearchHistory(scope = getRecentlyPlayedUserScope()) {
+    try {
+        const raw = localStorage.getItem(getSearchHistoryStorageKey(scope));
+        if (!raw) return [];
+        const parsed = JSON.parse(raw);
+        if (!Array.isArray(parsed)) return [];
+        return parsed
+            .map(item => {
+                if (typeof item === 'string') {
+                    const q = _normalizeSearchQueryText(item);
+                    return q ? { query: q, searched_at: '' } : null;
+                }
+                if (item && typeof item === 'object') {
+                    const q = _normalizeSearchQueryText(item.query);
+                    return q ? { query: q, searched_at: item.searched_at || '' } : null;
+                }
+                return null;
+            })
+            .filter(Boolean)
+            .slice(0, MAX_SEARCH_HISTORY);
+    } catch (e) {
+        return [];
+    }
+}
+
+function writeStoredSearchHistory(list, scope = getRecentlyPlayedUserScope()) {
+    try {
+        localStorage.setItem(
+            getSearchHistoryStorageKey(scope),
+            JSON.stringify((list || []).slice(0, MAX_SEARCH_HISTORY))
+        );
+    } catch (e) {}
+}
+
+function resetSearchHistoryCache() {
+    searchHistoryCache = null;
+    searchHistoryCacheScope = null;
+    searchHistoryCloudLoadedScope = null;
+}
+
+function _getActiveSearchHistoryList() {
+    const scope = getRecentlyPlayedUserScope();
+    if (!searchHistoryCache || searchHistoryCacheScope !== scope) {
+        searchHistoryCache = readStoredSearchHistory(scope);
+        searchHistoryCacheScope = scope;
+    }
+    return searchHistoryCache;
+}
+
+async function loadSearchHistory(forceRefresh = false) {
+    const scope = getRecentlyPlayedUserScope();
+    const localList = _getActiveSearchHistoryList();
+
+    const hasAuth = (typeof Auth !== 'undefined' && typeof Auth.hasSession === 'function')
+        ? Auth.hasSession()
+        : Boolean(AppState.isAuthenticated);
+    if (!hasAuth || scope === 'guest') {
+        return localList;
+    }
+    if (!forceRefresh && searchHistoryCloudLoadedScope === scope) {
+        return localList;
+    }
+
+    try {
+        const data = await API.get(`/api/search/history?limit=${MAX_SEARCH_HISTORY}`);
+        if (getRecentlyPlayedUserScope() !== scope) {
+            return _getActiveSearchHistoryList();
+        }
+        const cloudItems = Array.isArray(data?.history) ? data.history : [];
+        const merged = [];
+        const seen = new Set();
+        [...cloudItems, ...localList].forEach(item => {
+            const q = _normalizeSearchQueryText(item?.query || item);
+            if (!q) return;
+            const low = q.toLowerCase();
+            if (seen.has(low)) return;
+            seen.add(low);
+            merged.push({ query: q, searched_at: item?.searched_at || '' });
+        });
+        searchHistoryCache = merged.slice(0, MAX_SEARCH_HISTORY);
+        searchHistoryCacheScope = scope;
+        searchHistoryCloudLoadedScope = scope;
+        writeStoredSearchHistory(searchHistoryCache, scope);
+
+        // If user is currently focused on the search input, refresh the visible dropdown seamlessly
+        const searchInput = document.getElementById('search-input');
+        if (searchInput && document.activeElement === searchInput && AppState.currentPage === 'search') {
+            showSearchHistoryOrSuggestions(searchInput.value);
+        }
+        return searchHistoryCache;
+    } catch (e) {
+        return localList;
+    }
+}
+
+function saveSearchHistory(query) {
+    const clean = _normalizeSearchQueryText(query);
+    if (!clean) return;
+
+    const scope = getRecentlyPlayedUserScope();
+    const current = _getActiveSearchHistoryList();
+    const low = clean.toLowerCase();
+    const updated = [
+        { query: clean, searched_at: new Date().toISOString() },
+        ...current.filter(item => item.query.toLowerCase() !== low),
+    ].slice(0, MAX_SEARCH_HISTORY);
+
+    searchHistoryCache = updated;
+    searchHistoryCacheScope = scope;
+    writeStoredSearchHistory(updated, scope);
+
+    const hasAuth = (typeof Auth !== 'undefined' && typeof Auth.hasSession === 'function')
+        ? Auth.hasSession()
+        : Boolean(AppState.isAuthenticated);
+    if (hasAuth && scope !== 'guest') {
+        API.post('/api/search/history', { query: clean }).catch(() => {});
+    }
+}
+
+function removeSearchHistoryItem(query) {
+    const clean = _normalizeSearchQueryText(query);
+    if (!clean) return;
+
+    const scope = getRecentlyPlayedUserScope();
+    const low = clean.toLowerCase();
+    const updated = _getActiveSearchHistoryList().filter(item => item.query.toLowerCase() !== low);
+    searchHistoryCache = updated;
+    searchHistoryCacheScope = scope;
+    writeStoredSearchHistory(updated, scope);
+
+    const hasAuth = (typeof Auth !== 'undefined' && typeof Auth.hasSession === 'function')
+        ? Auth.hasSession()
+        : Boolean(AppState.isAuthenticated);
+    if (hasAuth && scope !== 'guest') {
+        API.delete(`/api/search/history?q=${encodeURIComponent(clean)}`).catch(() => {});
+    }
+
+    const searchInput = document.getElementById('search-input');
+    showSearchHistoryOrSuggestions(searchInput ? searchInput.value : '');
+}
+
+function clearSearchHistory() {
+    const scope = getRecentlyPlayedUserScope();
+    searchHistoryCache = [];
+    searchHistoryCacheScope = scope;
+    writeStoredSearchHistory([], scope);
+
+    const hasAuth = (typeof Auth !== 'undefined' && typeof Auth.hasSession === 'function')
+        ? Auth.hasSession()
+        : Boolean(AppState.isAuthenticated);
+    if (hasAuth && scope !== 'guest') {
+        API.delete('/api/search/history').catch(() => {});
+    }
+
+    const searchInput = document.getElementById('search-input');
+    showSearchHistoryOrSuggestions(searchInput ? searchInput.value : '');
+}
+
+function getMatchingSearchHistory(query) {
+    const list = _getActiveSearchHistoryList();
+    const qLow = _normalizeSearchQueryText(query).toLowerCase();
+    if (!qLow) {
+        return list.slice(0, 8);
+    }
+    const prefixMatches = [];
+    const containsMatches = [];
+    for (const item of list) {
+        const itemLow = item.query.toLowerCase();
+        if (itemLow.startsWith(qLow)) {
+            prefixMatches.push(item);
+        } else if (itemLow.includes(qLow)) {
+            containsMatches.push(item);
+        }
+    }
+    return [...prefixMatches, ...containsMatches].slice(0, 6);
 }
 
 function searchForCategory(categoryName) {
@@ -984,14 +1162,16 @@ async function performSearch(query, updateHash = true) {
     const resultsContainer = document.getElementById('search-results');
     const loadingEl = document.getElementById('search-loading');
     const suggestionsEl = document.getElementById('search-suggestions');
-    const browseTagsEl = document.getElementById('search-browse-tags');
     const filterTabsEl = document.getElementById('search-filter-tabs');
 
     suggestionsEl?.classList.add('hidden');
-    browseTagsEl?.classList.add('hidden');
     filterTabsEl?.classList.add('hidden');
     loadingEl?.classList.remove('hidden');
     resultsContainer.innerHTML = '';
+
+    if (updateHash) {
+        saveSearchHistory(trimmed);
+    }
 
     // Reset filter to 'all'
     document.querySelectorAll('.search-filter-btn').forEach(b => b.classList.remove('active'));
@@ -1362,7 +1542,7 @@ function renderSongRow(track, globalIndex) {
     return `
         <div class="track-row" role="button" tabindex="0" data-video-id="${safeVid}" data-search-index="${globalIndex}" onclick="playTrackFromResults(${globalIndex})" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();playTrackFromResults(${globalIndex});}">
             <div class="track-row-art${safeThumb ? '' : ' no-art'}">
-                <img src="${safeThumb}" alt="" loading="lazy" onerror="if(!this.dataset.fb && '${safeVid}'.length===11){this.dataset.fb='1';this.src='https://i.ytimg.com/vi/${safeVid}/hqdefault.jpg';}else{this.style.display='none';this.parentElement?.classList.add('no-art');}">
+                <img src="${safeThumb}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="if(!this.dataset.fb && '${safeVid}'.length===11){this.dataset.fb='1';this.src='https://i.ytimg.com/vi/${safeVid}/hqdefault.jpg';}else{this.style.display='none';this.parentElement?.classList.add('no-art');}">
             </div>
             <div class="track-row-info">
                 <div class="track-row-title">${name}</div>
@@ -1428,70 +1608,200 @@ function renderSectionLabel(icon, label, count) {
 // Album Grouping Logic (Separate by Movie + Language)
 // ============================================
 
-/**
- * Extract a "movie name" from a track title.
- * Tries to find the search query inside the title, or falls back to artist.
- */
-function extractMovieName(track, query) {
-    const title = (track.track_name || track.title || '').toLowerCase();
-    const q = (query || '').toLowerCase().trim();
+function _stripAlbumNoise(name) {
+    if (!name) return '';
+    let s = String(name).trim();
+    s = s.replace(/\((?:original\s+(?:motion\s+picture\s+)?(?:soundtrack|score)|background\s+score|ost|deluxe(?:\s+edition)?|telugu|tamil|hindi|malayalam|kannada|punjabi|english)\)/gi, '');
+    s = s.replace(/\[(?:original\s+(?:motion\s+picture\s+)?(?:soundtrack|score)|background\s+score|ost|deluxe(?:\s+edition)?|telugu|tamil|hindi|malayalam|kannada|punjabi|english)\]/gi, '');
+    s = s.replace(/\boriginal\s+(?:motion\s+picture\s+)?(?:soundtrack|score)\b/gi, '');
+    s = s.replace(/\s*-\s*(?:telugu|tamil|hindi|malayalam|kannada|punjabi|english)\b/gi, '');
+    s = s.replace(/\b(?:ost|soundtrack)\b/gi, '');
+    s = s.replace(/^[\s|\-:]+|[\s|\-:]+$/g, '').replace(/\s{2,}/g, ' ').trim();
+    return s;
+}
 
-    // If track has an album field, use it
-    if (track.album && track.album.trim()) return track.album.trim();
+function _normalizeAlbumText(name) {
+    return _stripAlbumNoise(name)
+        .toLowerCase()
+        .replace(/[^a-z0-9\s]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+}
 
-    // Try to find the query keyword in the title
-    if (q && title.includes(q)) {
-        // Capitalise query words as the album name
-        return query.split(' ').map(w => w.charAt(0).toUpperCase() + w.slice(1)).join(' ');
-    }
-
-    // Fallback: use the artist/channel as the album grouping key
-    const a = String(track.artist || '').trim();
-    return /^unknown(\s+artist)?$/i.test(a) ? 'Album' : (a || 'Album');
+function _extractAlbumSearchContext(query) {
+    const stopWords = new Set([
+        'song', 'songs', 'audio', 'video', 'music', 'album', 'albums', 'full', 'all',
+        'hits', 'hit', 'ost', 'soundtrack', 'mp3', 'lyrics', 'lyrical', '4k', '8k',
+        'hd', 'official', 'jukebox', 'track', 'tracks', 'movie',
+    ]);
+    const langWords = new Set([
+        'telugu', 'tamil', 'hindi', 'malayalam', 'kannada', 'punjabi',
+        'english', 'bengali', 'bangla', 'marathi', 'gujarati', 'bhojpuri',
+    ]);
+    const tokens = String(query || '').toLowerCase().match(/[a-z0-9]+/g) || [];
+    const coreWords = tokens.filter(w => !stopWords.has(w) && !langWords.has(w));
+    const langs = tokens.filter(w => langWords.has(w)).map(w => (w === 'bangla' ? 'bengali' : w));
+    return {
+        coreQuery: coreWords.join(' ').trim(),
+        coreWords,
+        langs: new Set(langs),
+    };
 }
 
 /**
- * Group songs into distinct albums separated by Movie AND Language.
- * (e.g. "Dude (Telugu)" vs "Dude (Tamil)")
- * Returns: [{albumName, movie, language, thumbnail, songs, totalDuration}]
+ * Extract a "movie name" from a track title/album.
+ * Returns { name, isFallback } so genuine albums always outrank artist-fallback buckets.
+ */
+function extractMovieName(track, query) {
+    const cleanUnknown = (v) => {
+        const s = String(v || '').trim();
+        return /^unknown(\s+artist|\s+album)?$/i.test(s) ? '' : s;
+    };
+    const explicit = cleanUnknown(track.movie) || cleanUnknown(track.album);
+    if (explicit) {
+        return { name: _stripAlbumNoise(explicit) || explicit, isFallback: false };
+    }
+
+    const title = (track.track_name || track.title || '').toLowerCase();
+    const { coreQuery } = _extractAlbumSearchContext(query);
+    if (coreQuery && coreQuery.length >= 3 && title.includes(coreQuery)) {
+        const titled = coreQuery.split(' ').map(w => w.charAt(0).toUpperCase() + w.slice(1)).join(' ');
+        return { name: titled, isFallback: false };
+    }
+
+    const a = cleanUnknown(track.artist);
+    return { name: a || 'Singles', isFallback: true };
+}
+
+/**
+ * Group songs into distinct albums separated by Movie AND Language,
+ * deduplicate tracks inside each album, sort tracks by track_number, and
+ * rank albums by query relevance, language match, real-album status, and song count.
  */
 function groupAlbums(songs, query) {
     const map = new Map();
+    const ctx = _extractAlbumSearchContext(query);
 
-    songs.forEach(t => {
+    songs.forEach((t, idx) => {
         const meta = getTrackMetadata(t);
-        const movie = meta.movie || extractMovieName(t, query) || 'Album';
-        const lang = meta.language || '';
+        const extracted = meta.movie
+            ? { name: _stripAlbumNoise(meta.movie) || meta.movie, isFallback: false }
+            : extractMovieName(t, query);
 
-        // Separate by Movie + Language!
-        const key = `${movie.toLowerCase()}__${lang.toLowerCase()}`;
+        const movie = extracted.name || 'Singles';
+        const normMovie = _normalizeAlbumText(movie) || movie.toLowerCase();
+        const lang = (meta.language || '').trim();
+
+        // Separate by normalized Movie + Language
+        const key = `${normMovie}__${lang.toLowerCase()}__${extracted.isFallback ? 'fb' : 'alb'}`;
         const albumDisplayName = lang ? `${movie} (${lang})` : movie;
 
         if (!map.has(key)) {
             map.set(key, {
                 albumName: albumDisplayName,
                 movie: movie,
+                normMovie: normMovie,
                 language: lang,
+                isFallback: extracted.isFallback,
                 thumbnail: t.thumbnail || '',
                 songs: [],
                 totalDuration: 0,
+                bestSearchIndex: typeof t._searchIndex === 'number' ? t._searchIndex : idx,
             });
         }
         const album = map.get(key);
-        album.songs.push(t);
-        album.totalDuration += (t.duration || 0);
+        const searchIdx = typeof t._searchIndex === 'number' ? t._searchIndex : idx;
+        if (searchIdx < album.bestSearchIndex) {
+            album.bestSearchIndex = searchIdx;
+        }
+        // Prefer square YTMusic album artwork over 4:3 i.ytimg thumbnails
+        const thumb = t.thumbnail || t.album_art || '';
+        const isSquare = (u) => /yt3\.googleusercontent\.com|lh3\.googleusercontent\.com/i.test(u || '');
+        if ((!album.thumbnail && thumb) || (!isSquare(album.thumbnail) && isSquare(thumb))) {
+            album.thumbnail = thumb;
+        }
+
+        // Guard against duplicate tracks within the same album
+        const tNorm = _normalizeAlbumText(meta.title || t.track_name || t.title || '');
+        const tDur = parseInt(t.duration, 10) || 0;
+        const alreadyHas = album.songs.some(existing => {
+            const eMeta = getTrackMetadata(existing);
+            const eNorm = _normalizeAlbumText(eMeta.title || existing.track_name || existing.title || '');
+            const eDur = parseInt(existing.duration, 10) || 0;
+            if (!tNorm || eNorm !== tNorm) return false;
+            return tDur === 0 || eDur === 0 || Math.abs(tDur - eDur) <= 4;
+        });
+
+        if (!alreadyHas) {
+            album.songs.push(t);
+            album.totalDuration += tDur;
+        }
     });
 
     const albums = [...map.values()];
 
-    // Sort: if user searched for a language, put that language album first, then sort by songs count
-    const qLower = (query || '').toLowerCase();
+    // Sort tracks inside each album by album track_number when available, otherwise search relevance
+    albums.forEach(album => {
+        album.songs.sort((a, b) => {
+            const an = parseInt(a.track_number, 10) || 0;
+            const bn = parseInt(b.track_number, 10) || 0;
+            if (an > 0 && bn > 0 && an !== bn) return an - bn;
+            if (an > 0 && bn === 0) return -1;
+            if (bn > 0 && an === 0) return 1;
+            return (a._searchIndex ?? 0) - (b._searchIndex ?? 0);
+        });
+    });
+
+    const scoreAlbum = (album) => {
+        let score = 0;
+        const normAlb = album.normMovie || _normalizeAlbumText(album.movie);
+
+        if (ctx.coreQuery) {
+            if (normAlb === ctx.coreQuery) {
+                score += 1200;
+            } else if (
+                normAlb.startsWith(ctx.coreQuery + ' ') ||
+                new RegExp(`\\b${ctx.coreQuery.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`).test(normAlb)
+            ) {
+                score += 700;
+            } else if (
+                (normAlb.length >= 3 && ctx.coreQuery.includes(normAlb)) ||
+                (ctx.coreQuery.length >= 3 && normAlb.includes(ctx.coreQuery))
+            ) {
+                score += 400;
+            } else if (ctx.coreWords.length > 0) {
+                const albWords = new Set(normAlb.split(' ').filter(Boolean));
+                let hits = 0;
+                for (const w of ctx.coreWords) {
+                    if (albWords.has(w) || (w.length >= 4 && normAlb.includes(w))) hits++;
+                }
+                if (hits > 0) {
+                    score += 300 * (hits / ctx.coreWords.length);
+                }
+            }
+        }
+
+        if (ctx.langs.size > 0 && album.language) {
+            if (ctx.langs.has(album.language.toLowerCase())) {
+                score += 350;
+            } else {
+                score -= 400;
+            }
+        }
+
+        if (!album.isFallback) score += 200;
+        if (album.songs.length >= 2) score += 150;
+        score += Math.min(album.songs.length, 20) * 30;
+        score -= album.bestSearchIndex * 2;
+        return score;
+    };
+
     albums.sort((a, b) => {
-        const aMatch = a.language && qLower.includes(a.language.toLowerCase());
-        const bMatch = b.language && qLower.includes(b.language.toLowerCase());
-        if (aMatch && !bMatch) return -1;
-        if (!aMatch && bMatch) return 1;
-        return b.songs.length - a.songs.length;
+        const diff = scoreAlbum(b) - scoreAlbum(a);
+        if (Math.abs(diff) > 0.001) return diff;
+        if (b.songs.length !== a.songs.length) return b.songs.length - a.songs.length;
+        if (a.bestSearchIndex !== b.bestSearchIndex) return a.bestSearchIndex - b.bestSearchIndex;
+        return a.albumName.localeCompare(b.albumName);
     });
 
     return albums;
@@ -1636,22 +1946,36 @@ document.addEventListener('DOMContentLoaded', () => {
 let currentSuggestionAbortController = null;
 const suggestionMemoryCache = new Map();
 
+function showSearchHistoryOrSuggestions(query) {
+    const raw = String(query || '');
+    const trimmedLower = raw.trim().toLowerCase();
+    const historyItems = getMatchingSearchHistory(raw);
+    const cachedSuggestions = (trimmedLower.length >= 2 && suggestionMemoryCache.has(trimmedLower))
+        ? (suggestionMemoryCache.get(trimmedLower) || [])
+        : [];
+    renderSearchDropdown({
+        historyItems,
+        suggestions: cachedSuggestions,
+        query: raw,
+    });
+}
+
 async function fetchSuggestions(query) {
-    if (!query || query.trim().length < 2) {
-        document.getElementById('search-suggestions')?.classList.add('hidden');
+    const rawQuery = String(query || '');
+    const trimmed = rawQuery.trim().toLowerCase();
+    if (trimmed.length < 2) {
+        showSearchHistoryOrSuggestions(rawQuery);
         return;
     }
 
-    const trimmed = query.trim().toLowerCase();
-
     // 1. Instant client-side memory cache
     if (suggestionMemoryCache.has(trimmed)) {
-        const cached = suggestionMemoryCache.get(trimmed);
-        if (cached && cached.length > 0) {
-            renderSuggestions(cached);
-        } else {
-            document.getElementById('search-suggestions')?.classList.add('hidden');
-        }
+        const cached = suggestionMemoryCache.get(trimmed) || [];
+        renderSearchDropdown({
+            historyItems: getMatchingSearchHistory(rawQuery),
+            suggestions: cached,
+            query: rawQuery,
+        });
         return;
     }
 
@@ -1664,13 +1988,17 @@ async function fetchSuggestions(query) {
 
     try {
         const data = await API.get(`/api/search/suggestions?q=${encodeURIComponent(trimmed)}`, { signal });
+        const currentInputVal = (document.getElementById('search-input')?.value || '').trim().toLowerCase();
+        if (currentInputVal !== trimmed) return;
+
+        let cleaned = [];
         if (data && data.suggestions && data.suggestions.length > 0) {
             const blocked = [
                 'trailer', 'teaser', 'review', 'reaction', 'full movie', 'movie review',
                 'scenes', 'scene', 'comedy', 'status', 'whatsapp', 'interview', 'press meet',
                 'box office', 'public talk', 'making', 'news', 'vlog', 'shorts', 'short'
             ];
-            const cleaned = data.suggestions.filter(s => {
+            cleaned = data.suggestions.filter(s => {
                 const sLow = s.toLowerCase();
                 return !blocked.some(b => sLow.includes(b));
             });
@@ -1681,34 +2009,84 @@ async function fetchSuggestions(query) {
                 suggestionMemoryCache.delete(firstKey);
             }
             suggestionMemoryCache.set(trimmed, cleaned);
-
-            if (cleaned.length > 0) {
-                renderSuggestions(cleaned);
-            } else {
-                document.getElementById('search-suggestions')?.classList.add('hidden');
-            }
         } else {
             suggestionMemoryCache.set(trimmed, []);
-            document.getElementById('search-suggestions')?.classList.add('hidden');
         }
+
+        renderSearchDropdown({
+            historyItems: getMatchingSearchHistory(document.getElementById('search-input')?.value || rawQuery),
+            suggestions: cleaned,
+            query: document.getElementById('search-input')?.value || rawQuery,
+        });
     } catch (err) {
         if (err.name === 'AbortError') return;
-        document.getElementById('search-suggestions')?.classList.add('hidden');
+        showSearchHistoryOrSuggestions(document.getElementById('search-input')?.value || rawQuery);
     }
 }
 
-function renderSuggestions(suggestions) {
+function renderSearchDropdown({ historyItems = [], suggestions = [], query = '' } = {}) {
     const container = document.getElementById('search-suggestions');
     if (!container) return;
 
-    container.innerHTML = suggestions.map(s => `
-        <div class="suggestion-item" onclick="selectSuggestion('${escapeHtml(s)}')">
-            <i data-lucide="search"></i>
-            <span>${escapeHtml(s)}</span>
-        </div>
-    `).join('');
+    const historySet = new Set(historyItems.map(h => h.query.toLowerCase()));
+    const filteredSuggestions = (suggestions || []).filter(s => s && !historySet.has(String(s).toLowerCase()));
+
+    if (historyItems.length === 0 && filteredSuggestions.length === 0) {
+        container.innerHTML = '';
+        container.classList.add('hidden');
+        return;
+    }
+
+    const parts = [];
+    if (historyItems.length > 0) {
+        if (!String(query || '').trim()) {
+            parts.push(`
+                <div class="search-suggestions-header">
+                    <span>Recent searches</span>
+                    <button type="button" class="search-history-clear-btn" data-search-action="clear-all">Clear</button>
+                </div>
+            `);
+        }
+        historyItems.forEach(item => {
+            const safeQuery = escapeHtml(item.query);
+            parts.push(`
+                <div class="suggestion-item suggestion-history-item">
+                    <button type="button" class="suggestion-select-btn" data-search-action="select" data-query="${safeQuery}">
+                        <i data-lucide="clock"></i>
+                        <span>${safeQuery}</span>
+                    </button>
+                    <button type="button" class="suggestion-remove-btn" data-search-action="remove" data-query="${safeQuery}" aria-label="Remove ${safeQuery}">
+                        <i data-lucide="x"></i>
+                    </button>
+                </div>
+            `);
+        });
+    }
+
+    filteredSuggestions.forEach(s => {
+        const safeSuggestion = escapeHtml(s);
+        parts.push(`
+            <div class="suggestion-item">
+                <button type="button" class="suggestion-select-btn" data-search-action="select" data-query="${safeSuggestion}">
+                    <i data-lucide="search"></i>
+                    <span>${safeSuggestion}</span>
+                </button>
+            </div>
+        `);
+    });
+
+    container.innerHTML = parts.join('');
     container.classList.remove('hidden');
     safeCreateIcons({ nodes: [container] });
+}
+
+function renderSuggestions(suggestions) {
+    const rawQuery = document.getElementById('search-input')?.value || '';
+    renderSearchDropdown({
+        historyItems: getMatchingSearchHistory(rawQuery),
+        suggestions: suggestions || [],
+        query: rawQuery,
+    });
 }
 
 function selectSuggestion(query) {
@@ -1754,7 +2132,6 @@ function restorePageState() {
             if (input) input.value = query;
             document.getElementById('search-clear')?.classList.remove('hidden');
             document.getElementById('search-suggestions')?.classList.add('hidden');
-            document.getElementById('search-browse-tags')?.classList.add('hidden');
 
             // If an identical search is already active or searchResults match this query, DO NOT trigger duplicate search
             if (AppState.isSearching && activeSearchQuery === query) {
@@ -1863,7 +2240,7 @@ function renderTrackCards(tracks, containerId) {
         return `
             <div class="track-card" role="button" tabindex="0" onclick="playSingleTrack('${trackId}')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();playSingleTrack('${trackId}');}" title="${name}">
                 <div class="track-card-art">
-                    <img src="${art}" alt="" loading="lazy" onerror="if(!this.dataset.fb && '${trackId}' && !'${trackId}'.startsWith('ext_')){this.dataset.fb='1';this.src='https://i.ytimg.com/vi/${trackId}/hqdefault.jpg';}else{this.style.display='none';}">
+                    <img src="${art}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="if(!this.dataset.fb && /^[a-zA-Z0-9_-]{11}$/.test('${trackId}')){this.dataset.fb='1';this.src='https://i.ytimg.com/vi/${trackId}/hqdefault.jpg';if(AppState.knownTracks&&AppState.knownTracks['${trackId}']){AppState.knownTracks['${trackId}'].thumbnail=this.src;}}else{this.style.display='none';}">
                     <div class="track-card-play" role="button" tabindex="0" aria-label="Play ${name}" onclick="event.stopPropagation(); playSingleTrack('${trackId}')" title="Play ${name}">
                         <i data-lucide="play"></i>
                     </div>
@@ -2195,11 +2572,20 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     });
 
+    loadSearchHistory();
+
     const searchInput = document.getElementById('search-input');
+    const searchSuggestionsEl = document.getElementById('search-suggestions');
     if (searchInput) {
+        searchInput.addEventListener('focus', () => {
+            loadSearchHistory();
+            showSearchHistoryOrSuggestions(searchInput.value);
+        });
+
         searchInput.addEventListener('input', (e) => {
             const query = e.target.value;
             document.getElementById('search-clear')?.classList.toggle('hidden', !query);
+            showSearchHistoryOrSuggestions(query);
 
             clearTimeout(searchDebounceTimer);
             if (!query || query.trim().length < 2) {
@@ -2207,7 +2593,6 @@ document.addEventListener('DOMContentLoaded', () => {
                     currentSuggestionAbortController.abort();
                     currentSuggestionAbortController = null;
                 }
-                document.getElementById('search-suggestions')?.classList.add('hidden');
                 return;
             }
 
@@ -2226,6 +2611,26 @@ document.addEventListener('DOMContentLoaded', () => {
                 }
                 document.getElementById('search-suggestions')?.classList.add('hidden');
                 performSearch(searchInput.value);
+            } else if (e.key === 'Escape') {
+                document.getElementById('search-suggestions')?.classList.add('hidden');
+            }
+        });
+
+        searchSuggestionsEl?.addEventListener('click', (e) => {
+            const actionEl = e.target.closest('[data-search-action]');
+            if (!actionEl) return;
+            const action = actionEl.getAttribute('data-search-action');
+            const q = actionEl.getAttribute('data-query') || '';
+            if (action === 'select' && q) {
+                selectSuggestion(q);
+            } else if (action === 'remove' && q) {
+                e.stopPropagation();
+                removeSearchHistoryItem(q);
+                searchInput.focus();
+            } else if (action === 'clear-all') {
+                e.stopPropagation();
+                clearSearchHistory();
+                searchInput.focus();
             }
         });
 
@@ -2255,8 +2660,7 @@ document.addEventListener('DOMContentLoaded', () => {
             input.focus();
         }
         document.getElementById('search-clear')?.classList.add('hidden');
-        document.getElementById('search-suggestions')?.classList.add('hidden');
-        document.getElementById('search-browse-tags')?.classList.remove('hidden');
+        showSearchHistoryOrSuggestions('');
         document.getElementById('search-filter-tabs')?.classList.add('hidden');
         AppState.searchResults = [];
         AppState.lastSearchQuery = '';
@@ -2491,7 +2895,6 @@ function showDefaultSearchPlaceholder() {
 
     filterTabsEl?.classList.add('hidden');
     loadingEl?.classList.add('hidden');
-    document.getElementById('search-browse-tags')?.classList.remove('hidden');
 
     resultsContainer.innerHTML = `
         <div class="search-placeholder">

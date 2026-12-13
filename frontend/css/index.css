@@ -782,6 +782,25 @@ textarea {
 .device-indicator-bar i, .device-indicator-bar svg {
     width: 14px;
     height: 14px;
+    flex-shrink: 0;
+}
+
+.device-indicator-disconnect {
+    border: 1px solid rgba(255, 255, 255, 0.35);
+    background: rgba(255, 255, 255, 0.16);
+    color: #ffffff;
+    border-radius: 9999px;
+    padding: 2px 8px;
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+    cursor: pointer;
+    transition: background var(--transition-fast);
+    touch-action: manipulation;
+}
+
+.device-indicator-disconnect:hover {
+    background: rgba(255, 255, 255, 0.28);
 }
 
 /* --- Connect to a Device Drawer (Floating Frosted Glass Overlay) --- */
@@ -825,18 +844,23 @@ textarea {
 .connect-device-card {
     display: flex;
     align-items: center;
-    gap: 12px;
+    gap: 8px;
     width: 100%;
     min-height: 54px;
-    padding: 12px 14px;
+    padding: 6px 8px 6px 12px;
     border-radius: var(--radius-md);
     background: var(--card-surface);
     border: 1px solid var(--border-subtle);
     color: var(--text-primary);
     cursor: pointer;
     text-align: left;
-    transition: background var(--transition-fast), border-color var(--transition-fast);
+    transition: background var(--transition-fast), border-color var(--transition-fast), opacity var(--transition-fast);
     touch-action: manipulation;
+}
+
+#connect-local-device {
+    padding: 12px 14px;
+    gap: 12px;
 }
 
 .connect-device-card:hover {
@@ -847,6 +871,115 @@ textarea {
     background: var(--accent-tint);
     border-color: rgba(255, 46, 147, 0.45);
     color: var(--accent-primary);
+}
+
+.connect-device-card.connecting {
+    opacity: 0.8;
+    border-color: rgba(255, 46, 147, 0.35);
+}
+
+.connect-device-main {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex: 1;
+    min-width: 0;
+    min-height: 42px;
+    padding: 4px 2px;
+    border: none;
+    background: transparent;
+    color: inherit;
+    cursor: pointer;
+    text-align: left;
+    font: inherit;
+    touch-action: manipulation;
+}
+
+.connect-card-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+}
+
+.connect-fav-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 34px;
+    height: 34px;
+    border-radius: var(--radius-sm);
+    border: none;
+    background: transparent;
+    color: var(--text-tertiary);
+    cursor: pointer;
+    transition: color var(--transition-fast), background var(--transition-fast);
+    touch-action: manipulation;
+}
+
+.connect-fav-btn:hover {
+    color: var(--accent-primary);
+    background: var(--bg-hover);
+}
+
+.connect-fav-btn.is-favorite {
+    color: var(--accent-primary);
+}
+
+.connect-fav-btn.is-favorite svg {
+    fill: currentColor;
+}
+
+.connect-fav-btn i,
+.connect-fav-btn svg {
+    width: 16px;
+    height: 16px;
+}
+
+.connect-disconnect-btn {
+    padding: 5px 10px;
+    min-height: 30px;
+    border-radius: 9999px;
+    border: 1px solid rgba(255, 46, 147, 0.35);
+    background: rgba(255, 46, 147, 0.1);
+    color: var(--accent-dark);
+    font-size: 11px;
+    font-weight: 700;
+    cursor: pointer;
+    transition: background var(--transition-fast), color var(--transition-fast);
+    touch-action: manipulation;
+}
+
+.connect-disconnect-btn:hover {
+    background: var(--accent-primary);
+    color: #ffffff;
+}
+
+.connect-section {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.connect-section.hidden {
+    display: none !important;
+}
+
+.connect-section-clear {
+    border: none;
+    background: transparent;
+    color: var(--text-tertiary);
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+    padding: 2px 6px;
+    border-radius: var(--radius-sm);
+    transition: color var(--transition-fast), background var(--transition-fast);
+}
+
+.connect-section-clear:hover {
+    color: var(--accent-primary);
+    background: var(--bg-hover);
 }
 
 .connect-device-icon {
@@ -1573,6 +1706,12 @@ textarea {
     box-shadow: var(--shadow-sm);
     transition: all var(--transition-base);
     position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-weight: 700;
+    font-size: var(--text-xl);
+    color: var(--text-secondary);
 }
 
 .artist-card:hover .artist-card-avatar {
@@ -1794,23 +1933,57 @@ textarea {
     left: 0;
     max-width: 600px;
     width: 100%;
+    max-height: 360px;
+    overflow-y: auto;
     background: var(--bg-elevated);
     border: 1px solid var(--border-default);
     border-radius: var(--radius-md);
     box-shadow: var(--shadow-lg);
     margin-top: var(--space-xs);
-    overflow: hidden;
     z-index: 20;
+}
+
+.search-suggestions-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: var(--space-xs) var(--space-lg);
+    border-bottom: 1px solid var(--border-subtle);
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.03em;
+    text-transform: uppercase;
+    color: var(--text-tertiary);
+}
+
+.search-history-clear-btn {
+    border: none;
+    background: transparent;
+    color: var(--text-tertiary);
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+    padding: 4px 8px;
+    border-radius: var(--radius-sm);
+    transition: color var(--transition-fast), background var(--transition-fast);
+    touch-action: manipulation;
+}
+
+.search-history-clear-btn:hover {
+    color: var(--accent-primary);
+    background: var(--bg-hover);
 }
 
 .suggestion-item {
     display: flex;
     align-items: center;
-    gap: var(--space-md);
-    padding: var(--space-sm) var(--space-lg);
-    cursor: pointer;
+    justify-content: space-between;
+    gap: var(--space-sm);
+    padding: 0 var(--space-sm) 0 var(--space-lg);
+    min-height: 42px;
     font-size: var(--text-sm);
     color: var(--text-secondary);
+    transition: background var(--transition-fast), color var(--transition-fast);
 }
 
 .suggestion-item:hover {
@@ -1818,10 +1991,62 @@ textarea {
     color: var(--text-primary);
 }
 
-.suggestion-item i {
+.suggestion-select-btn {
+    display: flex;
+    align-items: center;
+    gap: var(--space-md);
+    flex: 1;
+    min-width: 0;
+    min-height: 40px;
+    padding: var(--space-xs) 0;
+    border: none;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+    touch-action: manipulation;
+}
+
+.suggestion-select-btn span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.suggestion-select-btn i,
+.suggestion-select-btn svg {
     width: 14px;
     height: 14px;
+    flex-shrink: 0;
     color: var(--text-tertiary);
+}
+
+.suggestion-remove-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 34px;
+    height: 34px;
+    border: none;
+    background: transparent;
+    color: var(--text-tertiary);
+    border-radius: var(--radius-full);
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: color var(--transition-fast), background var(--transition-fast);
+    touch-action: manipulation;
+}
+
+.suggestion-remove-btn:hover {
+    color: var(--accent-primary);
+    background: var(--bg-hover);
+}
+
+.suggestion-remove-btn i,
+.suggestion-remove-btn svg {
+    width: 14px;
+    height: 14px;
 }
 
 /* Search Filter Tabs (Anthropic Claude Segmented Control) */
@@ -3555,6 +3780,16 @@ select:focus-visible {
         box-shadow: var(--shadow-xl);
     }
 
+    .connect-fav-btn {
+        width: 44px;
+        height: 44px;
+    }
+
+    .connect-disconnect-btn {
+        min-height: 36px;
+        padding: 6px 12px;
+    }
+
     .nav-menu {
         display: flex;
         flex-direction: row;
@@ -3839,7 +4074,12 @@ select:focus-visible {
 
     /* Search & Autocomplete mobile */
     .search-suggestions {
-        max-height: 260px;
+        max-height: 280px;
+    }
+
+    .suggestion-remove-btn {
+        width: 44px;
+        height: 44px;
     }
 
     /* Library Tabs Mobile Scroll */

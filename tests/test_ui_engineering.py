@@ -101,5 +101,14 @@ class TestUIEngineering(unittest.TestCase):
         self.assertNotIn("user-scalable=no", self.index_html)
         self.assertIn(".sidebar-header-row", self.index_css.split("@media (max-width: 768px)")[1])
 
+    def test_play_button_loading_spinner_wiring(self):
+        """Verify Play/Pause buttons render a rotating loading spinner while tracks load/buffer."""
+        player_js = (self.root_dir / "frontend" / "js" / "player.js").read_text(encoding="utf-8")
+        self.assertIn("@keyframes wavePlaySpin", self.player_css)
+        self.assertIn(".btn-play-spinner", self.player_css)
+        self.assertIn("setLoadingState", player_js)
+        self.assertIn("_renderPlayPauseButtons", player_js)
+        self.assertIn("btn-play-spinner", player_js)
+
 if __name__ == '__main__':
     unittest.main()

@@ -55,6 +55,8 @@ CHANNEL_BUMPER_PROFILES = {
     "mythri movie makers": 4.0,
 }
 
+LYRICS_CACHE_VERSION = 2
+
 # Explicit instrumental / BGM / score indicators that have no vocal lyrics
 _BGM_PATTERN = re.compile(
     r"\b("
@@ -90,8 +92,6 @@ def is_instrumental_or_bgm_track(
         return False
     if _BGM_PATTERN.search(combined):
         return True
-    if _THEME_ONLY_PATTERN.search(title_l) or _THEME_ONLY_PATTERN.search(album_l):
-        return True
     if _SUITE_ONLY_PATTERN.search(album_l):
         return True
     return False
@@ -124,8 +124,9 @@ def is_candidate_metadata_mismatch(
     lang_score: int = 0,
 ) -> bool:
     """
-    Reject LRCLIB false-positive matches on shared short titles (e.g. 'Dude' BGM matching
-    an unrelated rap song titled 'Dude') when neither artist nor album matches.
+    Reject LRCLIB false-positive matches on shared short titles (e.g. 'Dude' BGM or
+    'Gudiya' single matching an unrelated Odia/Hindi song 'Sambalpuri Gudiya')
+    when artist/album/duration do not corroborate the identity.
     """
     if result.get("instrumental"):
         return True
@@ -133,27 +134,47 @@ def is_candidate_metadata_mismatch(
     r_artist = (result.get("artistName") or "").lower()
     r_album = (result.get("albumName") or "").lower()
     r_track = (result.get("trackName") or "").lower()
-    r_meta_tokens = _meta_tokens(f"{r_artist} {r_album} {r_track}")
+    r_meta_tokens = _meta_tokens(f"{r_artist} {r_album}")
 
+    track_tokens = _meta_tokens(track_name)
     exp_artist = _meta_tokens(artist_name, exclude_labels=True)
     exp_album = _meta_tokens(album_name)
-    artist_match = bool(exp_artist and exp_artist.intersection(_meta_tokens(r_artist)))
-    # Compare expected album strictly against candidate albumName (not trackName, which can match title alone)
-    album_match = bool(exp_album and exp_album.intersection(_meta_tokens(r_album)))
+    # Single-release albums named identically to the track title (e.g. track='Gudiya', album='Gudiya')
+    # must NOT count as independent album verification against unrelated songs containing that word.
+    distinct_album = bool(exp_album and not exp_album.issubset(track_tokens))
 
-    if (exp_artist or exp_album) and not artist_match and not album_match:
-        # Check if artist tokens appear anywhere in candidate metadata before rejecting
-        if exp_artist and exp_artist.intersection(r_meta_tokens):
+    artist_match = bool(exp_artist and exp_artist.intersection(_meta_tokens(r_artist)))
+    album_match = bool(distinct_album and exp_album.intersection(_meta_tokens(r_album)))
+
+    if exp_artist and not artist_match:
+        if exp_artist.intersection(r_meta_tokens):
             artist_match = True
 
-    if (exp_artist or exp_album) and not artist_match and not album_match:
-        clean_t = re.sub(r"[\(\[\{].*?[\)\]\}]", "", track_name or "").strip()
-        title_words = re.findall(r"[a-zA-Z0-9]{2,}", clean_t)
-        r_dur = float(result.get("duration") or 0)
-        dur_diff = abs(r_dur - float(duration)) if (duration > 0 and r_dur > 0) else 0.0
-        # Short/ambiguous titles or mismatched durations without any artist/album overlap are false matches
-        if len(title_words) <= 2 or dur_diff > 10.0 or lang_score < 35:
+    r_dur = float(result.get("duration") or 0)
+    dur_diff = abs(r_dur - float(duration)) if (duration > 0 and r_dur > 0) else 0.0
+
+    # Large duration divergence without matching artist indicates a completely different song
+    if duration > 0 and r_dur > 0 and dur_diff > 45.0 and not artist_match:
+        return True
+
+    clean_t = re.sub(r"[\(\[\{].*?[\)\]\}]", "", track_name or "").strip()
+    title_words = re.findall(r"[a-zA-Z0-9]{2,}", clean_t)
+
+    # Vocal tracks with 'theme' in title require strict identity & duration parity
+    # so instrumental themes never pick up unrelated vocal tracks.
+    if _THEME_ONLY_PATTERN.search(track_name or ""):
+        if not artist_match and not album_match:
             return True
+        if duration > 0 and r_dur > 0 and dur_diff > 20.0:
+            return True
+
+    if not artist_match and not album_match:
+        if exp_artist or distinct_album:
+            if len(title_words) <= 2 or dur_diff > 10.0 or lang_score < 35:
+                return True
+        else:
+            if len(title_words) <= 2 and duration > 0 and r_dur > 0 and dur_diff > 20.0:
+                return True
 
     return False
 
@@ -199,11 +220,26 @@ LANG_EXCLUSIVE_LABELS = {
 }
 
 
+_INDIC_SCRIPT_RANGES = {
+    "hindi": r"[\u0900-\u097F]",
+    "marathi": r"[\u0900-\u097F]",
+    "bhojpuri": r"[\u0900-\u097F]",
+    "bengali": r"[\u0980-\u09FF]",
+    "punjabi": r"[\u0A00-\u0A7F]",
+    "gujarati": r"[\u0A80-\u0AFF]",
+    "odia": r"[\u0B00-\u0B7F]",
+    "tamil": r"[\u0B80-\u0BFF]",
+    "telugu": r"[\u0C00-\u0C7F]",
+    "kannada": r"[\u0C80-\u0CFF]",
+    "malayalam": r"[\u0D00-\u0D7F]",
+}
+
+
 def is_unwanted_foreign_script(text: str, target_lang: str) -> bool:
     """Check if text contains foreign scripts unrelated to target language."""
     if not text:
         return False
-    lang_lower = (target_lang or "").lower()
+    lang_lower = (target_lang or "").lower().strip()
 
     # Reject CJK ideographs, Hiragana, Katakana, Hangul for non-East-Asian
     if lang_lower not in ["chinese", "japanese", "korean", "mandarin", "cantonese"]:
@@ -224,6 +260,18 @@ def is_unwanted_foreign_script(text: str, target_lang: str) -> bool:
     if lang_lower != "thai":
         if re.search(r"[\u0e00-\u0e7f]", text):
             return True
+
+    # Cross-Indic & English script isolation when target language is known
+    if lang_lower == "english":
+        if re.search(r"[\u0900-\u0D7F]", text):
+            return True
+    elif lang_lower in _INDIC_SCRIPT_RANGES:
+        own_pat = _INDIC_SCRIPT_RANGES[lang_lower]
+        for script_lang, pat in _INDIC_SCRIPT_RANGES.items():
+            if pat == own_pat:
+                continue
+            if re.search(pat, text):
+                return True
 
     return False
 
@@ -423,6 +471,193 @@ def clean_song_titles(raw_title: str, raw_artist: str = "", album_name: str = ""
     return res
 
 
+async def fetch_ytmusic_lyrics(
+    video_id: str = "",
+    track_name: str = "",
+    artist_name: str = "",
+    album_name: str = "",
+    duration: int = 0,
+    language: str = "",
+    channel: str = "",
+    uploader: str = "",
+    is_art_track: bool = False,
+) -> Optional[dict]:
+    """
+    Retrieve official synced/plain lyrics directly from YouTube Music (LyricFind / Musixmatch)
+    when LRCLIB has no verified match (e.g. regional tracks like Yamaho Yama from Chirutha).
+    """
+    if video_id and video_id.startswith(("ext_", "sub_", "jf_", "plex_", "am_")):
+        return None
+
+    from app.services.youtube_service import (
+        _get_ytmusic,
+        _ytdlp_executor,
+        _normalize_lang_match_text,
+        _artists_overlap,
+        _movies_match,
+        _parse_duration_str,
+    )
+
+    yt = _get_ytmusic()
+    if yt is None:
+        return None
+
+    def _fetch_sync():
+        browse_id = ""
+        matched_title = track_name
+        matched_artist = artist_name
+        matched_dur = float(duration or 0)
+
+        # 1. Direct lookup on the playing video_id
+        if video_id and len(video_id) == 11:
+            try:
+                wp = yt.get_watch_playlist(videoId=video_id, limit=1) or {}
+                browse_id = wp.get("lyrics") or ""
+            except Exception as e:
+                logger.debug(f"YTMusic watch playlist lyrics lookup failed for {video_id}: {e}")
+
+        # 2. If playing video_id has no lyrics link (e.g. music video upload), resolve matching Art Track
+        if not browse_id and track_name:
+            clean_q = re.sub(r"[\(\[\{].*?[\)\]\}]", "", track_name)
+            clean_q = re.sub(r"\b(song|video|audio|lyrical|lyrics|full)\b", "", clean_q, flags=re.IGNORECASE).strip()
+            search_q = " ".join(p for p in [clean_q, album_name, artist_name.split(",")[0] if artist_name else ""] if p).strip()
+            try:
+                candidates = yt.search(search_q, filter="songs", limit=5) or []
+                norm_target = _normalize_lang_match_text(clean_q or track_name)
+                for cand in candidates:
+                    cid = cand.get("videoId")
+                    ctitle = cand.get("title") or ""
+                    if not cid or not ctitle:
+                        continue
+                    norm_cand = _normalize_lang_match_text(ctitle)
+                    if norm_cand != norm_target and norm_target not in norm_cand and norm_cand not in norm_target:
+                        continue
+                    cdur = int(cand.get("duration_seconds") or 0) or _parse_duration_str(cand.get("duration"))
+                    if duration > 0 and cdur > 0 and abs(cdur - duration) > 18:
+                        continue
+                    c_artists = ", ".join(a.get("name", "") for a in (cand.get("artists") or []) if isinstance(a, dict))
+                    c_alb_obj = cand.get("album")
+                    c_album = c_alb_obj.get("name", "") if isinstance(c_alb_obj, dict) else ""
+                    if artist_name and c_artists and not _artists_overlap(artist_name, c_artists):
+                        if not (album_name and c_album and _movies_match(album_name, c_album)):
+                            continue
+                    wp = yt.get_watch_playlist(videoId=cid, limit=1) or {}
+                    if wp.get("lyrics"):
+                        browse_id = wp["lyrics"]
+                        matched_title = ctitle
+                        matched_artist = c_artists or artist_name
+                        matched_dur = float(cdur or duration or 0)
+                        break
+            except Exception as e:
+                logger.debug(f"YTMusic song lyrics search failed for '{track_name}': {e}")
+
+        if not browse_id:
+            return None
+
+        try:
+            lyr = yt.get_lyrics(browse_id, timestamps=True)
+        except TypeError:
+            lyr = yt.get_lyrics(browse_id)
+        except Exception as e:
+            logger.debug(f"YTMusic get_lyrics failed for {browse_id}: {e}")
+            return None
+
+        if not lyr or not lyr.get("lyrics"):
+            return None
+
+        return {
+            "has_ts": bool(lyr.get("hasTimestamps")),
+            "raw_lyrics": lyr.get("lyrics"),
+            "track_name": matched_title,
+            "artist_name": matched_artist,
+            "duration": matched_dur,
+        }
+
+    loop = asyncio.get_running_loop()
+    try:
+        raw_res = await asyncio.wait_for(
+            loop.run_in_executor(_ytdlp_executor, _fetch_sync),
+            timeout=5.5,
+        )
+    except Exception as e:
+        logger.debug(f"YTMusic lyrics executor note for '{track_name}': {e}")
+        return None
+
+    if not raw_res:
+        return None
+
+    raw_lyrics = raw_res["raw_lyrics"]
+    synced_lines: List[Dict] = []
+    plain_raw_lines: List[str] = []
+
+    if raw_res["has_ts"] and isinstance(raw_lyrics, list):
+        for item in raw_lyrics:
+            txt = (item.get("text") if isinstance(item, dict) else getattr(item, "text", "")) or ""
+            start_ms = (item.get("start_time") if isinstance(item, dict) else getattr(item, "start_time", 0)) or 0
+            txt = txt.strip()
+            if not txt:
+                continue
+            plain_raw_lines.append(txt)
+            synced_lines.append({
+                "time": round(float(start_ms) / 1000.0, 2),
+                "text": transliterate_indic_to_english(txt),
+            })
+        raw_text = "\n".join(plain_raw_lines)
+    elif isinstance(raw_lyrics, str):
+        raw_text = raw_lyrics.strip()
+    else:
+        return None
+
+    if not raw_text:
+        return None
+
+    # Verify target language isolation before returning
+    lang_score = _score_result_for_language(
+        {
+            "trackName": raw_res["track_name"],
+            "artistName": raw_res["artist_name"],
+            "albumName": album_name,
+            "plainLyrics": raw_text,
+        },
+        language,
+        album_name,
+    )
+    if lang_score <= -500:
+        logger.info(f"🚫 Rejected YTMusic lyrics for '{track_name}' due to language mismatch ({language})")
+        return None
+
+    auto_offset = 0.0
+    if synced_lines:
+        first_line_t = synced_lines[0]["time"]
+        auto_offset = calculate_auto_sync_offset(
+            channel=channel,
+            uploader=uploader,
+            title=track_name,
+            video_dur=float(duration),
+            lrc_dur=float(raw_res.get("duration") or duration or 0),
+            first_line_time=first_line_t,
+            is_art_track=is_art_track,
+        )
+        if auto_offset > 0:
+            for line in synced_lines:
+                line["time"] = max(0.0, round(line["time"] + auto_offset, 2))
+
+    plain_translit = transliterate_indic_to_english(raw_text)
+    logger.info(
+        f"🎶 Selected YouTube Music lyrics for '{track_name}' "
+        f"(synced={len(synced_lines)}, auto_offset={auto_offset}s)"
+    )
+    return {
+        "source": "ytmusic_synced" if synced_lines else "ytmusic",
+        "synced_lyrics": synced_lines,
+        "plain_lyrics": plain_translit,
+        "track_name": raw_res["track_name"] or track_name,
+        "artist_name": raw_res["artist_name"] or artist_name,
+        "duration": raw_res["duration"] or float(duration or 0),
+        "auto_offset": auto_offset,
+    }
+
+
 async def fetch_web_lyrics(
     title: str,
     album: str = "",
@@ -433,12 +668,12 @@ async def fetch_web_lyrics(
     is_art_track: bool = False,
 ) -> Optional[dict]:
     """
-    Multi-source fallback scraper for authentic localized lyrics (Paatly, BharatLyrics, TeluguLyrics).
+    Multi-source fallback scraper for authentic localized lyrics (Paatly).
     Ensures that when LRCLIB only has Tamil lyrics for a multi-language film song, the authentic
-    Telugu lyrics (e.g. by Bhaskarabhatla for Jailer 2) are retrieved and synchronized.
+    regional lyrics are retrieved and synchronized.
     """
-    lang_lower = (language or "").lower()
-    if not lang_lower:
+    lang_lower = (language or "").lower().strip()
+    if lang_lower not in ("telugu", "tamil", "hindi"):
         return None
 
     clean_title = re.sub(r"[\(\[\{].*?[\)\]\}]", "", title)
@@ -447,64 +682,75 @@ async def fetch_web_lyrics(
     slug_album = re.sub(r"[^a-zA-Z0-9]+", "-", album.lower()).strip("-") if album else ""
 
     urls = []
-    if slug_album:
+    if slug_album and slug_album != slug_title:
         urls.append(f"https://paatly.com/song/{slug_title}-{slug_album}-lyrics-{lang_lower}/")
         urls.append(f"https://paatly.com/song/{slug_title}-{slug_album}-lyrics/")
     urls.append(f"https://paatly.com/song/{slug_title}-lyrics-{lang_lower}/")
     urls.append(f"https://paatly.com/song/{slug_title}-lyrics/")
 
-    client = httpx.AsyncClient(
-        headers={"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36"},
-        timeout=6.0,
-    )
+    client = get_http_client()
+    headers = {"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36"}
 
-    try:
-        for u in urls:
-            try:
-                r = await client.get(u)
-                if r.status_code == 200:
-                    html = r.text
-                    romanized = re.findall(r"<div[^>]*class=\"[^\"]*paatly-romanized-line[^\"]*\"[^>]*>(.*?)</div>", html, re.DOTALL)
-                    native = re.findall(r"<div[^>]*class=\"[^\"]*paatly-native-line[^\"]*\"[^>]*>(.*?)</div>", html, re.DOTALL)
+    for u in urls:
+        try:
+            r = await client.get(u, headers=headers, timeout=6.0)
+            if r.status_code == 200:
+                html = r.text
+                romanized = re.findall(r"<div[^>]*class=\"[^\"]*paatly-romanized-line[^\"]*\"[^>]*>(.*?)</div>", html, re.DOTALL)
+                native = re.findall(r"<div[^>]*class=\"[^\"]*paatly-native-line[^\"]*\"[^>]*>(.*?)</div>", html, re.DOTALL)
 
-                    if lang_lower == "telugu":
-                        has_telugu = any(any("\u0C00" <= c <= "\u0C7F" for c in l) for l in native) or "telugu" in u
-                        if has_telugu:
-                            lines = [l.strip() for l in (romanized or native) if l.strip()]
-                            # Ensure lines do not contain Tamil words
-                            if not any(any(tw in l.lower() for tw in ["thalaivanthaan", "chonnaa", "innaikkum"]) for l in lines):
-                                logger.info(f"✅ Successfully extracted authentic Telugu lyrics from: {u}")
-                                auto_offset = calculate_auto_sync_offset(
-                                    channel=channel,
-                                    uploader=uploader,
-                                    title=title,
-                                    video_dur=float(duration),
-                                    lrc_dur=float(duration),
-                                    first_line_time=1.0,
-                                    is_art_track=is_art_track,
-                                )
-                                # Generate pacing timestamps across duration
-                                dur_val = float(duration) if duration > 0 else 210.0
-                                start_t = max(2.0, auto_offset + 3.0)
-                                pacing = max(2.0, (dur_val - start_t - 10.0) / max(1, len(lines)))
-                                synced = [
-                                    {"time": round(start_t + (i * pacing), 2), "text": l}
-                                    for i, l in enumerate(lines)
-                                ]
-                                await client.aclose()
-                                return {
-                                    "source": f"web_{lang_lower}",
-                                    "synced_lyrics": synced,
-                                    "plain_lyrics": "\n".join(lines),
-                                    "track_name": title,
-                                    "artist_name": album,
-                                    "duration": dur_val,
-                                    "auto_offset": auto_offset,
-                                }
-            except Exception:
-                pass
-    finally:
-        await client.aclose()
+                lines = [transliterate_indic_to_english(re.sub(r"<[^>]+>", "", l).strip()) for l in (romanized or native)]
+                lines = [l for l in lines if l]
+                if not lines:
+                    continue
+
+                raw_joined = "\n".join(native or romanized)
+                if is_unwanted_foreign_script(raw_joined, lang_lower):
+                    continue
+
+                lang_ok = False
+                if lang_lower == "telugu":
+                    has_telugu = any(any("\u0C00" <= c <= "\u0C7F" for c in l) for l in native) or "telugu" in u
+                    if has_telugu and not any(any(tw in l.lower() for tw in ["thalaivanthaan", "chonnaa", "innaikkum"]) for l in lines):
+                        lang_ok = True
+                elif lang_lower == "tamil":
+                    has_tamil = any(any("\u0B80" <= c <= "\u0BFF" for c in l) for l in native) or "tamil" in u
+                    if has_tamil and not any(any(tw in l.lower() for tw in TELUGU_PHONETIC_MARKERS) for l in lines):
+                        lang_ok = True
+                elif lang_lower == "hindi":
+                    has_hindi = any(any("\u0900" <= c <= "\u097F" for c in l) for l in native) or "hindi" in u
+                    if has_hindi:
+                        lang_ok = True
+
+                if lang_ok:
+                    logger.info(f"✅ Successfully extracted authentic {language} lyrics from: {u}")
+                    auto_offset = calculate_auto_sync_offset(
+                        channel=channel,
+                        uploader=uploader,
+                        title=title,
+                        video_dur=float(duration),
+                        lrc_dur=float(duration),
+                        first_line_time=1.0,
+                        is_art_track=is_art_track,
+                    )
+                    dur_val = float(duration) if duration > 0 else 210.0
+                    start_t = max(2.0, auto_offset + 3.0)
+                    pacing = max(2.0, (dur_val - start_t - 10.0) / max(1, len(lines)))
+                    synced = [
+                        {"time": round(start_t + (i * pacing), 2), "text": l}
+                        for i, l in enumerate(lines)
+                    ]
+                    return {
+                        "source": f"web_{lang_lower}",
+                        "synced_lyrics": synced,
+                        "plain_lyrics": "\n".join(lines),
+                        "track_name": title,
+                        "artist_name": album,
+                        "duration": dur_val,
+                        "auto_offset": auto_offset,
+                    }
+        except Exception:
+            pass
 
     return None
 
@@ -535,11 +781,11 @@ async def get_lyrics(
     db = database.db
     cache_id = f"{video_id}_{language.lower()}" if (video_id and language) else (video_id or "")
 
-    # Check negative cache in database
+    # Check negative cache in database (respect cache version so stale entries auto-heal)
     if db is not None and cache_id:
         try:
             cached = await db.lyrics_cache.find_one({"_id": cache_id})
-            if cached and cached.get("found") is False:
+            if cached and cached.get("found") is False and cached.get("cache_ver", 1) >= LYRICS_CACHE_VERSION:
                 cached_at = cached.get("cached_at")
                 if cached_at:
                     if cached_at.tzinfo is None:
@@ -571,6 +817,7 @@ async def get_lyrics(
             logger.debug(f"LRCLIB search error for query '{q}': {e}")
         return (q, [])
 
+    lrclib_plain_fallback = None
     try:
         query_results = await asyncio.gather(
             *[_fetch_query(q) for q in queries],
@@ -653,12 +900,36 @@ async def get_lyrics(
                         f"🎤 Selected lyrics for '{track_name}' (query='{q}', score={total_score}, dur_score={dur_score}, auto_offset={auto_offset}s): "
                         f"{r.get('trackName')} by {r.get('artistName')}"
                     )
-                    return parsed
+                    if parsed["synced_lyrics"]:
+                        return parsed
+                    lrclib_plain_fallback = parsed
+                    break
 
     except Exception as e:
         logger.warning(f"Lyrics search error for '{track_name}': {e}")
 
-    # Fallback to Web Lyrics Engine if LRCLIB had no verified target-language lyrics
+    # Fallback / upgrade to YouTube Music official lyrics (LyricFind/Musixmatch timed or plain)
+    try:
+        ytm_res = await fetch_ytmusic_lyrics(
+            video_id=video_id,
+            track_name=track_name,
+            artist_name=artist_name,
+            album_name=album_name,
+            duration=duration,
+            language=language,
+            channel=channel,
+            uploader=uploader,
+            is_art_track=is_art_track,
+        )
+        if ytm_res and (ytm_res.get("synced_lyrics") or not lrclib_plain_fallback):
+            return ytm_res
+    except Exception as e:
+        logger.debug(f"YTMusic lyrics fallback error: {e}")
+
+    if lrclib_plain_fallback:
+        return lrclib_plain_fallback
+
+    # Fallback to Web Lyrics Engine if LRCLIB & YTMusic had no verified target-language lyrics
     try:
         web_res = await fetch_web_lyrics(
             title=track_name,
@@ -684,6 +955,7 @@ async def get_lyrics(
                         "lyrics": None,
                         "synced": False,
                         "found": False,
+                        "cache_ver": LYRICS_CACHE_VERSION,
                         "cached_at": datetime.now(timezone.utc),
                     }
                 },

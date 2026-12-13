@@ -1,12 +1,17 @@
 /**
  * Wave Connect & Cast Manager
  * Unified multi-device playback engine supporting:
- *   1. Google Cast / Chromecast Web Sender SDK (Default Media Receiver)
+ *   1. Google Cast / Chromecast (Server CastV2 LAN control + Web Sender SDK)
  *   2. Wave Connect WebSocket Receivers (/tv & other Wave apps/browsers)
  *   3. Smart TV UPnP/DLNA MediaRenderers (via backend SOAP proxy)
  *   4. Browser Remote Playback API (AirPlay / Wireless Display)
  */
 const CastManager = {
+    FAVORITES_STORAGE_KEY: 'wave_cast_favorites',
+    RECENT_STORAGE_KEY: 'wave_cast_recent',
+    ACTIVE_TARGET_STORAGE_KEY: 'wave_cast_active_target',
+    MAX_RECENT_DEVICES: 5,
+
     deviceId: null,
     deviceName: '',
     room: 'default',
@@ -15,11 +20,14 @@ const CastManager = {
     reconnectTimer: null,
 
     // Active remote target: null = local playback ('This computer' / 'This device')
-    // { id, name, type, protocol, protocol_label }
+    // { id, name, type, protocol, protocol_label, host, port, model, _useServerCast }
     activeTarget: null,
     devices: [],
+    favorites: [],
+    recentDevices: [],
     streamOrigin: '',
     lanBaseUrl: '',
+    _connectingDeviceId: null,
 
     // Google Cast Web Sender SDK state
     castSdkLoaded: false,
@@ -31,7 +39,7 @@ const CastManager = {
     _castMediaLoadedId: null,
     _castHasStartedPlaying: false,
 
-    // Remote state mirror for Wave Connect / DLNA
+    // Remote state mirror for Wave Connect / DLNA / Server Cast
     remoteState: {
         isPlaying: false,
         position: 0,
@@ -39,10 +47,15 @@ const CastManager = {
         volume: 80,
     },
     _dlnaTickTimer: null,
+    _serverCastTimer: null,
+    _serverCastStarted: false,
+    _serverCastPollErrors: 0,
+    _serverCastExitMisses: 0,
 
     init() {
         this.deviceId = this._getOrCreateDeviceId();
         this.deviceName = this._detectLocalDeviceName();
+        this._loadSavedDevices();
         this.bindUI();
         this.fetchCastInfo();
         this.initGoogleCastSDK();
@@ -50,6 +63,11 @@ const CastManager = {
         this.setupRemotePlaybackAPI();
         this.renderDevices();
         this.updateDeviceIndicator();
+
+        const savedActive = this._loadActiveTarget();
+        if (savedActive) {
+            this._restorePersistedConnection(savedActive);
+        }
     },
 
     _getOrCreateDeviceId() {
@@ -80,6 +98,243 @@ const CastManager = {
         return Boolean(this.activeTarget);
     },
 
+    // =========================================================================
+    // Saved Favorites, Previously Connected & Active Target Persistence
+    // =========================================================================
+
+    _serializeDevice(device) {
+        if (!device || !device.id) return null;
+        return {
+            id: String(device.id),
+            name: String(device.name || 'Device'),
+            type: String(device.type || 'tv'),
+            protocol: String(device.protocol || 'wave_connect'),
+            protocol_label: String(device.protocol_label || device.protocol || 'Cast'),
+            host: device.host ? String(device.host) : '',
+            port: device.port ? Number(device.port) : (device.protocol === 'googlecast' ? 8009 : 0),
+            model: device.model ? String(device.model) : '',
+            can_control_server: Boolean(device.can_control_server || (device.protocol === 'googlecast' && device.host)),
+        };
+    },
+
+    _deviceHintPayload(device) {
+        if (!device || !device.host) return undefined;
+        return {
+            host: device.host,
+            port: device.port || 8009,
+            name: device.name || 'Google Cast',
+            model: device.model || 'Google Cast',
+        };
+    },
+
+    _loadSavedDevices() {
+        try {
+            const rawFavs = JSON.parse(localStorage.getItem(this.FAVORITES_STORAGE_KEY) || '[]');
+            this.favorites = Array.isArray(rawFavs)
+                ? rawFavs.map(d => this._serializeDevice(d)).filter(Boolean)
+                : [];
+        } catch (e) {
+            this.favorites = [];
+        }
+
+        try {
+            const rawRecent = JSON.parse(localStorage.getItem(this.RECENT_STORAGE_KEY) || '[]');
+            this.recentDevices = Array.isArray(rawRecent)
+                ? rawRecent
+                    .map(d => {
+                        const clean = this._serializeDevice(d);
+                        if (!clean) return null;
+                        return { ...clean, lastConnectedAt: Number(d.lastConnectedAt || Date.now()) };
+                    })
+                    .filter(Boolean)
+                    .slice(0, this.MAX_RECENT_DEVICES)
+                : [];
+        } catch (e) {
+            this.recentDevices = [];
+        }
+    },
+
+    _saveFavorites() {
+        try {
+            localStorage.setItem(this.FAVORITES_STORAGE_KEY, JSON.stringify(this.favorites));
+        } catch (e) {}
+    },
+
+    _saveRecentDevices() {
+        try {
+            localStorage.setItem(this.RECENT_STORAGE_KEY, JSON.stringify(this.recentDevices));
+        } catch (e) {}
+    },
+
+    _saveActiveTarget(target, track = null) {
+        try {
+            if (!target) {
+                localStorage.removeItem(this.ACTIVE_TARGET_STORAGE_KEY);
+                return;
+            }
+            const serialized = this._serializeDevice(target);
+            if (!serialized) return;
+            const currentTrack = track || ((typeof Player !== 'undefined') ? Player.currentTrack : null);
+            const leanTrack = currentTrack ? {
+                video_id: currentTrack.video_id || currentTrack.id || '',
+                title: currentTrack.title || currentTrack.track_name || '',
+                track_name: currentTrack.track_name || currentTrack.title || '',
+                artist: currentTrack.artist || '',
+                movie: currentTrack.movie || '',
+                album: currentTrack.album || '',
+                thumbnail: currentTrack.thumbnail || currentTrack.album_art || '',
+                duration: currentTrack.duration || 0,
+                is_extracted: Boolean(currentTrack.is_extracted),
+            } : null;
+            localStorage.setItem(
+                this.ACTIVE_TARGET_STORAGE_KEY,
+                JSON.stringify({
+                    ...serialized,
+                    _useServerCast: Boolean(target._useServerCast),
+                    lastTrack: leanTrack,
+                    connectedAt: Date.now(),
+                })
+            );
+        } catch (e) {}
+    },
+
+    _loadActiveTarget() {
+        try {
+            const raw = localStorage.getItem(this.ACTIVE_TARGET_STORAGE_KEY);
+            if (!raw) return null;
+            const parsed = JSON.parse(raw);
+            if (!parsed || !parsed.id) return null;
+            return {
+                ...this._serializeDevice(parsed),
+                _useServerCast: Boolean(parsed._useServerCast),
+                lastTrack: parsed.lastTrack || null,
+            };
+        } catch (e) {
+            return null;
+        }
+    },
+
+    isFavorite(deviceId) {
+        return this.favorites.some(d => d.id === deviceId);
+    },
+
+    toggleFavorite(device) {
+        if (!device || !device.id || device.protocol === 'remote_playback') return;
+        const idx = this.favorites.findIndex(d => d.id === device.id);
+        if (idx >= 0) {
+            this.favorites.splice(idx, 1);
+            this._saveFavorites();
+            this.renderDevices();
+            if (typeof showToast === 'function') {
+                showToast(`Removed ${device.name} from favorites`, 'info');
+            }
+        } else {
+            const clean = this._serializeDevice(device);
+            if (!clean) return;
+            this.favorites.unshift(clean);
+            this._saveFavorites();
+            this.renderDevices();
+            if (typeof showToast === 'function') {
+                showToast(`Added ${device.name} to favorites`, 'success');
+            }
+        }
+    },
+
+    recordRecentDevice(device) {
+        if (!device || !device.id || device.protocol === 'remote_playback') return;
+        const clean = this._serializeDevice(device);
+        if (!clean) return;
+
+        // Deduplicate by id or by same Google Cast LAN host
+        this.recentDevices = this.recentDevices.filter(d => {
+            if (d.id === clean.id) return false;
+            if (clean.protocol === 'googlecast' && clean.host && d.protocol === 'googlecast' && d.host === clean.host) {
+                return false;
+            }
+            return true;
+        });
+
+        this.recentDevices.unshift({
+            ...clean,
+            lastConnectedAt: Date.now(),
+        });
+        this.recentDevices = this.recentDevices.slice(0, this.MAX_RECENT_DEVICES);
+        this._saveRecentDevices();
+
+        // Keep favorite metadata fresh if IP/name updated
+        const favIdx = this.favorites.findIndex(d => d.id === clean.id);
+        if (favIdx >= 0) {
+            this.favorites[favIdx] = clean;
+            this._saveFavorites();
+        }
+    },
+
+    clearRecentDevices() {
+        this.recentDevices = [];
+        this._saveRecentDevices();
+        this.renderDevices();
+        if (typeof showToast === 'function') {
+            showToast('Cleared previously connected devices', 'info');
+        }
+    },
+
+    _findDeviceById(devId) {
+        if (!devId) return null;
+        const live = this.devices.find(d => d.id === devId);
+        const fav = this.favorites.find(d => d.id === devId);
+        const recent = this.recentDevices.find(d => d.id === devId);
+        const active = (this.activeTarget && this.activeTarget.id === devId) ? this.activeTarget : null;
+        const base = fav || recent || active || live;
+        if (!base) return null;
+        return {
+            ...base,
+            ...(live || {}),
+            _isDiscovered: Boolean(live),
+        };
+    },
+
+    async _restorePersistedConnection(savedTarget) {
+        if (!savedTarget || !savedTarget.id) return;
+        if (savedTarget.protocol === 'googlecast' && (savedTarget._useServerCast || savedTarget.host)) {
+            try {
+                const { ok, data } = await this._postCastCommand(savedTarget.id, 'googlecast', 'status', {
+                    device: this._deviceHintPayload(savedTarget),
+                });
+                if (ok && data && data.ok && (data.connected || data.receiver_active)) {
+                    this.activeTarget = { ...savedTarget, _useServerCast: true };
+                    this.remoteState.isPlaying = Boolean(data.is_playing);
+                    if (typeof data.position === 'number') this.remoteState.position = data.position;
+                    if (typeof data.duration === 'number' && data.duration > 0) this.remoteState.duration = data.duration;
+                    if (typeof data.volume === 'number') this.remoteState.volume = data.volume;
+
+                    if (typeof Player !== 'undefined') {
+                        Player.activeEngine = 'cast';
+                        if (Player.audio) {
+                            try {
+                                Player.audio.pause();
+                                Player.audio.removeAttribute('src');
+                            } catch (e) {}
+                        }
+                        if (!Player.currentTrack && savedTarget.lastTrack && savedTarget.lastTrack.video_id) {
+                            Player.currentTrack = savedTarget.lastTrack;
+                            Player.updateTrackUI(savedTarget.lastTrack);
+                        }
+                        if (Player.isPlaying !== this.remoteState.isPlaying) {
+                            Player.isPlaying = this.remoteState.isPlaying;
+                            Player.onPlayState(this.remoteState.isPlaying);
+                        }
+                        this._syncRemoteProgressToPlayer(this.remoteState.position, this.remoteState.duration);
+                    }
+                    this.updateDeviceIndicator();
+                    this.renderDevices();
+                    this._startServerCastPoller();
+                    return;
+                }
+            } catch (e) {}
+        }
+        this._saveActiveTarget(null);
+    },
+
     async fetchCastInfo() {
         try {
             const apiBase = (typeof API !== 'undefined' && API.baseUrl) ? API.baseUrl : '';
@@ -93,13 +348,20 @@ const CastManager = {
         }
     },
 
-    getStreamUrl(track) {
+    getStreamUrl(track, protocolOverride = null) {
         if (!track || !track.video_id) return '';
         const base = this.streamOrigin || this.lanBaseUrl || window.location.origin;
-        if (track.is_extracted || String(track.video_id).startsWith('ext_')) {
-            return `${base}/api/extract/stream/${encodeURIComponent(track.video_id)}`;
+        const vid = String(track.video_id);
+        if (track.is_extracted || vid.startsWith('ext_')) {
+            return `${base}/api/extract/stream/${encodeURIComponent(vid)}`;
         }
-        return `${base}/api/stream/${encodeURIComponent(track.video_id)}`;
+        const proto = protocolOverride || this.activeTarget?.protocol || '';
+        const isProvider = /^(sub_|jf_|plex_|am_)/.test(vid);
+        if (!isProvider && (proto === 'googlecast' || proto === 'dlna')) {
+            // Chromecast & DLNA TVs reliably decode AAC/MP4 rather than WebM/Opus
+            return `${base}/api/stream/${encodeURIComponent(vid)}?codec=aac`;
+        }
+        return `${base}/api/stream/${encodeURIComponent(vid)}`;
     },
 
     // =========================================================================
@@ -110,10 +372,14 @@ const CastManager = {
         const btnDevice = document.getElementById('btn-device');
         const btnLyricsConnect = document.getElementById('lyrics-sheet-connect');
         const indicatorBar = document.getElementById('device-indicator-bar');
+        const btnDisconnectBar = document.getElementById('btn-disconnect-device');
         const closeBtn = document.getElementById('btn-close-connect');
         const refreshBtn = document.getElementById('btn-refresh-devices');
         const localCard = document.getElementById('connect-local-device');
+        const favoritesList = document.getElementById('connect-favorites-list');
+        const recentList = document.getElementById('connect-recent-list');
         const devicesList = document.getElementById('connect-devices-list');
+        const clearRecentBtn = document.getElementById('btn-clear-recent-devices');
         const openTvBtn = document.getElementById('btn-open-tv-receiver');
         const pairForm = document.getElementById('connect-pair-form');
         const helpToggle = document.getElementById('btn-connect-help');
@@ -133,8 +399,14 @@ const CastManager = {
             this.openDrawer();
         });
 
-        indicatorBar?.addEventListener('click', () => {
+        indicatorBar?.addEventListener('click', (e) => {
+            if (e.target.closest('#btn-disconnect-device')) return;
             this.openDrawer();
+        });
+
+        btnDisconnectBar?.addEventListener('click', (e) => {
+            e.stopPropagation();
+            this.disconnect();
         });
 
         closeBtn?.addEventListener('click', () => {
@@ -149,14 +421,12 @@ const CastManager = {
             this.switchToLocalDevice();
         });
 
-        devicesList?.addEventListener('click', (e) => {
-            const card = e.target.closest('[data-cast-device-id]');
-            if (!card) return;
-            const devId = card.getAttribute('data-cast-device-id');
-            const device = this.devices.find(d => d.id === devId);
-            if (device) {
-                this.connectToDevice(device);
-            }
+        clearRecentBtn?.addEventListener('click', () => {
+            this.clearRecentDevices();
+        });
+
+        [favoritesList, recentList, devicesList].forEach(container => {
+            container?.addEventListener('click', (e) => this._handleDeviceListClick(e));
         });
 
         openTvBtn?.addEventListener('click', () => {
@@ -185,6 +455,35 @@ const CastManager = {
         });
     },
 
+    _handleDeviceListClick(e) {
+        const actionBtn = e.target.closest('[data-cast-action]');
+        const card = e.target.closest('[data-cast-device-id]');
+        if (!card) return;
+        const devId = card.getAttribute('data-cast-device-id');
+        if (!devId) return;
+
+        const action = actionBtn ? actionBtn.getAttribute('data-cast-action') : 'connect';
+        if (action === 'favorite') {
+            e.stopPropagation();
+            const device = this._findDeviceById(devId);
+            if (device) this.toggleFavorite(device);
+            return;
+        }
+        if (action === 'disconnect') {
+            e.stopPropagation();
+            this.disconnect();
+            return;
+        }
+
+        if (this.activeTarget && this.activeTarget.id === devId) {
+            return;
+        }
+        const device = this._findDeviceById(devId);
+        if (device) {
+            this.connectToDevice(device);
+        }
+    },
+
     toggleDrawer() {
         const drawer = document.getElementById('connect-drawer');
         if (!drawer) return;
@@ -200,6 +499,7 @@ const CastManager = {
         if (!drawer) return;
         drawer.classList.remove('hidden');
         document.getElementById('btn-device')?.classList.add('active');
+        this.renderDevices();
         this.refreshDevices(true);
         if (typeof window.safeCreateIcons === 'function') {
             window.safeCreateIcons({ nodes: [drawer] });
@@ -246,6 +546,13 @@ const CastManager = {
 
     _mergeDiscoveredDevices(serverDevices) {
         const list = Array.isArray(serverDevices) ? [...serverDevices] : [];
+        // Keep activeTarget visible even if a transient mDNS UDP scan misses a packet
+        if (this.activeTarget && this.activeTarget.id && !list.some(d => d.id === this.activeTarget.id)) {
+            list.unshift({
+                ...this.activeTarget,
+                status: 'connected',
+            });
+        }
         // Add browser native AirPlay / Remote Playback entry if supported
         if (this._remotePlaybackSupported) {
             list.push({
@@ -258,12 +565,98 @@ const CastManager = {
             });
         }
         this.devices = list;
+
+        // Refresh saved favorite/recent host details if mDNS gave updated IP/name
+        let favChanged = false;
+        let recentChanged = false;
+        list.forEach(dev => {
+            if (!dev || !dev.id) return;
+            const favIdx = this.favorites.findIndex(f => f.id === dev.id);
+            if (favIdx >= 0) {
+                this.favorites[favIdx] = this._serializeDevice(dev);
+                favChanged = true;
+            }
+            const recIdx = this.recentDevices.findIndex(r => r.id === dev.id);
+            if (recIdx >= 0) {
+                this.recentDevices[recIdx] = {
+                    ...this._serializeDevice(dev),
+                    lastConnectedAt: this.recentDevices[recIdx].lastConnectedAt,
+                };
+                recentChanged = true;
+            }
+        });
+        if (favChanged) this._saveFavorites();
+        if (recentChanged) this._saveRecentDevices();
+    },
+
+    _renderDeviceCardHtml(dev, options = {}) {
+        const isSelected = Boolean(this.activeTarget && this.activeTarget.id === dev.id);
+        const isConnecting = Boolean(this._connectingDeviceId && this._connectingDeviceId === dev.id);
+        const isFav = this.isFavorite(dev.id);
+        const canFavorite = dev.protocol !== 'remote_playback';
+        const iconName = dev.type === 'tv' ? 'tv' : (dev.type === 'mobile' ? 'smartphone' : (dev.type === 'speaker' ? 'speaker' : 'monitor'));
+        const safeName = this._escapeHtml(dev.name || 'Device');
+        const safeProto = this._escapeHtml(dev.protocol_label || dev.protocol || 'Cast');
+        const safeId = this._escapeHtml(dev.id || '');
+
+        let statusPrefix = '';
+        if (isConnecting) {
+            statusPrefix = 'Connecting... · ';
+        } else if (isSelected) {
+            statusPrefix = 'Connected · ';
+        } else if (options.isSaved && !options.isOnline) {
+            statusPrefix = 'Saved · ';
+        }
+
+        const favButton = canFavorite ? `
+            <button type="button"
+                    class="connect-fav-btn ${isFav ? 'is-favorite' : ''}"
+                    data-cast-action="favorite"
+                    title="${isFav ? 'Remove from favorites' : 'Save to favorites'}"
+                    aria-label="${isFav ? 'Remove from favorites' : 'Save to favorites'}">
+                <i data-lucide="star"></i>
+            </button>
+        ` : '';
+
+        const disconnectButton = isSelected ? `
+            <button type="button"
+                    class="connect-disconnect-btn"
+                    data-cast-action="disconnect"
+                    title="Disconnect from ${safeName}"
+                    aria-label="Disconnect from ${safeName}">Disconnect</button>
+        ` : '';
+
+        return `
+            <div class="connect-device-card ${isSelected ? 'active' : ''} ${isConnecting ? 'connecting' : ''}"
+                 data-cast-device-id="${safeId}">
+                <button type="button"
+                        class="connect-device-main"
+                        data-cast-action="connect">
+                    <span class="connect-device-icon">
+                        <i data-lucide="${iconName}"></i>
+                    </span>
+                    <span class="connect-device-meta">
+                        <span class="connect-device-name">${safeName}</span>
+                        <span class="connect-device-sub">${statusPrefix}${safeProto}</span>
+                    </span>
+                </button>
+                <span class="connect-card-actions">
+                    ${disconnectButton}
+                    ${favButton}
+                </span>
+            </div>
+        `;
     },
 
     renderDevices() {
         const localCard = document.getElementById('connect-local-device');
         const localNameEl = document.getElementById('connect-local-name');
         const localSubEl = document.getElementById('connect-local-sub');
+        const favSection = document.getElementById('connect-favorites-section');
+        const favListEl = document.getElementById('connect-favorites-list');
+        const recentSection = document.getElementById('connect-recent-section');
+        const recentListEl = document.getElementById('connect-recent-list');
+        const availableHeader = document.getElementById('connect-available-header');
         const listEl = document.getElementById('connect-devices-list');
         const emptyEl = document.getElementById('connect-empty-state');
 
@@ -280,38 +673,66 @@ const CastManager = {
                 : 'Switch playback back here';
         }
 
-        if (!listEl) return;
+        const liveById = new Map();
+        (this.devices || []).forEach(d => {
+            if (d && d.id) liveById.set(d.id, d);
+        });
 
-        if (!this.devices || this.devices.length === 0) {
-            listEl.innerHTML = '';
-            emptyEl?.classList.remove('hidden');
-            return;
+        const shownIds = new Set();
+
+        // 1. Favorites Section
+        if (favSection && favListEl) {
+            if (this.favorites.length > 0) {
+                favSection.classList.remove('hidden');
+                favListEl.innerHTML = this.favorites.map(fav => {
+                    shownIds.add(fav.id);
+                    const live = liveById.get(fav.id);
+                    const merged = live ? { ...fav, ...live } : fav;
+                    return this._renderDeviceCardHtml(merged, { isSaved: true, isOnline: Boolean(live) });
+                }).join('');
+            } else {
+                favSection.classList.add('hidden');
+                favListEl.innerHTML = '';
+            }
         }
 
-        emptyEl?.classList.add('hidden');
-        listEl.innerHTML = this.devices.map(dev => {
-            const isSelected = this.activeTarget && this.activeTarget.id === dev.id;
-            const iconName = dev.type === 'tv' ? 'tv' : (dev.type === 'mobile' ? 'smartphone' : (dev.type === 'speaker' ? 'speaker' : 'monitor'));
-            const safeName = this._escapeHtml(dev.name || 'Device');
-            const safeProto = this._escapeHtml(dev.protocol_label || dev.protocol || 'Cast');
-            const safeId = this._escapeHtml(dev.id || '');
-            return `
-                <button type="button"
-                        class="connect-device-card ${isSelected ? 'active' : ''}"
-                        data-cast-device-id="${safeId}">
-                    <span class="connect-device-icon">
-                        <i data-lucide="${iconName}"></i>
-                    </span>
-                    <span class="connect-device-meta">
-                        <span class="connect-device-name">${safeName}</span>
-                        <span class="connect-device-sub">${isSelected ? 'Connected · ' : ''}${safeProto}</span>
-                    </span>
-                </button>
-            `;
-        }).join('');
+        // 2. Previously Connected Section (excluding items already in Favorites)
+        const visibleRecent = this.recentDevices.filter(r => !shownIds.has(r.id));
+        if (recentSection && recentListEl) {
+            if (visibleRecent.length > 0) {
+                recentSection.classList.remove('hidden');
+                recentListEl.innerHTML = visibleRecent.map(rec => {
+                    shownIds.add(rec.id);
+                    const live = liveById.get(rec.id);
+                    const merged = live ? { ...rec, ...live } : rec;
+                    return this._renderDeviceCardHtml(merged, { isSaved: true, isOnline: Boolean(live) });
+                }).join('');
+            } else {
+                recentSection.classList.add('hidden');
+                recentListEl.innerHTML = '';
+            }
+        }
+
+        // 3. Other Discovered Devices
+        if (!listEl) return;
+        const remainingDevices = (this.devices || []).filter(d => d && !shownIds.has(d.id));
+        const hasAnyDevice = shownIds.size > 0 || remainingDevices.length > 0;
+
+        if (availableHeader) {
+            availableHeader.classList.toggle('hidden', hasAnyDevice && remainingDevices.length === 0);
+        }
+
+        if (!hasAnyDevice) {
+            listEl.innerHTML = '';
+            emptyEl?.classList.remove('hidden');
+        } else {
+            emptyEl?.classList.add('hidden');
+            listEl.innerHTML = remainingDevices.map(dev => this._renderDeviceCardHtml(dev, { isSaved: false, isOnline: true })).join('');
+        }
 
         if (typeof window.safeCreateIcons === 'function') {
-            window.safeCreateIcons({ nodes: [listEl] });
+            const drawer = document.getElementById('connect-drawer');
+            if (drawer) window.safeCreateIcons({ nodes: [drawer] });
         }
     },
 
@@ -342,16 +763,19 @@ const CastManager = {
     },
 
     // =========================================================================
-    // Connecting & Switching Devices
+    // Connecting, Disconnecting & Switching Devices
     // =========================================================================
 
+    async disconnect() {
+        return this.switchToLocalDevice();
+    },
+
     async connectToDevice(device) {
-        if (!device) return;
+        if (!device || this._connectingDeviceId) return;
 
         if (device.protocol === 'googlecast') {
-            if (this.castFrameworkReady && this.castContext) {
-                await this.promptGoogleCast(device);
-            } else if (device.can_control_server) {
+            // Prefer direct 1-click LAN CastV2 control when host/server control is available
+            if (device.can_control_server || (device.host && device.port)) {
                 await this._connectServerGoogleCast(device);
             } else {
                 await this.promptGoogleCast(device);
@@ -373,40 +797,49 @@ const CastManager = {
         }
 
         // Wave Connect (WebSocket receiver) or DLNA Smart TV
-        const snapshot = this._captureLocalPlaybackSnapshot();
-        this._stopLocalAudioEngines();
-
-        this.activeTarget = device;
-        if (typeof Player !== 'undefined') {
-            Player.activeEngine = 'cast';
-        }
-        this.updateDeviceIndicator();
+        this._connectingDeviceId = device.id;
         this.renderDevices();
+        try {
+            const snapshot = this._captureLocalPlaybackSnapshot();
+            this._stopLocalAudioEngines();
 
-        if (snapshot.track) {
-            await this.playTrack(snapshot.track, snapshot.position);
-            if (!snapshot.wasPlaying) {
-                await this.pause();
+            this.activeTarget = device;
+            this.recordRecentDevice(device);
+            this._saveActiveTarget(device);
+
+            if (typeof Player !== 'undefined') {
+                Player.activeEngine = 'cast';
             }
-        } else {
-            // Adopt remote device's currently playing state if any
-            if (device.current_track && typeof Player !== 'undefined') {
+            this.updateDeviceIndicator();
+
+            if (snapshot.track) {
+                await this.playTrack(snapshot.track, snapshot.position);
+                if (!snapshot.wasPlaying) {
+                    await this.pause();
+                }
+            } else if (device.current_track && typeof Player !== 'undefined') {
                 Player.currentTrack = device.current_track;
                 Player.updateTrackUI(device.current_track);
                 Player.onPlayState(Boolean(device.is_playing));
             }
-        }
 
-        if (device.protocol === 'dlna') {
-            this._startDlnaTicker();
-        }
+            if (device.protocol === 'dlna') {
+                this._startDlnaTicker();
+            }
 
-        if (typeof showToast === 'function') {
-            showToast(`Connected to ${device.name}`, 'success');
+            if (typeof showToast === 'function') {
+                showToast(`Connected to ${device.name}`, 'success');
+            }
+        } finally {
+            this._connectingDeviceId = null;
+            this.renderDevices();
         }
     },
 
-    async switchToLocalDevice() {
+    async switchToLocalDevice(options = {}) {
+        const { silentRemoteStop = false, reasonMessage = '' } = options;
+        this._saveActiveTarget(null);
+
         if (!this.activeTarget) {
             this.closeDrawer();
             return;
@@ -417,30 +850,40 @@ const CastManager = {
         const resumePos = this.remoteState.position || 0;
         const wasPlaying = this.remoteState.isPlaying;
 
-        // Stop remote device cleanly
-        if (prevTarget.protocol === 'googlecast') {
-            if (prevTarget._useServerCast) {
-                this._sendTargetCommand('disconnect', {}).catch(() => {});
-            } else if (this.castContext) {
-                try {
-                    const session = this.castContext.getCurrentSession();
-                    if (session) session.endSession(true);
-                } catch (e) {}
-            }
-        } else if (prevTarget.protocol === 'dlna' || prevTarget.protocol === 'wave_connect') {
-            this._sendTargetCommand('pause', {}).catch(() => {});
-        }
-
         this._stopDlnaTicker();
         this._stopCastPoller();
         this._stopServerCastPoller();
+        this._serverCastStarted = false;
+        this._serverCastPollErrors = 0;
+        this._serverCastExitMisses = 0;
         this.activeTarget = null;
         this.updateDeviceIndicator();
         this.renderDevices();
 
+        // Stop remote device cleanly when user initiated disconnect
+        if (!silentRemoteStop) {
+            if (prevTarget.protocol === 'googlecast') {
+                if (prevTarget._useServerCast) {
+                    this._postCastCommand(prevTarget.id, 'googlecast', 'disconnect', {
+                        device: this._deviceHintPayload(prevTarget),
+                    }).catch(() => {});
+                } else if (this.castContext) {
+                    try {
+                        const session = this.castContext.getCurrentSession();
+                        if (session) session.endSession(true);
+                    } catch (e) {}
+                }
+            } else if (prevTarget.protocol === 'dlna' || prevTarget.protocol === 'wave_connect') {
+                this._postCastCommand(prevTarget.id, prevTarget.protocol, 'pause', {}).catch(() => {});
+            }
+        }
+
         if (typeof Player !== 'undefined') {
             Player.activeEngine = 'audio';
-            if (resumeTrack) {
+            if (silentRemoteStop) {
+                Player.isPlaying = false;
+                Player.onPlayState(false);
+            } else if (resumeTrack) {
                 await Player.play(resumeTrack);
                 if (resumePos > 1) {
                     setTimeout(() => Player.seekToSeconds(resumePos), 400);
@@ -450,11 +893,14 @@ const CastManager = {
                         if (!Player.audio.paused) Player.togglePlay();
                     }, 450);
                 }
+            } else {
+                Player.isPlaying = false;
+                Player.onPlayState(false);
             }
         }
 
         if (typeof showToast === 'function') {
-            showToast(`Switched playback to ${this.deviceName}`, 'info');
+            showToast(reasonMessage || `Disconnected from ${prevTarget.name}`, 'info');
         }
     },
 
@@ -530,7 +976,7 @@ const CastManager = {
             return;
         }
 
-        const streamUrl = this.getStreamUrl(track);
+        const streamUrl = this.getStreamUrl(track, this.activeTarget.protocol);
         const queue = (typeof Player !== 'undefined' && Array.isArray(Player.queue)) ? Player.queue : [];
         const queueIndex = (typeof Player !== 'undefined') ? Player.queueIndex : 0;
 
@@ -538,6 +984,7 @@ const CastManager = {
         this.remoteState.position = startPosition || 0;
         this.remoteState.duration = track.duration || 0;
         this._serverCastStarted = false;
+        this._saveActiveTarget(this.activeTarget, track);
 
         if (typeof Player !== 'undefined') {
             Player.isPlaying = true;
@@ -545,7 +992,7 @@ const CastManager = {
             Player.postPlayTracking(track, null);
         }
 
-        await this._sendTargetCommand('play_track', {
+        const payload = {
             track,
             stream_url: streamUrl,
             title: track.title || track.track_name || 'Song',
@@ -555,7 +1002,11 @@ const CastManager = {
             position: startPosition || 0,
             queue,
             queue_index: queueIndex,
-        });
+        };
+        const hint = this._deviceHintPayload(this.activeTarget);
+        if (hint) payload.device = hint;
+
+        await this._sendTargetCommand('play_track', payload);
     },
 
     async togglePlay() {
@@ -653,11 +1104,17 @@ const CastManager = {
             return { ok: true };
         }
 
+        const cmdPayload = { ...(payload || {}) };
+        if (!cmdPayload.device && this.activeTarget.protocol === 'googlecast') {
+            const hint = this._deviceHintPayload(this.activeTarget);
+            if (hint) cmdPayload.device = hint;
+        }
+
         const { ok, data } = await this._postCastCommand(
             this.activeTarget.id,
             this.activeTarget.protocol || 'wave_connect',
             command,
-            payload
+            cmdPayload
         );
         if (!ok && command !== 'status' && command !== 'disconnect') {
             if (typeof showToast === 'function') {
@@ -709,7 +1166,7 @@ const CastManager = {
     },
 
     // =========================================================================
-    // Google Cast Web Sender SDK Integration
+    // Google Cast (Server CastV2 + Web Sender SDK)
     // =========================================================================
 
     initGoogleCastSDK() {
@@ -769,47 +1226,68 @@ const CastManager = {
     },
 
     async _connectServerGoogleCast(device) {
-        if (!device) return;
+        if (!device || this._connectingDeviceId) return;
+        this._connectingDeviceId = device.id;
+        this.renderDevices();
+
         if (typeof showToast === 'function') {
             showToast(`Connecting to ${device.name}...`, 'info');
         }
-        const { ok, data } = await this._postCastCommand(device.id, 'googlecast', 'connect', {});
-        if (!ok) {
+
+        try {
+            const { ok, data } = await this._postCastCommand(device.id, 'googlecast', 'connect', {
+                device: this._deviceHintPayload(device),
+            });
+            if (!ok) {
+                if (typeof showToast === 'function') {
+                    showToast(data?.detail || `Unable to connect to ${device.name}`, 'error');
+                }
+                return;
+            }
+
+            const snapshot = this._captureLocalPlaybackSnapshot();
+            this._stopLocalAudioEngines();
+
+            this.activeTarget = { ...device, _useServerCast: true };
+            this._serverCastPollErrors = 0;
+            this._serverCastExitMisses = 0;
+            this.recordRecentDevice(this.activeTarget);
+            this._saveActiveTarget(this.activeTarget);
+
+            if (data?.volume != null) {
+                this.remoteState.volume = Number(data.volume);
+            }
+            if (typeof Player !== 'undefined') {
+                Player.activeEngine = 'cast';
+            }
+            this.updateDeviceIndicator();
+            this.renderDevices();
+
+            if (snapshot.track) {
+                await this.playTrack(snapshot.track, snapshot.position);
+                if (!snapshot.wasPlaying) {
+                    await this.pause();
+                }
+            }
+
+            this._startServerCastPoller();
             if (typeof showToast === 'function') {
-                showToast(data?.detail || `Unable to connect to ${device.name}`, 'error');
+                showToast(`Connected to ${device.name}`, 'success');
             }
-            return;
-        }
-
-        const snapshot = this._captureLocalPlaybackSnapshot();
-        this._stopLocalAudioEngines();
-
-        this.activeTarget = { ...device, _useServerCast: true };
-        if (data?.volume != null) {
-            this.remoteState.volume = Number(data.volume);
-        }
-        if (typeof Player !== 'undefined') {
-            Player.activeEngine = 'cast';
-        }
-        this.updateDeviceIndicator();
-        this.renderDevices();
-
-        if (snapshot.track) {
-            await this.playTrack(snapshot.track, snapshot.position);
-            if (!snapshot.wasPlaying) {
-                await this.pause();
+        } catch (err) {
+            if (typeof showToast === 'function') {
+                showToast(`Unable to connect to ${device.name}`, 'error');
             }
-        }
-
-        this._startServerCastPoller();
-        if (typeof showToast === 'function') {
-            showToast(`Connected to ${device.name}`, 'success');
+        } finally {
+            this._connectingDeviceId = null;
+            this.renderDevices();
         }
     },
 
     _startServerCastPoller() {
         this._stopServerCastPoller();
         let tickCount = 0;
+        let pollInFlight = false;
         this._serverCastTimer = setInterval(async () => {
             if (!this.activeTarget || !this.activeTarget._useServerCast) {
                 this._stopServerCastPoller();
@@ -820,30 +1298,82 @@ const CastManager = {
                 this.remoteState.position += 1;
                 this._syncRemoteProgressToPlayer(this.remoteState.position, this.remoteState.duration);
             }
-            if (tickCount % 3 !== 0) return;
+            if (tickCount % 3 !== 0 || pollInFlight) return;
 
-            const st = await this._sendTargetCommand('status', {});
-            if (!st || !st.ok) return;
+            pollInFlight = true;
+            try {
+                const st = await this._sendTargetCommand('status', {});
+                if (!this.activeTarget || !this.activeTarget._useServerCast) return;
 
-            const state = st.player_state;
-            if (state === 'PLAYING' || state === 'BUFFERING') {
-                this._serverCastStarted = true;
-            }
-            this.remoteState.isPlaying = Boolean(st.is_playing);
-            if (typeof st.position === 'number') this.remoteState.position = st.position;
-            if (typeof st.duration === 'number' && st.duration > 0) this.remoteState.duration = st.duration;
-
-            if (typeof Player !== 'undefined') {
-                if (Player.isPlaying !== this.remoteState.isPlaying) {
-                    Player.isPlaying = this.remoteState.isPlaying;
-                    Player.onPlayState(this.remoteState.isPlaying);
+                if (!st || !st.ok) {
+                    this._serverCastPollErrors += 1;
+                    if (this._serverCastPollErrors === 3) {
+                        // Attempt one silent reconnect before declaring lost connection
+                        const rec = await this._postCastCommand(
+                            this.activeTarget.id,
+                            'googlecast',
+                            'connect',
+                            { device: this._deviceHintPayload(this.activeTarget) }
+                        ).catch(() => ({ ok: false }));
+                        if (rec && rec.ok) {
+                            this._serverCastPollErrors = 0;
+                        }
+                    } else if (this._serverCastPollErrors >= 5) {
+                        const lostName = this.activeTarget.name;
+                        await this.switchToLocalDevice({
+                            silentRemoteStop: true,
+                            reasonMessage: `Lost connection to ${lostName}`,
+                        });
+                    }
+                    return;
                 }
-                this._syncRemoteProgressToPlayer(this.remoteState.position, this.remoteState.duration);
-            }
 
-            if (this._serverCastStarted && state === 'IDLE') {
-                this._serverCastStarted = false;
-                if (typeof Player !== 'undefined') Player.onEnded();
+                this._serverCastPollErrors = 0;
+
+                // Detect when the TV itself exited the Default Media Receiver (e.g. user pressed Home on TV remote)
+                if (st.connected === false || st.receiver_active === false) {
+                    this._serverCastExitMisses += 1;
+                    if (this._serverCastExitMisses >= 2) {
+                        const exitedName = this.activeTarget.name;
+                        await this.switchToLocalDevice({
+                            silentRemoteStop: true,
+                            reasonMessage: `${exitedName} ended Cast session`,
+                        });
+                        return;
+                    }
+                } else {
+                    this._serverCastExitMisses = 0;
+                }
+
+                const state = st.player_state;
+                if (state === 'PLAYING' || state === 'BUFFERING') {
+                    this._serverCastStarted = true;
+                }
+                this.remoteState.isPlaying = Boolean(st.is_playing);
+                if (typeof st.position === 'number' && (state !== 'BUFFERING' || st.position > 0)) {
+                    this.remoteState.position = st.position;
+                }
+                if (typeof st.duration === 'number' && st.duration > 0) {
+                    this.remoteState.duration = st.duration;
+                }
+                if (typeof st.volume === 'number') {
+                    this.remoteState.volume = st.volume;
+                }
+
+                if (typeof Player !== 'undefined') {
+                    if (Player.isPlaying !== this.remoteState.isPlaying) {
+                        Player.isPlaying = this.remoteState.isPlaying;
+                        Player.onPlayState(this.remoteState.isPlaying);
+                    }
+                    this._syncRemoteProgressToPlayer(this.remoteState.position, this.remoteState.duration);
+                }
+
+                if (this._serverCastStarted && state === 'IDLE') {
+                    this._serverCastStarted = false;
+                    if (typeof Player !== 'undefined') Player.onEnded();
+                }
+            } finally {
+                pollInFlight = false;
             }
         }, 1000);
     },
@@ -857,9 +1387,9 @@ const CastManager = {
 
     async promptGoogleCast(hintDevice = null) {
         if (!this.castFrameworkReady || !this.castContext) {
-            const fallbackDevice = (hintDevice && hintDevice.can_control_server)
+            const fallbackDevice = (hintDevice && (hintDevice.can_control_server || hintDevice.host))
                 ? hintDevice
-                : this.devices.find(d => d.protocol === 'googlecast' && d.can_control_server);
+                : this.devices.find(d => d.protocol === 'googlecast' && (d.can_control_server || d.host));
             if (fallbackDevice) {
                 await this._connectServerGoogleCast(fallbackDevice);
                 return;
@@ -883,15 +1413,25 @@ const CastManager = {
             const session = this.castContext.getCurrentSession();
             if (!session) return;
             const friendlyName = session.getCastDevice()?.friendlyName || hintDevice?.name || 'Google Cast TV';
+            const matched = hintDevice
+                || this.devices.find(d => d.protocol === 'googlecast' && d.name === friendlyName);
 
             this._stopLocalAudioEngines();
             this.activeTarget = {
-                id: `gcast:${session.getSessionId()}`,
+                id: matched?.id || `gcast:${session.getSessionId()}`,
                 name: friendlyName,
-                type: 'tv',
+                type: matched?.type || 'tv',
                 protocol: 'googlecast',
                 protocol_label: 'Google Cast',
+                host: matched?.host || '',
+                port: matched?.port || 8009,
+                model: matched?.model || 'Google Cast',
+                can_control_server: Boolean(matched?.can_control_server),
+                _useServerCast: false,
             };
+            this.recordRecentDevice(this.activeTarget);
+            this._saveActiveTarget(this.activeTarget);
+
             if (typeof Player !== 'undefined') {
                 Player.activeEngine = 'cast';
             }
@@ -916,7 +1456,7 @@ const CastManager = {
         const session = this.castContext.getCurrentSession();
         if (!session) return;
 
-        const streamUrl = this.getStreamUrl(track);
+        const streamUrl = this.getStreamUrl(track, 'googlecast');
         const mediaInfo = new chrome.cast.media.MediaInfo(streamUrl, 'audio/mp4');
         mediaInfo.streamType = chrome.cast.media.StreamType.BUFFERED;
         mediaInfo.metadata = new chrome.cast.media.MusicTrackMediaMetadata();
@@ -953,14 +1493,14 @@ const CastManager = {
     },
 
     _onGoogleCastConnectionChanged() {
-        if (!this.remotePlayer) return;
-        if (!this.remotePlayer.isConnected && this.activeTarget?.protocol === 'googlecast') {
-            this.switchToLocalDevice();
+        if (!this.remotePlayer || !this._isBrowserSdkCast()) return;
+        if (!this.remotePlayer.isConnected) {
+            this.switchToLocalDevice({ silentRemoteStop: true });
         }
     },
 
     _onGoogleCastStateSync() {
-        if (!this.remotePlayer || this.activeTarget?.protocol !== 'googlecast') return;
+        if (!this.remotePlayer || !this._isBrowserSdkCast()) return;
         const isPaused = Boolean(this.remotePlayer.isPaused);
         const cur = Number(this.remotePlayer.currentTime || 0);
         const dur = Number(this.remotePlayer.duration || 0);
@@ -1093,6 +1633,7 @@ const CastManager = {
         if (cmd === 'play_track' && p.track) {
             if (this.activeTarget) {
                 this.activeTarget = null;
+                this._saveActiveTarget(null);
                 this.updateDeviceIndicator();
             }
             if (Array.isArray(p.queue)) {

@@ -112,7 +112,13 @@ const Auth = {
                 if (typeof resetRecentlyPlayedCache === 'function') {
                     resetRecentlyPlayedCache();
                 }
+                if (typeof resetSearchHistoryCache === 'function') {
+                    resetSearchHistoryCache();
+                }
                 await this.syncLocalHistoryToCloud(true);
+                if (typeof loadSearchHistory === 'function') {
+                    loadSearchHistory(true);
+                }
                 showToast(`Welcome back, ${data.user.display_name || data.user.username}!`, 'success');
 
                 // Refresh library & home
@@ -130,6 +136,9 @@ const Auth = {
                 }
                 if (typeof HeroScenes !== 'undefined' && typeof HeroScenes.applySceneToUI === 'function') {
                     HeroScenes.applySceneToUI(undefined, { allowSceneSwap: true });
+                }
+                if (typeof Player !== 'undefined' && typeof Player.restorePlaybackState === 'function' && !Player.currentTrack) {
+                    Player.restorePlaybackState({ autoPlayAllowed: false });
                 }
             }
         } catch (error) {
@@ -170,7 +179,13 @@ const Auth = {
                 if (typeof resetRecentlyPlayedCache === 'function') {
                     resetRecentlyPlayedCache();
                 }
+                if (typeof resetSearchHistoryCache === 'function') {
+                    resetSearchHistoryCache();
+                }
                 await this.syncLocalHistoryToCloud(true);
+                if (typeof loadSearchHistory === 'function') {
+                    loadSearchHistory(true);
+                }
                 showToast(`Welcome to Wave, ${data.user.display_name || data.user.username}!`, 'success');
 
                 if (typeof Library !== 'undefined') {
@@ -187,6 +202,9 @@ const Auth = {
                 }
                 if (typeof HeroScenes !== 'undefined' && typeof HeroScenes.applySceneToUI === 'function') {
                     HeroScenes.applySceneToUI(undefined, { allowSceneSwap: true });
+                }
+                if (typeof Player !== 'undefined' && typeof Player.restorePlaybackState === 'function' && !Player.currentTrack) {
+                    Player.restorePlaybackState({ autoPlayAllowed: false });
                 }
             }
         } catch (error) {
@@ -288,6 +306,12 @@ const Auth = {
         if (typeof resetRecentlyPlayedCache === 'function') {
             resetRecentlyPlayedCache();
         }
+        if (typeof resetSearchHistoryCache === 'function') {
+            resetSearchHistoryCache();
+        }
+        if (typeof loadSearchHistory === 'function') {
+            loadSearchHistory(true);
+        }
         if (typeof loadHomeRecentlyPlayed === 'function') {
             loadHomeRecentlyPlayed(true);
         }
@@ -310,6 +334,9 @@ const Auth = {
         }
         if (typeof PairManager !== 'undefined' && typeof PairManager.onAuthChanged === 'function') {
             PairManager.onAuthChanged(false);
+        }
+        if (typeof Player !== 'undefined' && typeof Player.resetSessionState === 'function') {
+            Player.resetSessionState();
         }
 
         this.showAuthModal();

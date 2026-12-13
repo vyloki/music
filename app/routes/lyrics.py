@@ -5,7 +5,13 @@ Fetch and serve song lyrics with sync timestamps.
 
 from typing import Optional
 from fastapi import APIRouter, Depends, Query
-from app.services.lyrics_service import get_lyrics, is_instrumental_or_bgm_track
+from app.services.lyrics_service import (
+    get_lyrics,
+    is_instrumental_or_bgm_track,
+    is_candidate_metadata_mismatch,
+    is_unwanted_foreign_script,
+    LYRICS_CACHE_VERSION,
+)
 from app.utils.security import get_optional_user
 from app.utils.transliterator import transliterate_indic_to_english
 from app.database import get_db
@@ -86,7 +92,10 @@ async def fetch_lyrics(
         try:
             cached = await db.lyrics_cache.find_one({"_id": cache_id})
             if cached:
-                if cached.get("found") is False:
+                if cached.get("cache_ver", 1) < LYRICS_CACHE_VERSION:
+                    logger.info(f"🧹 Purging legacy v1 lyrics cache: {cache_id}")
+                    await db.lyrics_cache.delete_one({"_id": cache_id})
+                elif cached.get("found") is False:
                     # Negative cache hit within 24 hours
                     cached_at = cached.get("cached_at")
                     if cached_at:
@@ -105,7 +114,7 @@ async def fetch_lyrics(
                 elif cached.get("synced_lyrics") or cached.get("plain_lyrics"):
                     plain = cached.get("plain_lyrics", "")
                     synced_list = cached.get("synced_lyrics", [])
-                    is_contaminated = False
+                    is_contaminated = is_unwanted_foreign_script(plain, language)
                     if language and language.lower() == "telugu":
                         if any('\u0B80' <= ch <= '\u0BFF' for ch in plain):
                             is_contaminated = True
@@ -113,6 +122,24 @@ async def fetch_lyrics(
                             is_contaminated = True
                     elif language and language.lower() == "tamil":
                         if any('\u0C00' <= ch <= '\u0C7F' for ch in plain):
+                            is_contaminated = True
+
+                    if not is_contaminated and cached.get("source") == "lrclib":
+                        cand_doc = {
+                            "trackName": cached.get("track_name", ""),
+                            "artistName": cached.get("artist_name", ""),
+                            "albumName": cached.get("album_name", movie or ""),
+                            "duration": cached.get("duration", 0),
+                            "plainLyrics": plain,
+                        }
+                        if is_candidate_metadata_mismatch(
+                            cand_doc,
+                            track_name=title,
+                            artist_name=artist,
+                            album_name=movie,
+                            duration=duration,
+                            lang_score=50 if language else 0,
+                        ):
                             is_contaminated = True
 
                     if is_contaminated or (is_art_track and float(cached.get("auto_offset") or 0.0) > 0.0):
@@ -175,6 +202,8 @@ async def fetch_lyrics(
                     {
                         "$set": {
                             **result,
+                            "album_name": movie,
+                            "cache_ver": LYRICS_CACHE_VERSION,
                             "found": True,
                             "cached_at": datetime.now(timezone.utc),
                         }
@@ -203,6 +232,7 @@ async def fetch_lyrics(
                         "lyrics": None,
                         "synced": False,
                         "found": False,
+                        "cache_ver": LYRICS_CACHE_VERSION,
                         "cached_at": datetime.now(timezone.utc),
                     }
                 },

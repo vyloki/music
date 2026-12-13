@@ -350,24 +350,33 @@ def _is_music_person_wiki_page(title: str, description: str, target_name: str) -
     return any(m in desc_low for m in _MUSIC_PERSON_DESC_TERMS)
 
 
+def _score_wiki_music_desc(desc: str) -> int:
+    low = (desc or "").lower()
+    if "lyricist" in low:
+        return 10
+    if "playback" in low or "composer" in low:
+        return 8
+    return 5
+
+
 async def _lookup_wikipedia_person_portrait(canon: str) -> str:
     """Resolve an authentic musician/lyricist/composer person photo from Wikipedia."""
     client = get_http_client()
     collapsed = re.sub(r"\s+", "", canon)
-    candidate_titles = [
-        f"{canon} (lyricist)",
-        f"{canon} (singer)",
-        f"{canon} (composer)",
-        canon,
-    ]
+    forms: List[str] = [canon]
     if collapsed.lower() != canon.lower():
-        candidate_titles = [
-            f"{collapsed} (lyricist)",
-            f"{collapsed} (singer)",
-            f"{collapsed} (composer)",
-            collapsed,
-            *candidate_titles,
-        ]
+        cap_collapsed = collapsed.capitalize()
+        for variant in (cap_collapsed, collapsed):
+            if variant not in forms:
+                forms.append(variant)
+
+    # Prefer disambiguated lyricist/singer/composer pages over generic disambiguation pages
+    raw_candidates: List[str] = []
+    for suffix in ("(lyricist)", "(singer)", "(composer)", ""):
+        for base in forms:
+            title = f"{base} {suffix}".strip()
+            if title not in raw_candidates:
+                raw_candidates.append(title)
 
     # 1. Check direct REST summary for exact disambiguated musician/lyricist pages first
     async def _check_summary(page_title: str) -> Optional[Tuple[int, str]]:
@@ -385,14 +394,12 @@ async def _lookup_wikipedia_person_portrait(canon: str) -> str:
             title = data.get("title") or page_title
             thumb = (data.get("thumbnail") or {}).get("source") or ""
             if thumb and _is_valid_portrait_url(thumb) and _is_music_person_wiki_page(title, desc, canon):
-                # Prefer lyricist/singer/composer exact Indian music matches
-                bonus = 10 if "lyricist" in desc.lower() else (8 if "playback" in desc.lower() or "composer" in desc.lower() else 5)
-                return (bonus, thumb)
+                return (_score_wiki_music_desc(desc), thumb)
         except Exception:
             pass
         return None
 
-    summary_hits = await asyncio.gather(*[_check_summary(t) for t in candidate_titles[:6]], return_exceptions=True)
+    summary_hits = await asyncio.gather(*[_check_summary(t) for t in raw_candidates[:10]], return_exceptions=True)
     valid_hits = [h for h in summary_hits if isinstance(h, tuple)]
     if valid_hits:
         valid_hits.sort(key=lambda x: x[0], reverse=True)
@@ -417,12 +424,16 @@ async def _lookup_wikipedia_person_portrait(canon: str) -> str:
         )
         if r.status_code == 200:
             pages = list((r.json().get("query") or {}).get("pages", {}).values())
+            scored_pages: List[Tuple[int, str]] = []
             for p in pages:
                 title = p.get("title") or ""
                 desc = p.get("description") or ""
                 thumb = (p.get("thumbnail") or {}).get("source") or ""
                 if thumb and _is_valid_portrait_url(thumb) and _is_music_person_wiki_page(title, desc, canon):
-                    return thumb
+                    scored_pages.append((_score_wiki_music_desc(desc), thumb))
+            if scored_pages:
+                scored_pages.sort(key=lambda x: x[0], reverse=True)
+                return scored_pages[0][1]
     except Exception as e:
         logger.debug(f"Wikipedia artist lookup skipped for '{canon}': {e}")
     return ""

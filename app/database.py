@@ -77,6 +77,10 @@ class Database:
             # Link extraction history
             ("link_history", [("user_id", 1), ("extracted_at", -1)], {}),
 
+            # Search history
+            ("search_history", [("user_id", 1), ("searched_at", -1)], {}),
+            ("search_history", [("user_id", 1), ("query_norm", 1)], {"unique": True}),
+
             # Self-hosted lossless media servers
             ("media_providers", [("user_id", 1), ("created_at", -1)], {}),
 

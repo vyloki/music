@@ -426,11 +426,21 @@ const Lyrics = {
 
         const artImg = document.getElementById('lyrics-art-img');
         const artFrame = document.getElementById('lyrics-art-frame');
-        const art = track.thumbnail || track.album_art || '';
+        const fallbackYtArt = /^[a-zA-Z0-9_-]{11}$/.test(track.video_id || '')
+            ? `https://i.ytimg.com/vi/${track.video_id}/hqdefault.jpg`
+            : '';
+        const art = track.thumbnail || track.album_art || fallbackYtArt;
         if (artImg) {
+            artImg.dataset.artFb = '';
+            artImg.dataset.trackId = track.video_id || '';
+            artImg.referrerPolicy = 'no-referrer';
             artImg.onerror = () => {
-                artImg.removeAttribute('src');
-                artFrame?.classList.remove('has-art');
+                if (typeof Player !== 'undefined' && typeof Player._handleArtworkError === 'function') {
+                    Player._handleArtworkError(artImg, artFrame, track);
+                } else {
+                    artImg.removeAttribute('src');
+                    artFrame?.classList.remove('has-art');
+                }
             };
             if (art) {
                 artImg.src = art;

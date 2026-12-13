@@ -41,8 +41,8 @@
     <link rel="stylesheet" href="/static/css/astryx/theme-neutral.css?v=15.0">
 
     <!-- Wave App Stylesheets -->
-    <link rel="stylesheet" href="/static/css/index.css?v=15.3">
-    <link rel="stylesheet" href="/static/css/player.css?v=15.4">
+    <link rel="stylesheet" href="/static/css/index.css?v=15.5">
+    <link rel="stylesheet" href="/static/css/player.css?v=15.5">
     <link rel="stylesheet" href="/static/css/animations.css?v=15.0">
 </head>
 <body>
@@ -494,12 +494,8 @@
                         </button>
                     </div>
                     <div id="search-suggestions" class="search-suggestions hidden">
-                        <!-- Autocomplete suggestions -->
+                        <!-- Recent search history & autocomplete suggestions -->
                     </div>
-                </div>
-
-                <div id="search-browse-tags" class="category-pills">
-                    <!-- Browse tags -->
                 </div>
 
                 <!-- Search Filter Tabs (shown only when there are results) -->
@@ -780,7 +776,22 @@
                     </span>
                 </button>
 
-                <div class="connect-section-header">
+                <div class="connect-section hidden" id="connect-favorites-section">
+                    <div class="connect-section-header">
+                        <span class="connect-section-title">Favorites</span>
+                    </div>
+                    <div class="connect-devices-list" id="connect-favorites-list"></div>
+                </div>
+
+                <div class="connect-section hidden" id="connect-recent-section">
+                    <div class="connect-section-header">
+                        <span class="connect-section-title">Previously connected</span>
+                        <button type="button" class="connect-section-clear" id="btn-clear-recent-devices">Clear</button>
+                    </div>
+                    <div class="connect-devices-list" id="connect-recent-list"></div>
+                </div>
+
+                <div class="connect-section-header" id="connect-available-header">
                     <span class="connect-section-title">Select another device</span>
                     <span class="connect-scan-status" id="connect-scan-status"></span>
                 </div>
@@ -933,7 +944,7 @@
                 <!-- Track Info (Left) — Clickable to open Lyrics/Now Playing -->
                 <div class="player-track-info" id="player-track-info" title="Click to view lyrics & now playing">
                     <div class="player-art" id="player-art">
-                        <img id="player-art-img" src="" alt="">
+                        <img id="player-art-img" src="" alt="" referrerpolicy="no-referrer">
                         <div class="player-art-placeholder" id="player-art-placeholder">
                             <i data-lucide="music"></i>
                         </div>
@@ -1016,6 +1027,7 @@
             <div id="device-indicator-bar" class="device-indicator-bar hidden" role="button" tabindex="0" title="Switch playback device">
                 <i data-lucide="tv"></i>
                 <span id="device-indicator-text">Playing on Wave Player</span>
+                <button type="button" id="btn-disconnect-device" class="device-indicator-disconnect" title="Disconnect" aria-label="Disconnect device">Disconnect</button>
             </div>
         </footer>
     </div>
@@ -1087,7 +1099,7 @@
             <div class="lyrics-art-wrapper" id="lyrics-art-wrapper">
                 <div class="lyrics-art-glow" id="lyrics-art-glow"></div>
                 <div class="lyrics-art-frame" id="lyrics-art-frame">
-                    <img id="lyrics-art-img" src="" alt="Album Artwork">
+                    <img id="lyrics-art-img" src="" alt="Album Artwork" referrerpolicy="no-referrer">
                     <div class="lyrics-art-placeholder" id="lyrics-art-placeholder">
                         <i data-lucide="music"></i>
                     </div>
@@ -1402,18 +1414,18 @@
         }
     </script>
     <script src="/static/js/hero_scenes.js?v=1.1"></script>
-    <script src="/static/js/app.js?v=15.6"></script>
-    <script src="/static/js/auth.js?v=15.2"></script>
+    <script src="/static/js/app.js?v=15.8"></script>
+    <script src="/static/js/auth.js?v=15.3"></script>
     <script src="/static/js/audio_dsp.js?v=15.2"></script>
     <script src="/static/js/musickit_engine.js?v=15.0"></script>
     <script src="/static/js/providers.js?v=15.0"></script>
-    <script src="/static/js/player.js?v=15.5"></script>
+    <script src="/static/js/player.js?v=15.8"></script>
     <script src="/static/js/library.js?v=15.2"></script>
     <script src="/static/js/extract.js?v=15.1"></script>
-    <script src="/static/js/lyrics.js?v=15.0"></script>
+    <script src="/static/js/lyrics.js?v=15.1"></script>
     <script src="/static/js/local_import.js?v=15.0"></script>
     <script src="/static/js/visualizer.js?v=15.1"></script>
-    <script src="/static/js/cast.js?v=15.0"></script>
+    <script src="/static/js/cast.js?v=16.1"></script>
     <script src="/static/js/pair.js?v=15.0"></script>
 
     <script>

@@ -18,6 +18,9 @@ from app.services.lyrics_service import (
     clean_song_titles,
     is_instrumental_or_bgm_track,
     is_candidate_metadata_mismatch,
+    is_unwanted_foreign_script,
+    fetch_ytmusic_lyrics,
+    LYRICS_CACHE_VERSION,
 )
 from app.utils.transliterator import transliterate_indic_to_english
 
@@ -255,6 +258,131 @@ class TestLyricsAutoSync(unittest.TestCase):
                 lang_score=0,
             )
         )
+
+    def test_single_release_album_does_not_bypass_mismatch_for_gudiya(self):
+        """Regression: single-release 'Gudiya' (50s, Anirudh) must reject 'Sambalpuri Gudiya' (203s, Odia/Hindi)."""
+        sambalpuri = {
+            "trackName": "Sambalpuri Gudiya",
+            "artistName": "Binod Majhi feat. Bijay Anand Sahu",
+            "albumName": "Sambalpuri Gudiya",
+            "duration": 203.0,
+            "instrumental": False,
+            "plainLyrics": "Baby tor ishara karidesi lo pagala\nCuty lovely baby dila kee chidiyaa",
+        }
+        self.assertTrue(
+            is_candidate_metadata_mismatch(
+                sambalpuri,
+                track_name="Gudiya",
+                artist_name="Anirudh Ravichander, Ritesh G Rao, Shruthika Samudhrala",
+                album_name="Gudiya",
+                duration=50,
+                lang_score=0,
+            )
+        )
+        # Also verify cross-Indic script rejection (Odia/Devanagari rejected for Telugu/Tamil)
+        self.assertTrue(is_unwanted_foreign_script("Baby ତୋର୍ ଇଶାରା", "Telugu"))
+        self.assertTrue(is_unwanted_foreign_script("सोजा मेरी गुड़िया", "Telugu"))
+        self.assertTrue(is_unwanted_foreign_script("సన్నజాజి", "English"))
+
+    def test_vocal_theme_songs_not_blocked_as_instrumental(self):
+        """Regression: vocal songs with 'Theme' in title (e.g. 'The Karma Theme') must search lyrics."""
+        self.assertFalse(
+            is_instrumental_or_bgm_track(
+                "The Karma Theme",
+                "U Turn",
+                "Anirudh Ravichander, Sri Sai Kiran",
+                "song",
+            )
+        )
+        # Unrelated vocal song without artist/album match still rejected for 'Theme' tracks
+        self.assertTrue(
+            is_candidate_metadata_mismatch(
+                {
+                    "trackName": "Karma Theme",
+                    "artistName": "Unrelated Artist",
+                    "albumName": "Unrelated Album",
+                    "duration": 200,
+                    "instrumental": False,
+                },
+                track_name="The Karma Theme",
+                artist_name="Anirudh Ravichander, Sri Sai Kiran",
+                album_name="U Turn",
+                duration=215,
+                lang_score=0,
+            )
+        )
+        # Authentic artist + album + duration passes cleanly
+        self.assertFalse(
+            is_candidate_metadata_mismatch(
+                {
+                    "trackName": "The Karma Theme - Telugu (From \"U Turn\")",
+                    "artistName": "Anirudh Ravichander",
+                    "albumName": "The Karma Theme [Telugu (From \"U Turn\")]",
+                    "duration": 215,
+                    "instrumental": False,
+                },
+                track_name="The Karma Theme",
+                artist_name="Anirudh Ravichander, Sri Sai Kiran",
+                album_name="U Turn",
+                duration=215,
+                lang_score=145,
+            )
+        )
+
+    def test_ytmusic_lyrics_fallback_transliterates_and_validates_language(self):
+        """Regression: tracks missing from LRCLIB (e.g. Yamaho Yama) resolve synced YTMusic lyrics."""
+        from unittest.mock import MagicMock, patch
+        from app.services import youtube_service
+
+        fake_yt = MagicMock()
+        fake_yt.get_watch_playlist.return_value = {"lyrics": "MPLYt_test_yamaho"}
+        fake_yt.get_lyrics.return_value = {
+            "hasTimestamps": True,
+            "lyrics": [
+                {"text": "యమహో యమ్మ ఏం ఫిగరు", "start_time": 35070},
+                {"text": "దమ్ములుంటే కమ్ముకొచ్చి దుమ్ములేపమందిరో", "start_time": 39360},
+            ],
+        }
+
+        with patch.object(youtube_service, "_get_ytmusic", return_value=fake_yt):
+            loop = asyncio.new_event_loop()
+            try:
+                res = loop.run_until_complete(
+                    fetch_ytmusic_lyrics(
+                        video_id="EejouLMiivM",
+                        track_name="Yamaho Yama",
+                        artist_name="Tippu",
+                        album_name="Chirutha",
+                        duration=298,
+                        language="Telugu",
+                        is_art_track=True,
+                    )
+                )
+                self.assertIsNotNone(res)
+                self.assertEqual(res["source"], "ytmusic_synced")
+                self.assertEqual(len(res["synced_lyrics"]), 2)
+                self.assertIn("yamaho", res["synced_lyrics"][0]["text"].lower())
+                self.assertFalse(any("\u0C00" <= ch <= "\u0C7F" for ch in res["plain_lyrics"]))
+
+                # Requesting Tamil for Telugu-script lyrics must reject
+                res_tamil = loop.run_until_complete(
+                    fetch_ytmusic_lyrics(
+                        video_id="EejouLMiivM",
+                        track_name="Yamaho Yama",
+                        artist_name="Tippu",
+                        album_name="Chirutha",
+                        duration=298,
+                        language="Tamil",
+                        is_art_track=True,
+                    )
+                )
+                self.assertIsNone(res_tamil)
+            finally:
+                loop.close()
+
+    def test_lyrics_cache_version_check_purges_stale_entries(self):
+        """Verify LYRICS_CACHE_VERSION >= 2 so legacy poisoned entries are purged cleanly."""
+        self.assertGreaterEqual(LYRICS_CACHE_VERSION, 2)
 
 
 if __name__ == "__main__":

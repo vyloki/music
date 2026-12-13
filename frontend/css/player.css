@@ -366,6 +366,36 @@
     color: #ffffff;
 }
 
+@keyframes wavePlaySpin {
+    to {
+        transform: rotate(360deg);
+    }
+}
+
+.btn-play-spinner {
+    display: inline-block;
+    width: 18px;
+    height: 18px;
+    border-radius: var(--radius-full);
+    border: 2.5px solid rgba(255, 255, 255, 0.34);
+    border-top-color: #ffffff;
+    animation: wavePlaySpin 0.75s linear infinite;
+    box-sizing: border-box;
+    pointer-events: none;
+}
+
+.btn-play.is-loading,
+.btn-lyrics-play.is-loading,
+.siug-play-btn.is-loading {
+    cursor: progress;
+}
+
+.btn-lyrics-play .btn-play-spinner {
+    width: 24px;
+    height: 24px;
+    border-width: 3px;
+}
+
 #btn-shuffle.active,
 #btn-repeat.active {
     color: var(--accent-primary);

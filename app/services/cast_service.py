@@ -7,6 +7,7 @@ DLNA MediaRenderer SOAP control, and Wave Connect WebSocket multi-device handoff
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import json
 import logging
 import secrets
@@ -204,6 +205,12 @@ async def discover_googlecast_mdns(timeout: float = 1.2) -> List[Dict[str, Any]]
                 sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
             except OSError:
                 pass
+        lan_ip = get_lan_ip()
+        if lan_ip and not lan_ip.startswith("127."):
+            try:
+                sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton(lan_ip))
+            except OSError:
+                pass
         sock.setblocking(False)
         sock.bind(("", 0))
 
@@ -213,7 +220,15 @@ async def discover_googlecast_mdns(timeout: float = 1.2) -> List[Dict[str, Any]]
         )
         query = _build_mdns_ptr_query("_googlecast._tcp.local")
         transport.sendto(query, ("224.0.0.251", 5353))
-        await asyncio.sleep(timeout)
+        first_wait = min(0.35, max(0.1, timeout * 0.35))
+        await asyncio.sleep(first_wait)
+        # Re-send once over lossy Wi-Fi multicast to catch sleepy TVs
+        if timeout > first_wait:
+            try:
+                transport.sendto(query, ("224.0.0.251", 5353))
+            except Exception:
+                pass
+            await asyncio.sleep(max(0.05, timeout - first_wait))
     except Exception as e:
         logger.debug(f"mDNS Google Cast discovery skipped: {e}")
         return []
@@ -532,11 +547,15 @@ def _decode_cast_message(buf: bytes) -> Dict[str, Any]:
 class GoogleCastClient:
     """Pure-Python async Google Cast V2 (TLS port 8009) session manager."""
 
-    def __init__(self, device_id: str, name: str, host: str, port: int = 8009):
+    _HEARTBEAT_INTERVAL = 5.0
+    _HEARTBEAT_STALE_SEC = 18.0
+
+    def __init__(self, device_id: str, name: str, host: str, port: int = 8009, model: str = "Google Cast"):
         self.device_id = device_id
         self.name = name
         self.host = host
         self.port = port
+        self.model = model
         self.source_id = "sender-0"
         self.reader: Optional[asyncio.StreamReader] = None
         self.writer: Optional[asyncio.StreamWriter] = None
@@ -554,6 +573,8 @@ class GoogleCastClient:
         self.duration: float = 0.0
         self.volume: float = 0.8
         self._last_status_ts: float = 0.0
+        self._last_rx_ts: float = 0.0
+        self._user_disconnected: bool = False
 
         self._pending: Dict[int, asyncio.Future] = {}
         self._receiver_event = asyncio.Event()
@@ -599,9 +620,10 @@ class GoogleCastClient:
             self._pending.pop(req_id, None)
 
     async def _close_socket(self) -> None:
-        if self._heartbeat_task and not self._heartbeat_task.done():
+        current = asyncio.current_task()
+        if self._heartbeat_task and not self._heartbeat_task.done() and self._heartbeat_task is not current:
             self._heartbeat_task.cancel()
-        if self._reader_task and not self._reader_task.done():
+        if self._reader_task and not self._reader_task.done() and self._reader_task is not current:
             self._reader_task.cancel()
         if self.writer:
             try:
@@ -610,8 +632,10 @@ class GoogleCastClient:
                 pass
         self.reader = None
         self.writer = None
-        self._reader_task = None
-        self._heartbeat_task = None
+        if self._reader_task is not current:
+            self._reader_task = None
+        if self._heartbeat_task is not current:
+            self._heartbeat_task = None
         self.transport_id = None
         self.session_id = None
         self._connected_transport_id = None
@@ -630,8 +654,9 @@ class GoogleCastClient:
         ctx.verify_mode = ssl.CERT_NONE
         self.reader, self.writer = await asyncio.wait_for(
             asyncio.open_connection(self.host, self.port, ssl=ctx),
-            timeout=4.0,
+            timeout=5.0,
         )
+        self._last_rx_ts = time.time()
         self._reader_task = asyncio.create_task(self._reader_loop())
         self._heartbeat_task = asyncio.create_task(self._heartbeat_loop())
         await self._send("receiver-0", _CAST_NS_CONNECTION, {"type": "CONNECT"})
@@ -639,13 +664,19 @@ class GoogleCastClient:
     async def _heartbeat_loop(self) -> None:
         try:
             while self.is_connected:
-                await asyncio.sleep(5.0)
-                if self.is_connected:
-                    await self._send("receiver-0", _CAST_NS_HEARTBEAT, {"type": "PING"})
+                await asyncio.sleep(self._HEARTBEAT_INTERVAL)
+                if not self.is_connected:
+                    break
+                if self._last_rx_ts > 0 and (time.time() - self._last_rx_ts) > self._HEARTBEAT_STALE_SEC:
+                    logger.debug(f"Google Cast heartbeat timeout for {self.name}; resetting socket")
+                    await self._close_socket()
+                    break
+                await self._send("receiver-0", _CAST_NS_HEARTBEAT, {"type": "PING"})
         except asyncio.CancelledError:
             pass
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug(f"Google Cast heartbeat ended for {self.name}: {e}")
+            await self._close_socket()
 
     async def _reader_loop(self) -> None:
         try:
@@ -655,6 +686,7 @@ class GoogleCastClient:
                 if ln <= 0 or ln > 1024 * 1024:
                     break
                 body = await self.reader.readexactly(ln)
+                self._last_rx_ts = time.time()
                 msg = _decode_cast_message(body)
                 self._handle_message(msg)
         except asyncio.CancelledError:
@@ -664,6 +696,17 @@ class GoogleCastClient:
         finally:
             self.transport_id = None
             self._connected_transport_id = None
+            if self.writer and not self.writer.is_closing():
+                try:
+                    self.writer.close()
+                except Exception:
+                    pass
+            self.writer = None
+            self.reader = None
+            for fut in list(self._pending.values()):
+                if not fut.done():
+                    fut.set_exception(ConnectionError("Google Cast connection closed"))
+            self._pending.clear()
 
     def _handle_message(self, msg: Dict[str, Any]) -> None:
         ns = msg.get("namespace", "")
@@ -673,7 +716,8 @@ class GoogleCastClient:
 
         if ns == _CAST_NS_HEARTBEAT and msg_type == "PING":
             if self.writer and not self.writer.is_closing():
-                frame = _encode_cast_message(self.source_id, "receiver-0", _CAST_NS_HEARTBEAT, {"type": "PONG"})
+                reply_target = msg.get("source_id") or "receiver-0"
+                frame = _encode_cast_message(self.source_id, reply_target, _CAST_NS_HEARTBEAT, {"type": "PONG"})
                 self.writer.write(frame)
             return
 
@@ -684,6 +728,7 @@ class GoogleCastClient:
                 self._connected_transport_id = None
                 self.media_session_id = None
                 self.player_state = "IDLE"
+                self._receiver_event.set()
             return
 
         if ns == _CAST_NS_RECEIVER and msg_type == "RECEIVER_STATUS":
@@ -717,6 +762,7 @@ class GoogleCastClient:
                     self._last_status_ts = time.time()
                 else:
                     self.player_state = "IDLE"
+                    self.media_session_id = None
                 self._last_media_error = None
                 self._media_event.set()
             elif msg_type in ("LOAD_FAILED", "LOAD_CANCELLED", "INVALID_REQUEST", "ERROR"):
@@ -728,41 +774,99 @@ class GoogleCastClient:
             if not fut.done():
                 fut.set_result(payload)
 
-    async def _ensure_media_app(self) -> None:
+    async def _ensure_media_app(self, launch_if_missing: bool = True) -> bool:
+        """Ensure TLS socket, receiver app launch, and media channel CONNECT handshake."""
+        self._user_disconnected = False
         await self._ensure_connected()
         await self._send_and_wait("receiver-0", _CAST_NS_RECEIVER, {"type": "GET_STATUS"}, timeout=4.0)
 
         if not self.transport_id:
+            if not launch_if_missing:
+                return False
             self._receiver_event.clear()
             resp = await self._send_and_wait(
                 "receiver-0",
                 _CAST_NS_RECEIVER,
                 {"type": "LAUNCH", "appId": DEFAULT_MEDIA_RECEIVER_APP_ID},
-                timeout=8.0,
+                timeout=9.0,
             )
             if resp.get("type") == "LAUNCH_ERROR":
                 raise RuntimeError(f"TV failed to launch receiver: {resp.get('reason', 'unknown')}")
 
-            deadline = time.time() + 6.0
+            deadline = time.time() + 7.0
+            polled_again = False
             while not self.transport_id and time.time() < deadline:
                 self._receiver_event.clear()
-                remaining = max(0.2, deadline - time.time())
+                remaining = max(0.2, min(2.0, deadline - time.time()))
                 try:
                     await asyncio.wait_for(self._receiver_event.wait(), timeout=remaining)
                 except asyncio.TimeoutError:
-                    break
+                    if not polled_again and not self.transport_id:
+                        polled_again = True
+                        try:
+                            await self._send_and_wait("receiver-0", _CAST_NS_RECEIVER, {"type": "GET_STATUS"}, timeout=2.5)
+                        except Exception:
+                            pass
 
         if not self.transport_id:
             raise RuntimeError("TV did not open Default Media Receiver")
 
+        freshly_connected = False
         if self._connected_transport_id != self.transport_id:
             await self._send(self.transport_id, _CAST_NS_CONNECTION, {"type": "CONNECT"})
             self._connected_transport_id = self.transport_id
+            freshly_connected = True
+
+        # Wait for newly launched Default Media Receiver to initialize its media message bus
+        if freshly_connected:
+            try:
+                await self._send_and_wait(
+                    self.transport_id,
+                    _CAST_NS_MEDIA,
+                    {"type": "GET_STATUS"},
+                    timeout=1.5,
+                )
+            except Exception:
+                await asyncio.sleep(0.15)
+
+        return True
+
+    async def _reattach_media_session(self) -> bool:
+        """Attempt to recover an active TV media session after a transient socket drop."""
+        if self._user_disconnected:
+            return False
+        if not self.is_connected or not self.transport_id or self._connected_transport_id != self.transport_id:
+            ok = await self._ensure_media_app(launch_if_missing=False)
+            if not ok:
+                return False
+        if self.media_session_id is None and self.transport_id:
+            try:
+                await self._send_and_wait(
+                    self.transport_id,
+                    _CAST_NS_MEDIA,
+                    {"type": "GET_STATUS"},
+                    timeout=2.5,
+                )
+            except Exception:
+                pass
+        return self.is_connected and bool(self.transport_id)
+
+    @staticmethod
+    def _infer_content_type(stream_url: str) -> str:
+        lower = (stream_url or "").lower()
+        if "/api/extract/" in lower or lower.endswith(".mp3"):
+            return "audio/mpeg"
+        if "codec=opus" in lower or ".webm" in lower:
+            return "audio/webm"
+        if ".flac" in lower:
+            return "audio/flac"
+        return "audio/mp4"
 
     async def execute(self, action: str, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         payload = payload or {}
         async with self._lock:
             if action == "disconnect":
+                self._user_disconnected = True
                 try:
                     if self.is_connected and self.session_id:
                         await self._send_and_wait(
@@ -774,18 +878,26 @@ class GoogleCastClient:
                 except Exception:
                     pass
                 await self._close_socket()
+                self.player_state = "IDLE"
+                self.current_time = 0.0
+                self.duration = 0.0
+                self._last_status_ts = 0.0
                 return {"ok": True, "action": "disconnect"}
 
             if action == "connect":
-                await self._ensure_media_app()
+                await self._ensure_media_app(launch_if_missing=True)
                 return {
                     "ok": True,
                     "action": "connect",
+                    "connected": self.is_connected,
+                    "receiver_active": bool(self.transport_id),
                     "volume": round(self.volume * 100),
+                    "player_state": self.player_state,
+                    "position": round(self.current_time, 2),
+                    "duration": round(self.duration, 2),
                 }
 
             if action == "play_track":
-                await self._ensure_media_app()
                 stream_url = str(payload.get("stream_url", ""))
                 # Ensure TV receives a LAN-reachable IP rather than localhost/0.0.0.0
                 if stream_url:
@@ -795,7 +907,7 @@ class GoogleCastClient:
                         netloc = f"{lan_ip}:{parsed.port}" if parsed.port else lan_ip
                         stream_url = urllib.parse.urlunparse(parsed._replace(netloc=netloc))
 
-                content_type = "audio/mpeg" if "/api/extract/" in stream_url else "audio/mp4"
+                content_type = self._infer_content_type(stream_url)
                 title = str(payload.get("title") or "Wave Track")
                 artist = str(payload.get("artist") or "Wave Music")
                 album = str(payload.get("album") or "Wave")
@@ -811,43 +923,68 @@ class GoogleCastClient:
                 if thumbnail:
                     metadata["images"] = [{"url": thumbnail}]
 
-                self._last_media_error = None
-                self._media_event.clear()
-                load_msg = {
-                    "type": "LOAD",
-                    "sessionId": self.session_id or "",
-                    "autoplay": True,
-                    "currentTime": max(0.0, start_pos),
-                    "media": {
-                        "contentId": stream_url,
-                        "streamType": "BUFFERED",
-                        "contentType": content_type,
-                        "metadata": metadata,
-                    },
-                }
-                resp = await self._send_and_wait(self.transport_id, _CAST_NS_MEDIA, load_msg, timeout=10.0)
-                if resp.get("type") in ("LOAD_FAILED", "LOAD_CANCELLED", "INVALID_REQUEST", "ERROR"):
-                    return {"ok": False, "error": f"TV rejected stream: {resp.get('reason') or resp.get('type')}"}
-
-                if not self.media_session_id:
+                last_err: Optional[str] = None
+                for attempt in range(2):
                     try:
-                        await asyncio.wait_for(self._media_event.wait(), timeout=3.0)
-                    except asyncio.TimeoutError:
-                        pass
+                        await self._ensure_media_app(launch_if_missing=True)
+                        self._last_media_error = None
+                        self._media_event.clear()
+                        self.media_session_id = None
+                        load_msg = {
+                            "type": "LOAD",
+                            "sessionId": self.session_id or "",
+                            "autoplay": True,
+                            "currentTime": max(0.0, start_pos),
+                            "media": {
+                                "contentId": stream_url,
+                                "streamType": "BUFFERED",
+                                "contentType": content_type,
+                                "metadata": metadata,
+                            },
+                        }
+                        resp = await self._send_and_wait(self.transport_id, _CAST_NS_MEDIA, load_msg, timeout=10.0)
+                        if resp.get("type") in ("LOAD_FAILED", "LOAD_CANCELLED", "INVALID_REQUEST", "ERROR"):
+                            last_err = f"TV rejected stream: {resp.get('reason') or resp.get('type')}"
+                            if attempt == 0:
+                                self._connected_transport_id = None
+                                await asyncio.sleep(0.35)
+                                continue
+                            return {"ok": False, "error": last_err}
 
-                if self._last_media_error:
-                    return {"ok": False, "error": f"TV failed to load stream: {self._last_media_error}"}
+                        if not self.media_session_id:
+                            try:
+                                await asyncio.wait_for(self._media_event.wait(), timeout=3.0)
+                            except asyncio.TimeoutError:
+                                pass
 
-                return {
-                    "ok": True,
-                    "action": "LOAD",
-                    "media_session_id": self.media_session_id,
-                    "duration": self.duration,
-                }
+                        if self._last_media_error:
+                            last_err = f"TV failed to load stream: {self._last_media_error}"
+                            if attempt == 0 and self._last_media_error in ("INVALID_REQUEST", "LOAD_CANCELLED"):
+                                self._connected_transport_id = None
+                                await asyncio.sleep(0.35)
+                                continue
+                            return {"ok": False, "error": last_err}
+
+                        return {
+                            "ok": True,
+                            "action": "LOAD",
+                            "media_session_id": self.media_session_id,
+                            "duration": self.duration,
+                        }
+                    except (ConnectionError, asyncio.TimeoutError, RuntimeError) as exc:
+                        last_err = str(exc)
+                        if attempt == 0:
+                            await self._close_socket()
+                            await asyncio.sleep(0.3)
+                            continue
+                        return {"ok": False, "error": last_err}
+
+                return {"ok": False, "error": last_err or "Failed to load track on TV"}
 
             if action == "pause":
+                await self._reattach_media_session()
                 if not self.is_connected or not self.transport_id or self.media_session_id is None:
-                    return {"ok": True, "action": "PAUSE"}
+                    return {"ok": True, "action": "PAUSE", "connected": self.is_connected}
                 await self._send_and_wait(
                     self.transport_id,
                     _CAST_NS_MEDIA,
@@ -858,6 +995,7 @@ class GoogleCastClient:
                 return {"ok": True, "action": "PAUSE"}
 
             if action == "resume":
+                await self._reattach_media_session()
                 if not self.is_connected or not self.transport_id or self.media_session_id is None:
                     return {"ok": False, "error": "No active media session on TV"}
                 await self._send_and_wait(
@@ -871,6 +1009,7 @@ class GoogleCastClient:
                 return {"ok": True, "action": "PLAY"}
 
             if action == "seek":
+                await self._reattach_media_session()
                 if not self.is_connected or not self.transport_id or self.media_session_id is None:
                     return {"ok": False, "error": "No active media session on TV"}
                 target = max(0.0, float(payload.get("position") or 0.0))
@@ -885,6 +1024,7 @@ class GoogleCastClient:
                 return {"ok": True, "action": "SEEK", "position": target}
 
             if action == "set_volume":
+                self._user_disconnected = False
                 await self._ensure_connected()
                 vol = max(0, min(100, int(payload.get("volume", 80))))
                 level = round(vol / 100.0, 3)
@@ -898,6 +1038,7 @@ class GoogleCastClient:
                 return {"ok": True, "action": "SET_VOLUME", "volume": vol}
 
             if action == "stop":
+                await self._reattach_media_session()
                 if self.is_connected and self.transport_id and self.media_session_id is not None:
                     await self._send_and_wait(
                         self.transport_id,
@@ -909,14 +1050,17 @@ class GoogleCastClient:
                 return {"ok": True, "action": "STOP"}
 
             if action == "status":
-                if self.is_connected and self.transport_id:
+                if not self._user_disconnected:
                     try:
-                        await self._send_and_wait(
-                            self.transport_id,
-                            _CAST_NS_MEDIA,
-                            {"type": "GET_STATUS"},
-                            timeout=2.5,
-                        )
+                        if not self.is_connected or not self.transport_id:
+                            await self._ensure_media_app(launch_if_missing=False)
+                        if self.is_connected and self.transport_id:
+                            await self._send_and_wait(
+                                self.transport_id,
+                                _CAST_NS_MEDIA,
+                                {"type": "GET_STATUS"},
+                                timeout=2.5,
+                            )
                     except Exception:
                         pass
                 pos = self.current_time
@@ -927,6 +1071,7 @@ class GoogleCastClient:
                 return {
                     "ok": True,
                     "connected": self.is_connected,
+                    "receiver_active": bool(self.transport_id),
                     "player_state": self.player_state,
                     "is_playing": self.player_state in ("PLAYING", "BUFFERING"),
                     "position": round(pos, 2),
@@ -940,13 +1085,55 @@ class GoogleCastClient:
 _gcast_clients: Dict[str, GoogleCastClient] = {}
 
 
+def _validate_cast_lan_host(host: Any, port: Any = 8009) -> Optional[tuple[str, int]]:
+    """Validate that a fallback Google Cast endpoint is a safe private LAN IPv4 address."""
+    if not host or not isinstance(host, str):
+        return None
+    raw_host = host.strip()
+    try:
+        ip_obj = ipaddress.ip_address(raw_host)
+    except ValueError:
+        return None
+    if (
+        ip_obj.version != 4
+        or not ip_obj.is_private
+        or ip_obj.is_loopback
+        or ip_obj.is_link_local
+        or ip_obj.is_multicast
+        or ip_obj.is_unspecified
+    ):
+        return None
+    try:
+        port_int = int(port or 8009)
+    except (TypeError, ValueError):
+        return None
+    if port_int < 1024 or port_int > 65535:
+        return None
+    return str(ip_obj), port_int
+
+
 async def send_googlecast_command(
     device_id: str,
     action: str,
     payload: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Execute a Google Cast V2 command directly from the backend to a LAN Chromecast/Google TV."""
+    payload = payload or {}
     info = googlecast_registry.get(device_id)
+    if not info:
+        # Allow saved Favorites / Previously Connected devices to reconnect directly via validated LAN IP
+        dev_hint = payload.get("device") if isinstance(payload.get("device"), dict) else payload
+        validated = _validate_cast_lan_host(dev_hint.get("host"), dev_hint.get("port", 8009))
+        if validated:
+            host_ip, port_int = validated
+            info = {
+                "id": device_id,
+                "name": str(dev_hint.get("name") or "Google Cast")[:64],
+                "host": host_ip,
+                "port": port_int,
+                "model": str(dev_hint.get("model") or "Google Cast")[:64],
+            }
+            googlecast_registry[device_id] = info
     if not info:
         await discover_googlecast_mdns(timeout=1.0)
         info = googlecast_registry.get(device_id)
@@ -962,6 +1149,7 @@ async def send_googlecast_command(
             name=info["name"],
             host=info["host"],
             port=info["port"],
+            model=info.get("model", "Google Cast"),
         )
         _gcast_clients[device_id] = client
 
@@ -1113,10 +1301,37 @@ async def discover_lan_devices(force: bool = False) -> List[Dict[str, Any]]:
     )
 
     devices: List[Dict[str, Any]] = []
+    seen_ids: Set[str] = set()
     if isinstance(gcast_res, list):
-        devices.extend(gcast_res)
+        for dev in gcast_res:
+            if dev.get("id") and dev["id"] not in seen_ids:
+                seen_ids.add(dev["id"])
+                devices.append(dev)
     if isinstance(ssdp_res, list):
-        devices.extend(ssdp_res)
+        for dev in ssdp_res:
+            if dev.get("id") and dev["id"] not in seen_ids:
+                seen_ids.add(dev["id"])
+                devices.append(dev)
+
+    # Preserve any actively connected Google Cast session even if an mDNS packet was missed
+    for dev_id, client in list(_gcast_clients.items()):
+        if not client._user_disconnected and (client.is_connected or client.transport_id) and dev_id not in seen_ids:
+            seen_ids.add(dev_id)
+            model = client.model or "Google Cast"
+            is_tv = any(kw in f"{model} {client.name}".lower() for kw in ("tv", "chromecast", "shield", "bravia", "stream"))
+            devices.append({
+                "id": dev_id,
+                "name": client.name,
+                "type": "tv" if is_tv else "speaker",
+                "protocol": "googlecast",
+                "protocol_label": "Google Cast",
+                "host": client.host,
+                "port": client.port,
+                "model": model,
+                "status": "connected" if client.is_connected else "available",
+                "is_playing": client.player_state in ("PLAYING", "BUFFERING"),
+                "can_control_server": True,
+            })
 
     _discovery_cache.set("lan_devices", devices, ttl=10.0)
     return devices

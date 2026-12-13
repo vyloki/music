@@ -277,20 +277,57 @@ def is_valid_single_song(track: dict, strict_official: bool = False) -> bool:
     return True
 
 
+_SEARCH_STOPWORDS = {
+    "song", "songs", "audio", "video", "music", "album", "albums", "full", "all",
+    "hits", "hit", "ost", "soundtrack", "mp3", "lyrics", "lyrical", "4k", "8k",
+    "hd", "official", "jukebox", "track", "tracks", "movie",
+}
+
+_SEARCH_LANG_WORDS = {
+    "telugu": "Telugu", "tamil": "Tamil", "hindi": "Hindi",
+    "malayalam": "Malayalam", "kannada": "Kannada", "punjabi": "Punjabi",
+    "english": "English", "bengali": "Bengali", "bangla": "Bengali",
+    "marathi": "Marathi", "gujarati": "Gujarati", "bhojpuri": "Bhojpuri",
+}
+
+_album_search_cache = TTLCache(maxsize=200, default_ttl=3600.0)
+
+
+def _extract_core_search_query(query: str) -> str:
+    """Strip generic search noise & language modifiers to extract the core song/movie/artist query."""
+    if not query:
+        return ""
+    tokens = re.findall(r"[a-zA-Z0-9\u0900-\u0D7F]+", query.strip())
+    core = [
+        t for t in tokens
+        if t.lower() not in _SEARCH_STOPWORDS and t.lower() not in _SEARCH_LANG_WORDS
+    ]
+    return " ".join(core).strip()
+
+
+def _extract_query_languages(query: str) -> set[str]:
+    """Return explicit language names mentioned in the user's search query."""
+    if not query:
+        return set()
+    langs = set()
+    for word in re.findall(r"[a-zA-Z]+", query.lower()):
+        if word in _SEARCH_LANG_WORDS:
+            langs.add(_SEARCH_LANG_WORDS[word].lower())
+    return langs
+
+
 def compute_track_quality_score(track: dict, query: str = "") -> float:
     """
-    Computes ranking score for YouTube search results:
-    - Official record labels / OAC / celebrity artists: +100.0
-    - Verified / official music keywords in uploader: +40.0
-    - Ideal song duration (120s - 300s): +30.0
-    - Clean duration (45s - 360s): +15.0
-    - Unofficial channel: -150.0
-    - Long duration (> 360s): -300.0
+    Computes ranking score for YouTube search results combining source quality,
+    duration validity, query relevance (title/album/movie/artist), and language parity.
     """
     score = 0.0
     dur = int(track.get("duration") or 0)
     upl = track.get("artist") or track.get("uploader") or track.get("channel") or ""
     title = track.get("title") or track.get("track_name") or ""
+    album = track.get("album") or ""
+    movie = track.get("movie") or ""
+    track_lang = (track.get("language") or "").strip().lower()
 
     if is_official_music_source(upl, title):
         score += 100.0
@@ -300,6 +337,9 @@ def compute_track_quality_score(track: dict, query: str = "") -> float:
     # Prioritize clean YouTube Music studio audio Art Tracks over video uploads
     if track.get("is_art_track") or track.get("source") in ("ytmusic", "ytmusic_related"):
         score += 140.0
+
+    if track.get("from_album_match"):
+        score += 70.0
 
     if is_unofficial_source(upl):
         score -= 150.0
@@ -311,12 +351,59 @@ def compute_track_quality_score(track: dict, query: str = "") -> float:
     elif MIN_SONG_DURATION <= dur <= MAX_SONG_DURATION:
         score += 15.0
 
-    # Query matching in title
+    # Query relevance matching across title, movie/album, and artist
     if query:
-        q_words = [w.lower() for w in query.split() if len(w) > 2]
-        title_lower = title.lower()
-        matched = sum(1 for w in q_words if w in title_lower)
-        score += matched * 10.0
+        core_q = _extract_core_search_query(query) or query.strip()
+        core_words = [w.lower() for w in re.findall(r"[a-zA-Z0-9]{2,}", core_q)]
+        norm_core = _normalize_lang_match_text(core_q)
+        norm_title = _normalize_lang_match_text(title)
+        norm_movie = _normalize_movie_name(movie)
+        norm_album = _normalize_movie_name(album)
+        title_l = title.lower()
+        movie_l = f"{movie} {album}".lower()
+        artist_l = upl.lower()
+
+        any_match = False
+
+        if norm_core:
+            if norm_movie == norm_core or norm_album == norm_core:
+                score += 260.0
+                any_match = True
+            elif (movie and _movies_match(core_q, movie)) or (album and _movies_match(core_q, album)):
+                score += 150.0
+                any_match = True
+            elif re.search(rf"\b{re.escape(norm_core)}\b", f"{norm_movie} {norm_album}"):
+                score += 140.0
+                any_match = True
+
+            if norm_title == norm_core:
+                score += 240.0
+                any_match = True
+            elif re.search(rf"\b{re.escape(norm_core)}\b", norm_title):
+                score += 110.0
+                any_match = True
+
+        for w in core_words:
+            w_pat = rf"\b{re.escape(w)}\b"
+            if re.search(w_pat, title_l) or w in title_l:
+                score += 45.0
+                any_match = True
+            if re.search(w_pat, movie_l) or w in movie_l:
+                score += 40.0
+                any_match = True
+            if re.search(w_pat, artist_l) or w in artist_l:
+                score += 35.0
+                any_match = True
+
+        query_langs = _extract_query_languages(query)
+        if query_langs and track_lang:
+            if track_lang in query_langs:
+                score += 80.0
+            else:
+                score -= 250.0
+
+        if core_words and not any_match:
+            score -= 180.0
 
     return score
 
@@ -807,6 +894,215 @@ def _search_ytmusic_songs_sync(query: str, limit: int = 20) -> List[dict]:
         return []
 
 
+def _search_ytmusic_matching_album_tracks_sync(query: str) -> List[dict]:
+    """
+    Search YouTube Music albums when the query matches a movie/album name (e.g. 'pokiri songs')
+    so the complete official soundtrack is returned cleanly at the top without remix/remake noise.
+    """
+    yt = _get_ytmusic()
+    if yt is None:
+        return []
+    core_q = _extract_core_search_query(query)
+    norm_core = _normalize_movie_name(core_q)
+    if not norm_core or len(norm_core) < 2:
+        return []
+
+    query_langs = _extract_query_languages(query)
+    cache_key = f"{norm_core}:{','.join(sorted(query_langs))}"
+    cached = _album_search_cache.get(cache_key)
+    if cached is not None:
+        return [dict(t) for t in cached]
+
+    try:
+        alb_items = yt.search(core_q, filter="albums", limit=5) or []
+    except Exception as e:
+        logger.debug(f"YTMusic album search skipped for '{core_q}': {e}")
+        return []
+
+    if not isinstance(alb_items, list) or not alb_items:
+        return []
+
+    matched_albums = []
+    for item in alb_items:
+        if not isinstance(item, dict):
+            continue
+        bid = item.get("browseId")
+        alb_title = (item.get("title") or "").strip()
+        if not bid or not alb_title:
+            continue
+        norm_alb = _normalize_movie_name(alb_title)
+        if not norm_alb:
+            continue
+        if query_langs:
+            alb_lang = detect_language(alb_title, "", query="").lower()
+            if alb_lang and alb_lang not in query_langs:
+                continue
+
+        if norm_alb == norm_core:
+            matched_albums.append((2, bid, alb_title, item))
+        elif norm_alb.startswith(norm_core + " ") or _movies_match(core_q, alb_title):
+            matched_albums.append((1, bid, alb_title, item))
+
+    if not matched_albums:
+        _album_search_cache.set(cache_key, [])
+        return []
+
+    matched_albums.sort(key=lambda x: x[0], reverse=True)
+    # If we found an exact album title match (e.g. 'Pokiri'), expand only exact matches;
+    # otherwise expand at most the top matching album.
+    has_exact = matched_albums[0][0] == 2
+    selected = [m for m in matched_albums if (m[0] == 2 if has_exact else True)][:2 if not has_exact else 1]
+
+    album_tracks: List[dict] = []
+    for _, bid, _, _ in selected:
+        try:
+            alb = yt.get_album(bid) or {}
+        except Exception as e:
+            logger.debug(f"YTMusic get_album failed for {bid}: {e}")
+            continue
+
+        alb_title = (alb.get("title") or "").strip()
+        alb_year = str(alb.get("year") or "").strip()
+        movie_clean = clean_spotify_title(alb_title)
+        alb_thumbs = alb.get("thumbnails") or []
+        alb_thumb_url = ""
+        if isinstance(alb_thumbs, list) and alb_thumbs:
+            last_t = alb_thumbs[-1]
+            if isinstance(last_t, dict) and last_t.get("url"):
+                alb_thumb_url = re.sub(r"=w\d+-h\d+[^&]*", "=w544-h544-l90-rj", last_t["url"])
+
+        alb_artists = ", ".join(
+            a.get("name", "").strip()
+            for a in (alb.get("artists") or [])
+            if isinstance(a, dict) and a.get("name")
+        )
+        alb_lang = detect_language(alb_title, alb_artists, query="")
+
+        for idx, t_item in enumerate(alb.get("tracks") or []):
+            if not isinstance(t_item, dict):
+                continue
+            vid = t_item.get("videoId")
+            t_title = (t_item.get("title") or "").strip()
+            if not vid or not t_title:
+                continue
+            t_artists = ", ".join(
+                a.get("name", "").strip()
+                for a in (t_item.get("artists") or [])
+                if isinstance(a, dict) and a.get("name")
+            ) or alb_artists
+            t_dur = int(t_item.get("duration_seconds") or 0) or _parse_duration_str(t_item.get("duration"))
+            t_num = int(t_item.get("trackNumber") or (idx + 1))
+            t_lang = alb_lang or detect_language(f"{t_title} {alb_title}", t_artists, query="")
+            if not t_lang and len(query_langs) == 1:
+                t_lang = next(iter(query_langs)).capitalize()
+            clean_t = clean_spotify_title(t_title)
+            subtitle = f"{movie_clean} • {t_lang}" if movie_clean and t_lang else (movie_clean or t_artists)
+            vtype = (t_item.get("videoType") or "").upper()
+            thumb = alb_thumb_url or f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg"
+
+            album_tracks.append({
+                "video_id": vid,
+                "title": clean_t,
+                "track_name": clean_t,
+                "movie": movie_clean,
+                "language": t_lang,
+                "artist": t_artists,
+                "subtitle": subtitle,
+                "album": alb_title or movie_clean,
+                "duration": t_dur,
+                "thumbnail": thumb,
+                "channel": t_artists,
+                "track_type": _classify_track_type(t_title, t_dur),
+                "source": "ytmusic",
+                "is_art_track": vtype == "MUSIC_VIDEO_TYPE_ATV",
+                "is_official": True,
+                "from_album_match": True,
+                "track_number": t_num,
+                "year": alb_year,
+            })
+
+    _album_search_cache.set(cache_key, [dict(t) for t in album_tracks])
+    return album_tracks
+
+
+def _is_better_square_thumb(url: str) -> bool:
+    return bool(url and ("yt3.googleusercontent.com" in url or "lh3.googleusercontent.com" in url))
+
+
+def _deduplicate_tracks(tracks: List[dict]) -> List[dict]:
+    """
+    Collapse duplicate uploads of the exact same song (same normalized title, non-conflicting
+    language, same duration within 4s, and overlapping artist or movie) while preserving distinct
+    language versions and merging richer album/artwork/art-track metadata onto the kept entry.
+    """
+    kept: List[dict] = []
+    for cand in tracks:
+        c_title = cand.get("title") or cand.get("track_name") or ""
+        nt_c = _normalize_lang_match_text(c_title, strip_languages=True)
+        if not nt_c:
+            kept.append(cand)
+            continue
+
+        c_lang = (cand.get("language") or "").strip().lower()
+        c_dur = int(cand.get("duration") or 0)
+        c_art = cand.get("artist") or cand.get("channel") or ""
+        c_mov = cand.get("movie") or cand.get("album") or ""
+
+        dup_target = None
+        for k in kept:
+            k_title = k.get("title") or k.get("track_name") or ""
+            nt_k = _normalize_lang_match_text(k_title, strip_languages=True)
+            if nt_c != nt_k:
+                continue
+
+            k_lang = (k.get("language") or "").strip().lower()
+            if c_lang and k_lang and c_lang != k_lang:
+                continue
+
+            k_dur = int(k.get("duration") or 0)
+            if c_dur > 0 and k_dur > 0 and abs(c_dur - k_dur) > 4:
+                continue
+
+            k_art = k.get("artist") or k.get("channel") or ""
+            k_mov = k.get("movie") or k.get("album") or ""
+
+            art_ok = _artists_overlap(c_art, k_art)
+            mov_ok = bool(c_mov and k_mov and _movies_match(c_mov, k_mov))
+            one_empty_album = not c_mov or not k_mov
+            if art_ok or mov_ok or (one_empty_album and abs(c_dur - k_dur) <= 2):
+                dup_target = k
+                break
+
+        if dup_target is None:
+            kept.append(cand)
+        else:
+            # Merge missing metadata and prefer ATV audio + square album art on the kept track
+            if not dup_target.get("album") and cand.get("album"):
+                dup_target["album"] = cand["album"]
+            if not dup_target.get("movie") and cand.get("movie"):
+                dup_target["movie"] = cand["movie"]
+            if not dup_target.get("language") and cand.get("language"):
+                dup_target["language"] = cand["language"]
+            if not dup_target.get("track_number") and cand.get("track_number"):
+                dup_target["track_number"] = cand["track_number"]
+            if not dup_target.get("year") and cand.get("year"):
+                dup_target["year"] = cand["year"]
+            if not _is_better_square_thumb(dup_target.get("thumbnail", "")) and _is_better_square_thumb(cand.get("thumbnail", "")):
+                dup_target["thumbnail"] = cand["thumbnail"]
+            if dup_target.get("movie") and dup_target.get("language"):
+                dup_target["subtitle"] = f"{dup_target['movie']} • {dup_target['language']}"
+            elif dup_target.get("movie"):
+                dup_target["subtitle"] = dup_target["movie"]
+            # Prefer clean studio Art Track (ATV) video_id when duplicate is ATV and kept is OMV
+            if not dup_target.get("is_art_track") and cand.get("is_art_track"):
+                dup_target["video_id"] = cand["video_id"]
+                if dup_target.get("id"):
+                    dup_target["id"] = cand["video_id"]
+                dup_target["is_art_track"] = True
+
+    return kept
+
+
 async def search_youtube(
     query: str,
     max_results: int = 20,
@@ -814,8 +1110,8 @@ async def search_youtube(
 ) -> List[dict]:
     """
     Search for clean studio audio songs matching the query.
-    Primary: YouTube Music official audio Art Tracks (filter='songs') — zero movie dialogues/ads,
-             exact studio durations for 1:1 lyrics synchronization.
+    Primary: YouTube Music official audio Art Tracks (filter='songs') + matching official albums,
+             deduplicated by song identity & language for zero clutter.
     Fallback: yt-dlp YouTube search when Art Tracks are sparse or user asks for videos/jukeboxes/BGMs.
     """
     def _search():
@@ -826,10 +1122,11 @@ async def search_youtube(
         candidates: List[dict] = []
         seen_ids = set()
 
-        # 1. Primary: YouTube Music Audio Songs (Art Tracks — no dialogues/channel logo bumpers)
+        # 1. Primary: YouTube Music Audio Songs + matching official album tracks
         if filter_mode in ("song", "all") and not wants_compilation and not wants_video_explicitly:
-            ytm_tracks = _search_ytmusic_songs_sync(query, limit=max(max_results, 20))
-            for t in ytm_tracks:
+            ytm_tracks = _search_ytmusic_songs_sync(query, limit=max(max_results, 25))
+            album_tracks = _search_ytmusic_matching_album_tracks_sync(query)
+            for t in (ytm_tracks + album_tracks):
                 vid = t.get("video_id")
                 if vid and vid not in seen_ids:
                     candidates.append(t)
@@ -865,32 +1162,49 @@ async def search_youtube(
                     continue
                 if is_compilation_or_junk(title, dur):
                     continue
-                if not t.get("is_art_track") and is_unofficial_source(upl):
+                if not t.get("is_art_track") and not t.get("from_album_match") and is_unofficial_source(upl):
                     continue
                 if t.get("track_type") == "playlist":
                     continue
 
                 filtered.append(t)
 
-            filtered.sort(key=lambda t: compute_track_quality_score(t, query), reverse=True)
+            filtered.sort(
+                key=lambda t: (
+                    compute_track_quality_score(t, query),
+                    1 if (t.get("album") or t.get("movie")) else 0,
+                    1 if t.get("is_art_track") else 0,
+                ),
+                reverse=True,
+            )
+            deduped = _deduplicate_tracks(filtered)
+            deduped.sort(
+                key=lambda t: (
+                    compute_track_quality_score(t, query),
+                    1 if (t.get("album") or t.get("movie")) else 0,
+                    1 if t.get("is_art_track") else 0,
+                ),
+                reverse=True,
+            )
 
-            if len(filtered) < max_results:
-                filt_ids = set(t["video_id"] for t in filtered)
+            if len(deduped) < max_results:
+                filt_ids = set(t["video_id"] for t in deduped)
+                extras = []
                 for t in candidates:
                     vid = t.get("video_id")
                     dur = t.get("duration", 0)
                     if vid and vid not in filt_ids:
                         if dur <= MAX_SONG_DURATION and not is_compilation_or_junk(t.get("title", ""), dur):
-                            if t.get("is_art_track") or not is_unofficial_source(t.get("channel", "")):
-                                filtered.append(t)
+                            if t.get("is_art_track") or t.get("from_album_match") or not is_unofficial_source(t.get("channel", "")):
+                                extras.append(t)
                                 filt_ids.add(vid)
-                                if len(filtered) >= max_results:
-                                    break
+                if extras:
+                    deduped = _deduplicate_tracks(deduped + extras)
 
-            return filtered[:max_results]
+            return deduped[:max_results]
 
         candidates.sort(key=lambda t: compute_track_quality_score(t, query), reverse=True)
-        return candidates[:max_results]
+        return _deduplicate_tracks(candidates)[:max_results]
 
     loop = asyncio.get_running_loop()
     results = await loop.run_in_executor(_ytdlp_executor, _search)

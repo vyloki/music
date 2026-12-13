@@ -12,6 +12,8 @@ from app.services.youtube_service import (
     is_valid_single_song,
     classify_track_type,
     compute_track_quality_score,
+    _deduplicate_tracks,
+    search_youtube,
     MAX_SONG_DURATION,
     MIN_SONG_DURATION,
 )
@@ -251,6 +253,96 @@ class TestOfficialMusicFilter(unittest.TestCase):
         score_official = compute_track_quality_score(official_track, query="hukum")
         score_unknown = compute_track_quality_score(unknown_track, query="hukum")
         self.assertGreater(score_official, score_unknown)
+
+    def test_movie_album_relevance_outranks_unrelated_celebrity_tracks(self):
+        """Regression: 'pokiri songs' must rank Pokiri tracks above unrelated Villu/Diljit tracks."""
+        pokiri_track = {
+            "video_id": "YQGtjR8CVGc",
+            "title": "Ippatikinka",
+            "artist": "Muralidar, Suchitra",
+            "movie": "Pokiri",
+            "album": "Pokiri",
+            "duration": 277,
+            "is_art_track": True,
+            "from_album_match": True,
+        }
+        unrelated_celeb = {
+            "video_id": "HdN9OYo0uck",
+            "title": "POKITO",
+            "artist": "Daddy Yankee, Diljit Dosanjh",
+            "movie": "LA POSTAL",
+            "album": "LA POSTAL",
+            "duration": 182,
+            "is_art_track": True,
+        }
+        tamil_remake = {
+            "video_id": "7bM_RU5ajjk",
+            "title": "Hey Rama Rama",
+            "artist": "Devi Sri Prasad, Amal Raj",
+            "movie": "Villu (Original Motion Picture Soundtrack)",
+            "album": "Villu (Original Motion Picture Soundtrack)",
+            "duration": 284,
+            "is_art_track": True,
+        }
+        s_pokiri = compute_track_quality_score(pokiri_track, query="pokiri songs")
+        s_celeb = compute_track_quality_score(unrelated_celeb, query="pokiri songs")
+        s_villu = compute_track_quality_score(tamil_remake, query="pokiri songs")
+        self.assertGreater(s_pokiri, s_villu)
+        self.assertGreater(s_pokiri, s_celeb)
+
+    def test_search_deduplication_collapses_same_song_preserves_languages(self):
+        """Regression: duplicate uploads (same title, duration, language) collapse while merging metadata."""
+        tracks = [
+            {
+                "video_id": "OVvWpRCRSXQ",
+                "title": "Choododhu",
+                "artist": "Karthik, Maha Lakshmi",
+                "movie": "Pokiri",
+                "album": "Pokiri",
+                "language": "",
+                "duration": 303,
+                "thumbnail": "https://yt3.googleusercontent.com/abc=w544-h544-l90-rj",
+                "is_art_track": True,
+            },
+            {
+                "video_id": "4gZoRzWVtLs",
+                "title": "Choododhu",
+                "artist": "Mahalakshmi Iyer, Karthik",
+                "movie": "",
+                "album": "",
+                "language": "",
+                "duration": 303,
+                "thumbnail": "https://i.ytimg.com/vi/4gZoRzWVtLs/hqdefault.jpg",
+                "is_art_track": True,
+            },
+            {
+                "video_id": "QQAzZDxXSuY",
+                "title": "Idhayam Ulle Vaa",
+                "artist": "Anirudh Ravichander",
+                "movie": "Kingdom",
+                "album": "Kingdom - Tamil",
+                "language": "Tamil",
+                "duration": 220,
+                "is_art_track": True,
+            },
+            {
+                "video_id": "QQAzZDxXSuY_te",
+                "title": "Idhayam Ulle Vaa",
+                "artist": "Anirudh Ravichander",
+                "movie": "Kingdom",
+                "album": "Kingdom",
+                "language": "Telugu",
+                "duration": 220,
+                "is_art_track": True,
+            },
+        ]
+        deduped = _deduplicate_tracks(tracks)
+        choododhu = [t for t in deduped if t["title"] == "Choododhu"]
+        self.assertEqual(len(choododhu), 1)
+        self.assertEqual(choododhu[0]["album"], "Pokiri")
+        # Distinct languages must NOT be collapsed
+        kingdom_langs = {t["language"] for t in deduped if t["title"] == "Idhayam Ulle Vaa"}
+        self.assertEqual(kingdom_langs, {"Tamil", "Telugu"})
 
 
 if __name__ == "__main__":

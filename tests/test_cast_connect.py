@@ -10,7 +10,13 @@ from unittest.mock import AsyncMock, patch
 from fastapi.testclient import TestClient
 
 from app.main import app
-from app.services.cast_service import _encode_dns_name, _parse_mdns_response
+from app.services.cast_service import (
+    GoogleCastClient,
+    _encode_dns_name,
+    _parse_mdns_response,
+    _validate_cast_lan_host,
+    send_googlecast_command,
+)
 
 
 def _build_mock_googlecast_mdns_packet() -> bytes:
@@ -140,9 +146,15 @@ class TestCastAndConnect(unittest.TestCase):
         for dom_id in (
             "connect-drawer",
             "connect-local-device",
+            "connect-favorites-section",
+            "connect-favorites-list",
+            "connect-recent-section",
+            "connect-recent-list",
+            "btn-clear-recent-devices",
             "connect-devices-list",
             "btn-device",
             "device-indicator-bar",
+            "btn-disconnect-device",
             "btn-open-tv-receiver",
             "connect-pair-form",
             "lyrics-sheet-connect",
@@ -151,7 +163,109 @@ class TestCastAndConnect(unittest.TestCase):
 
         self.assertIn("/static/js/cast.js", html)
         self.assertIn("DEFAULT_MEDIA_RECEIVER_APP_ID", cast_js)
+        self.assertIn("wave_cast_favorites", cast_js)
+        self.assertIn("wave_cast_recent", cast_js)
+        self.assertIn("wave_cast_active_target", cast_js)
+        self.assertIn("?codec=aac", cast_js)
+        self.assertIn("this._isBrowserSdkCast()", cast_js)
         self.assertIn("CastManager.isCasting()", player_js)
+
+    def test_validate_cast_lan_host_ssrf_guard(self):
+        """Verify fallback LAN host validation allows private LAN IPs and blocks loopback/link-local/public IPs."""
+        self.assertEqual(_validate_cast_lan_host("192.168.1.42", 8009), ("192.168.1.42", 8009))
+        self.assertEqual(_validate_cast_lan_host("10.0.0.15", 8009), ("10.0.0.15", 8009))
+        self.assertIsNone(_validate_cast_lan_host("127.0.0.1", 8009))
+        self.assertIsNone(_validate_cast_lan_host("169.254.169.254", 8009))
+        self.assertIsNone(_validate_cast_lan_host("8.8.8.8", 8009))
+        self.assertIsNone(_validate_cast_lan_host("224.0.0.251", 8009))
+        self.assertIsNone(_validate_cast_lan_host("192.168.1.42", 80))
+
+    def test_googlecast_client_lifecycle_and_saved_device_reconnect(self):
+        """Verify GoogleCastClient single-click connect, LOAD retry, self-heal status, and clean disconnect."""
+        import asyncio
+
+        async def _run():
+            client = GoogleCastClient(
+                device_id="gcast:test-tv",
+                name="Living Room TV",
+                host="192.168.1.99",
+                port=8009,
+            )
+
+            # Simulate live socket + receiver handshake
+            sent_messages = []
+            client.writer = type("W", (), {
+                "is_closing": lambda self: False,
+                "write": lambda self, d: None,
+                "drain": AsyncMock(),
+                "close": lambda self: None,
+            })()
+            client._reader_task = asyncio.create_task(asyncio.sleep(10))
+
+            async def fake_send(dest, ns, payload):
+                sent_messages.append((dest, ns, payload))
+
+            async def fake_send_and_wait(dest, ns, payload, timeout=5.0):
+                sent_messages.append((dest, ns, payload))
+                msg_type = payload.get("type")
+                if msg_type == "GET_STATUS" and dest == "receiver-0":
+                    return {"type": "RECEIVER_STATUS", "status": {}}
+                if msg_type == "LAUNCH":
+                    client.transport_id = "transport-xyz"
+                    client.session_id = "session-xyz"
+                    return {"type": "RECEIVER_STATUS", "status": {"applications": [{"appId": "CC1AD845", "transportId": "transport-xyz", "sessionId": "session-xyz"}]}}
+                if msg_type == "LOAD":
+                    # First attempt fails transiently right after launch; second succeeds
+                    load_calls = [m for m in sent_messages if m[2].get("type") == "LOAD"]
+                    if len(load_calls) == 1:
+                        return {"type": "INVALID_REQUEST", "reason": "NOT_READY"}
+                    client.media_session_id = 42
+                    client.player_state = "PLAYING"
+                    return {"type": "MEDIA_STATUS", "status": [{"mediaSessionId": 42, "playerState": "PLAYING"}]}
+                if msg_type == "GET_STATUS" and dest == "transport-xyz":
+                    return {"type": "MEDIA_STATUS", "status": [{"mediaSessionId": 42, "playerState": "PLAYING"}]}
+                return {"type": "OK"}
+
+            client._send = fake_send
+            client._send_and_wait = fake_send_and_wait
+
+            conn_res = await client.execute("connect", {})
+            self.assertTrue(conn_res["ok"])
+            self.assertTrue(conn_res["receiver_active"])
+
+            play_res = await client.execute("play_track", {
+                "stream_url": "http://192.168.1.10:8000/api/stream/abc?codec=aac",
+                "title": "Arabic Kuthu",
+            })
+            self.assertTrue(play_res["ok"])
+            self.assertEqual(play_res["media_session_id"], 42)
+            self.assertEqual(len([m for m in sent_messages if m[2].get("type") == "LOAD"]), 2)
+
+            disc_res = await client.execute("disconnect", {})
+            self.assertTrue(disc_res["ok"])
+            self.assertTrue(client._user_disconnected)
+            self.assertEqual(client.player_state, "IDLE")
+            self.assertTrue(any(m[2].get("type") == "STOP" for m in sent_messages))
+
+        asyncio.run(_run())
+
+    def test_send_googlecast_command_uses_saved_lan_hint_without_mdns(self):
+        """Verify saved favorite/recent Cast devices bypass mDNS wait via validated LAN host hint."""
+        import asyncio
+
+        async def _run():
+            with patch("app.services.cast_service.googlecast_registry", {}):
+                with patch("app.services.cast_service.discover_googlecast_mdns", new=AsyncMock(return_value=[])) as mdns_mock:
+                    with patch.object(GoogleCastClient, "execute", new=AsyncMock(return_value={"ok": True, "action": "connect"})):
+                        res = await send_googlecast_command(
+                            "gcast:saved-tv-1",
+                            "connect",
+                            {"device": {"host": "192.168.1.77", "port": 8009, "name": "GoogleTV3904"}},
+                        )
+                        self.assertTrue(res["ok"])
+                        mdns_mock.assert_not_awaited()
+
+        asyncio.run(_run())
 
 
 if __name__ == "__main__":
