@@ -3770,14 +3770,17 @@ select:focus-visible {
 
     .connect-drawer {
         position: fixed;
+        top: auto;
         left: 8px;
         right: 8px;
-        bottom: calc(var(--mobile-nav-height) + var(--safe-bottom) + 74px);
+        bottom: calc(10px + var(--safe-bottom));
         width: auto;
-        max-height: 70vh;
-        z-index: 120;
+        max-height: min(82dvh, calc(100dvh - 20px - var(--safe-top) - var(--safe-bottom)));
+        z-index: 185;
         border: 1px solid var(--border-default);
         box-shadow: var(--shadow-xl);
+        overscroll-behavior: contain;
+        -webkit-overflow-scrolling: touch;
     }
 
     .connect-fav-btn {
@@ -3886,11 +3889,21 @@ select:focus-visible {
         border-radius: var(--radius-lg);
     }
 
+    .page-header {
+        flex-wrap: wrap;
+        gap: var(--space-sm);
+    }
+
     .artist-detail-header {
         flex-direction: column;
         align-items: center;
         text-align: center;
         gap: var(--space-md);
+    }
+
+    .artist-detail-header > .btn-icon:first-child,
+    .playlist-detail-header > .btn-icon:first-child {
+        align-self: flex-start;
     }
 
     .artist-detail-avatar {
@@ -3957,6 +3970,31 @@ select:focus-visible {
     .search-filter-btn {
         touch-action: manipulation;
         -webkit-tap-highlight-color: transparent;
+    }
+
+    .playlist-result-card {
+        grid-template-columns: 72px 1fr auto;
+        gap: 10px;
+    }
+
+    .playlist-result-thumb {
+        width: 72px;
+        height: 46px;
+    }
+
+    .album-card-header {
+        grid-template-columns: 58px 1fr auto;
+        gap: 10px;
+        padding: 10px 12px;
+    }
+
+    .album-card-art {
+        width: 58px;
+        height: 58px;
+    }
+
+    .album-tracklist .track-row {
+        padding-left: var(--space-md);
     }
 
     .track-row {
@@ -5104,7 +5142,9 @@ select:focus-visible {
 .pair-receiver-overlay {
     position: fixed;
     inset: 0;
-    z-index: 200;
+    height: 100vh;
+    height: 100dvh;
+    z-index: 240;
     display: flex;
     flex-direction: column;
     justify-content: space-between;
@@ -5112,6 +5152,7 @@ select:focus-visible {
     background: linear-gradient(135deg, #ffeef6 0%, #fff9fc 45%, #efe9ff 100%);
     color: var(--text-primary);
     overflow-y: auto;
+    overscroll-behavior: contain;
 }
 
 [data-theme="dark"] .pair-receiver-overlay {
@@ -5333,14 +5374,64 @@ select:focus-visible {
 @media (max-width: 768px) {
     .pair-drawer {
         width: auto;
+        top: auto;
+        left: 8px;
+        right: 8px;
+        bottom: calc(10px + var(--safe-bottom));
+        max-height: min(82dvh, calc(100dvh - 20px - var(--safe-top) - var(--safe-bottom)));
+        z-index: 185;
+    }
+
+    .pair-modal-card,
+    .modal-card-wide {
+        width: 100%;
+        max-width: 100%;
+        max-height: 88dvh;
+        overflow-y: auto;
     }
 
     .pair-receiver-overlay {
         padding: calc(12px + var(--safe-top)) 16px calc(20px + var(--safe-bottom)) 16px;
     }
 
+    .pair-receiver-header {
+        gap: 8px;
+    }
+
+    .pair-receiver-badge {
+        min-width: 0;
+        max-width: 100%;
+    }
+
+    .pair-receiver-stage {
+        gap: 16px;
+        padding: 14px 0;
+    }
+
+    .pair-receiver-art {
+        width: min(240px, 62vw, 32dvh);
+    }
+
     .pair-banner-exit-btn {
         min-height: 44px;
+    }
+}
+
+@media (max-width: 380px) {
+    .pair-qr-svg-wrap {
+        width: 74px;
+        height: 74px;
+    }
+
+    .pair-my-code-value {
+        font-size: 18px;
+        letter-spacing: 0.1em;
+    }
+
+    .btn-pair-rx-action,
+    .btn-pair-rx-exit {
+        padding: 0 12px;
+        font-size: 12px;
     }
 }
 

@@ -234,16 +234,43 @@ function showToast(message, type = 'info', duration = 3000) {
 let isNavigatingProgrammatically = false;
 
 function navigateTo(page, updateHash = true, extra = {}) {
+    if (!page || page === 'profile') return;
     if (page === 'extract') {
         page = 'library';
         extra = { ...extra, tab: 'extract' };
     }
 
-    document.querySelectorAll('.page').forEach(p => p.classList.remove('active'));
-
     const targetPage = document.getElementById(`page-${page}`);
-    if (targetPage) {
-        targetPage.classList.add('active');
+    if (!targetPage) return;
+
+    document.querySelectorAll('.page').forEach(p => p.classList.remove('active'));
+    targetPage.classList.add('active');
+
+    document.getElementById('profile-dropdown')?.classList.add('hidden');
+    document.getElementById('top-user-avatar')?.setAttribute('aria-expanded', 'false');
+
+    if (updateHash || extra.closeOverlays) {
+        if (typeof Player !== 'undefined' && typeof Player.toggleLyricsMoreSheet === 'function') {
+            Player.toggleLyricsMoreSheet(false);
+        }
+        const lyricsOverlay = document.getElementById('lyrics-overlay');
+        if (lyricsOverlay && !lyricsOverlay.classList.contains('hidden')) {
+            lyricsOverlay.classList.add('hidden');
+            if (typeof Lyrics !== 'undefined' && typeof Lyrics.closeFontDropdown === 'function') {
+                Lyrics.closeFontDropdown();
+            }
+        }
+        if (typeof PairManager !== 'undefined' && typeof PairManager.closeDrawer === 'function') {
+            PairManager.closeDrawer();
+        }
+        if (typeof CastManager !== 'undefined' && typeof CastManager.closeDrawer === 'function') {
+            CastManager.closeDrawer();
+        }
+    }
+
+    const mainContent = document.getElementById('main-content');
+    if (mainContent) {
+        mainContent.scrollTop = 0;
     }
 
     document.querySelectorAll('.nav-item').forEach(item => {
@@ -462,11 +489,12 @@ async function loadFeaturedArtists() {
     }
 }
 
-async function openArtistPage(artistName, language = 'All') {
+async function openArtistPage(artistName, language = 'All', updateHash = true) {
     if (!artistName || artistName === 'Unknown Artist' || artistName === 'Wave Music') return;
 
     AppState.currentArtistName = artistName;
-    navigateTo('artist-detail', true, { artistName });
+    navigateTo('artist-detail', updateHash, { artistName });
+    document.getElementById('main-content')?.scrollTo({ top: 0, behavior: 'instant' });
     window.scrollTo({ top: 0, behavior: 'instant' });
 
     const nameEl = document.getElementById('artist-detail-name');
@@ -2171,6 +2199,16 @@ function restorePageState() {
         }
     } else if (hash.startsWith('#queue') || (!hash && savedPage === 'queue')) {
         navigateTo('queue', false);
+    } else if (hash.startsWith('#playlist')) {
+        let playlistId = '';
+        if (hash.includes('?id=')) {
+            playlistId = decodeURIComponent(hash.split('?id=')[1].split('&')[0] || '');
+        }
+        if (playlistId && typeof Library !== 'undefined' && typeof Library.viewPlaylist === 'function' && Library._hasAuthSession()) {
+            Library.viewPlaylist(playlistId, false);
+        } else {
+            navigateTo('library', false);
+        }
     } else if (hash.startsWith('#artist')) {
         let artistName = '';
         if (hash.includes('?name=')) {
@@ -2180,7 +2218,7 @@ function restorePageState() {
             artistName = AppState.currentArtistName;
         }
         if (artistName) {
-            openArtistPage(artistName);
+            openArtistPage(artistName, 'All', false);
         } else {
             navigateTo('home', false);
         }
@@ -2567,6 +2605,7 @@ function formatDuration(seconds) {
 
 document.addEventListener('DOMContentLoaded', () => {
     document.querySelectorAll('.nav-item').forEach(item => {
+        if (item.dataset.page === 'profile') return;
         item.addEventListener('click', () => {
             navigateTo(item.dataset.page);
         });
@@ -2945,6 +2984,12 @@ function initSpotifyUI() {
         toggleWaveTheme();
         document.getElementById('profile-dropdown')?.classList.add('hidden');
         document.getElementById('top-user-avatar')?.setAttribute('aria-expanded', 'false');
+    });
+    document.getElementById('btn-dropdown-pair')?.addEventListener('click', () => {
+        closeProfileDropdown();
+        if (typeof PairManager !== 'undefined' && typeof PairManager.openDrawer === 'function') {
+            PairManager.openDrawer();
+        }
     });
 
     // 1. Top Pill Navigation Buttons (Home, Search, Library)

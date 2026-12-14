@@ -1726,6 +1726,7 @@ const Player = {
             if (deck === this.audio) {
                 this._clearStreamWatchdog();
                 this.setLoadingState(false);
+                this.setupMediaSession();
             }
         });
         deck.addEventListener('ended', () => {
@@ -1741,8 +1742,8 @@ const Player = {
             if (deck === this.audio) {
                 if (!this._currentLoadingId) {
                     this.setLoadingState(false);
+                    this.onPlayState(false);
                 }
-                this.onPlayState(false);
             }
         });
         deck.addEventListener('error', (e) => {
@@ -2079,7 +2080,9 @@ const Player = {
 
         // Fail over automatically if upstream audio takes too long on cloud deployments
         if (!track.isLocal && track.video_id && !track.video_id.startsWith('ext_')) {
-            const watchdogMs = this._proxyFailureCount > 0 ? 2500 : 4500;
+            const watchdogMs = this._isMobile
+                ? (this._proxyFailureCount > 0 ? 5000 : 8500)
+                : (this._proxyFailureCount > 0 ? 2500 : 4500);
             this._streamWatchdogTimer = setTimeout(() => {
                 this._streamWatchdogTimer = null;
                 if (
@@ -2091,7 +2094,7 @@ const Player = {
                 ) {
                     console.warn(`Audio stream start timed out (>${watchdogMs}ms), switching to YouTube Audio Engine`);
                     if (isYouTubeTrack) {
-                        this._recordProxyFailure(true);
+                        this._recordProxyFailure(!this._isMobile);
                     }
                     this.playViaYTBridge(track, prevTrackId);
                 }
@@ -3443,6 +3446,7 @@ const Player = {
         if (this.elements.lyricsTimeDuration) {
             this.elements.lyricsTimeDuration.textContent = formatDuration(dur);
         }
+        this.setupMediaSession();
         this.updatePositionState();
     },
 
@@ -3482,8 +3486,10 @@ const Player = {
         const nextId = nextTrack?.id || nextTrack?.video_id;
         if (!nextId || nextId.startsWith('am_')) return;
 
-        // Even when playing via YTBridge, keep upcoming queue warm on backend unless proxy is degraded
-        if (this.activeEngine !== 'audio') {
+        // On mobile browsers, keep the single gesture-unlocked <audio> deck active instead of
+        // loading a standby element (prevents background NotAllowedError on iOS/Android lock screen);
+        // keep server-side stream prewarm active so next-track starts instantaneously.
+        if (this._isMobile || this.activeEngine !== 'audio') {
             this.prewarmStreams([nextTrack]);
             return;
         }
@@ -3504,6 +3510,7 @@ const Player = {
     },
 
     _activatePrebufferedDeck(nextIdx, nextTrack) {
+        if (this._isMobile) return false;
         if (!nextTrack || this._forwardHistory.length > 0 || this.activeEngine !== 'audio') return false;
         const nextId = nextTrack.id || nextTrack.video_id;
         if (!nextId || this._prebufferedTrackId !== nextId) return false;
@@ -4035,7 +4042,9 @@ const Player = {
         // Using togglePlay() can invert the state if the OS and our state get out of sync.
         try {
             navigator.mediaSession.setActionHandler('play', () => {
-                if (this.activeEngine === 'cast' && typeof CastManager !== 'undefined' && CastManager.isCasting()) {
+                if (typeof PairManager !== 'undefined' && PairManager.isReceiver()) {
+                    PairManager.sendReceiverCommand('play');
+                } else if (this.activeEngine === 'cast' && typeof CastManager !== 'undefined' && CastManager.isCasting()) {
                     CastManager.resume();
                 } else if (this.activeEngine === 'yt') {
                     YTBridge.resume();
@@ -4049,39 +4058,45 @@ const Player = {
 
         try {
             navigator.mediaSession.setActionHandler('pause', () => {
-                if (this.activeEngine === 'cast' && typeof CastManager !== 'undefined' && CastManager.isCasting()) {
+                if (typeof PairManager !== 'undefined' && PairManager.isReceiver()) {
+                    PairManager.sendReceiverCommand('pause');
+                } else if (this.activeEngine === 'cast' && typeof CastManager !== 'undefined' && CastManager.isCasting()) {
                     CastManager.pause();
                 } else if (this.activeEngine === 'yt') {
                     YTBridge.pause();
                     this.isPlaying = false;
                     this.onPlayState(false);
                 } else {
+                    this._currentLoadingId = null;
                     this.audio.pause();
                 }
             });
         } catch (e) { console.debug('MediaSession pause not supported:', e); }
 
-        // Previous and Next track — these show the |<< and >>| buttons on lock screen
+        // Previous and Next track — these show the |<< and >>| buttons on mobile browser lock screen / Control Center
         try {
             navigator.mediaSession.setActionHandler('previoustrack', () => {
-                this.previous();
+                if (typeof PairManager !== 'undefined' && PairManager.isReceiver()) {
+                    PairManager.sendReceiverCommand('previous');
+                } else {
+                    this.previous();
+                }
             });
         } catch (e) { console.debug('MediaSession previoustrack not supported:', e); }
 
         try {
             navigator.mediaSession.setActionHandler('nexttrack', () => {
-                this.next();
+                if (typeof PairManager !== 'undefined' && PairManager.isReceiver()) {
+                    PairManager.sendReceiverCommand('next');
+                } else {
+                    this.next();
+                }
             });
         } catch (e) { console.debug('MediaSession nexttrack not supported:', e); }
 
-        try {
-            navigator.mediaSession.setActionHandler('seekto', (details) => {
-                if (details.seekTime !== undefined) {
-                    this.seekToSeconds(details.seekTime);
-                    this.updatePositionState();
-                }
-            });
-        } catch (e) { console.debug('MediaSession seekto not supported:', e); }
+        // Explicitly UNREGISTER seekto, seekbackward, and seekforward so mobile browsers (iOS Safari / Chrome)
+        // display Previous Song and Next Song buttons instead of 10-second forward/backward skip buttons.
+        try { navigator.mediaSession.setActionHandler('seekto', null); } catch (e) {}
         try { navigator.mediaSession.setActionHandler('seekbackward', null); } catch (e) {}
         try { navigator.mediaSession.setActionHandler('seekforward', null); } catch (e) {}
 
@@ -4090,6 +4105,7 @@ const Player = {
                 if (this.activeEngine === 'yt') {
                     YTBridge.pause();
                 } else {
+                    this._currentLoadingId = null;
                     this.audio.pause();
                 }
                 this.onPlayState(false);

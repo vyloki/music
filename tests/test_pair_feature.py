@@ -408,10 +408,11 @@ class TestPairFeature(unittest.TestCase):
         self.assertIn('id="pair-my-qr-container"', html)
         self.assertIn('id="pair-code-input"', html)
 
-        # Profile dropdown has Pair Mode invite option above Notifications
+        # Profile dropdown has Pair Mode invite option above Notifications and Pair Listening item
         dropdown_block = html.split('id="profile-dropdown"')[1].split('id="btn-dropdown-theme"')[0]
         self.assertIn('id="btn-dropdown-pair-invite"', dropdown_block)
         self.assertIn('id="btn-dropdown-notifications"', dropdown_block)
+        self.assertIn('id="btn-dropdown-pair"', dropdown_block)
         self.assertLess(
             dropdown_block.index('id="btn-dropdown-pair-invite"'),
             dropdown_block.index('id="btn-dropdown-notifications"'),

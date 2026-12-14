@@ -113,6 +113,50 @@ class TestMobileUIEdgeCases(unittest.TestCase):
         self.assertIn("@media (hover: hover) and (pointer: fine) {\n    .track-card:hover", self.index_css)
         self.assertIn('class="track-row" role="button" tabindex="0"', self.js_app)
 
+    def test_mobile_page_opening_and_pair_drawer_layering(self):
+        """Verify mobile profile tap does not blank pages and Pair/Connect drawers layer above lyrics overlay."""
+        # 1. Mobile nav-item listener skips 'profile' and navigateTo guards missing/non-page targets
+        self.assertIn("if (item.dataset.page === 'profile') return;", self.js_app)
+        self.assertIn("if (!page || page === 'profile') return;", self.js_app)
+        self.assertIn("const targetPage = document.getElementById(`page-${page}`);", self.js_app)
+        self.assertIn("if (!targetPage) return;", self.js_app)
+        self.assertIn("mainContent.scrollTop = 0;", self.js_app)
+        self.assertIn("hash.startsWith('#playlist')", self.js_app)
+
+        # 2. Mobile drawers layer above .lyrics-overlay (z-index 150/160) with top: auto
+        mobile_css = self.index_css.split("@media (max-width: 768px)", 1)[1]
+        self.assertIn("top: auto;", mobile_css)
+        self.assertIn("z-index: 185;", mobile_css)
+        pair_receiver_css = self.index_css.split(".pair-receiver-overlay {", 1)[1]
+        self.assertIn("z-index: 240;", pair_receiver_css)
+        pair_mobile_css = self.index_css.rsplit("@media (max-width: 768px)", 1)[1]
+        self.assertIn("z-index: 185;", pair_mobile_css)
+        self.assertIn(".pair-modal-card", pair_mobile_css)
+
+    def test_mediasession_enforces_prev_next_song_over_10s_skip(self):
+        """Verify MediaSession registers previoustrack/nexttrack and clears seekto/seekbackward/seekforward."""
+        ms_block = self.js_player.split("setupMediaSession() {")[1].split("updateMediaSession(track)")[0]
+        self.assertIn("setActionHandler('previoustrack'", ms_block)
+        self.assertIn("setActionHandler('nexttrack'", ms_block)
+        self.assertIn("setActionHandler('seekto', null)", ms_block)
+        self.assertIn("setActionHandler('seekbackward', null)", ms_block)
+        self.assertIn("setActionHandler('seekforward', null)", ms_block)
+        self.assertIn('id="btn-lyrics-prev" title="Previous Song"', self.index_html)
+        self.assertIn('id="btn-lyrics-next" title="Next Song"', self.index_html)
+
+    def test_mobile_background_lockscreen_continuity_guards(self):
+        """Verify mobile keeps single unlocked audio deck, wider watchdog, and flicker-free track switch."""
+        prebuf_body = self.js_player.split("async prebufferNextTrack() {")[1].split("_activatePrebufferedDeck(")[0]
+        self.assertIn("if (this._isMobile || this.activeEngine !== 'audio')", prebuf_body)
+        activate_body = self.js_player.split("_activatePrebufferedDeck(nextIdx, nextTrack) {")[1].split("async updateQualityBadge")[0]
+        self.assertIn("if (this._isMobile) return false;", activate_body)
+        play_body = self.js_player.split("async play(track) {")[1].split("playViaYTBridge(track")[0]
+        self.assertIn("this._isMobile", play_body)
+        self.assertIn("this._recordProxyFailure(!this._isMobile)", play_body)
+        pause_ev = self.js_player.split("deck.addEventListener('pause'")[1].split("deck.addEventListener('error'")[0]
+        self.assertIn("if (!this._currentLoadingId)", pause_ev)
+        self.assertIn("this.onPlayState(false);", pause_ev.split("if (!this._currentLoadingId)")[1])
+
 
 if __name__ == '__main__':
     unittest.main()

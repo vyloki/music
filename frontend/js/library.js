@@ -430,14 +430,14 @@ const Library = {
     // View Playlist Details
     // ============================================
 
-    async viewPlaylist(playlistId) {
+    async viewPlaylist(playlistId, updateHash = true) {
         if (!this._hasAuthSession()) {
             showToast('Sign in to view playlists', 'info');
             if (typeof Auth !== 'undefined') Auth.showAuthModal();
             return;
         }
         this.currentPlaylistId = playlistId;
-        navigateTo('playlist-detail');
+        navigateTo('playlist-detail', updateHash, { playlistId });
 
         try {
             const data = await API.get(`/api/playlists/${playlistId}`);

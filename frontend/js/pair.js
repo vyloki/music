@@ -169,6 +169,24 @@ const PairManager = {
         document.getElementById('btn-close-qr-scan')?.addEventListener('click', () => {
             this.closeQrScanner();
         });
+        document.getElementById('pair-qr-scan-modal')?.addEventListener('click', (e) => {
+            if (e.target?.id === 'pair-qr-scan-modal') {
+                this.closeQrScanner();
+            }
+        });
+        document.addEventListener('click', (e) => {
+            const drawer = document.getElementById('pair-drawer');
+            if (!drawer || drawer.classList.contains('hidden')) return;
+            if (
+                drawer.contains(e.target) ||
+                e.target.closest('#btn-pair-open') ||
+                e.target.closest('#btn-dropdown-pair') ||
+                e.target.closest('.modal-overlay')
+            ) {
+                return;
+            }
+            this.closeDrawer();
+        });
         document.getElementById('pair-qr-file-input')?.addEventListener('change', (e) => {
             const file = e.target.files?.[0];
             if (file) this.decodeQrImageFile(file);
@@ -296,6 +314,10 @@ const PairManager = {
             Auth?.showAuthModal();
             if (typeof showToast === 'function') showToast('Sign in to use Pair', 'info');
             return;
+        }
+        this._closeProfileDropdown();
+        if (typeof Player !== 'undefined' && typeof Player.toggleLyricsMoreSheet === 'function') {
+            Player.toggleLyricsMoreSheet(false);
         }
         // Close Connect drawer if open so right side drawers don't stack
         if (typeof CastManager !== 'undefined' && typeof CastManager.closeDrawer === 'function') {
@@ -1022,6 +1044,14 @@ const PairManager = {
         if (receiverOverlay) {
             if (this.isReceiver()) {
                 this.closeDrawer();
+                this.closeNotificationsModal();
+                this._closeProfileDropdown();
+                if (typeof CastManager !== 'undefined' && typeof CastManager.closeDrawer === 'function') {
+                    CastManager.closeDrawer();
+                }
+                if (typeof Player !== 'undefined' && typeof Player.toggleLyricsMoreSheet === 'function') {
+                    Player.toggleLyricsMoreSheet(false);
+                }
                 document.getElementById('lyrics-overlay')?.classList.add('hidden');
                 receiverOverlay.classList.remove('hidden');
                 this._updateReceiverOverlayTrack(this.activeSession);
