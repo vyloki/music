@@ -386,6 +386,7 @@ const Player = {
                     AudioDSP.ctx.resume().catch(() => {});
                 }
                 if (
+                    !this._hasNativePlayer() &&
                     !isDirectPlayTrigger &&
                     this.audio &&
                     !this.audio.getAttribute('src') &&
@@ -465,6 +466,7 @@ const Player = {
             }
         }
 
+        this._bindNativePlayerEvents();
         this._bindPersistenceLifecycle();
         this.restorePlaybackState();
 
@@ -745,6 +747,9 @@ const Player = {
         this._pausedPreloadTrackId = null;
         this._teardownSiugStems(false);
 
+        if (this.activeEngine === 'native' && this._hasNativePlayer()) {
+            window.WaveNativePlayer.stop();
+        }
         if (this.activeEngine === 'yt') {
             YTBridge.stop();
         } else if (this.activeEngine === 'musickit' && typeof MusicKitEngine !== 'undefined') {
@@ -1259,7 +1264,113 @@ const Player = {
         }
     },
 
+    _hasNativePlayer() {
+        return typeof window !== 'undefined' && Boolean(window.WaveNativePlayer);
+    },
+
+    _shouldUseNativePlayer(track) {
+        if (!this._hasNativePlayer() || !track) return false;
+        if (track.isLocal) return false;
+        const id = String(track.video_id || track.id || '');
+        if (!id || id.startsWith('am_')) return false;
+        if (this.siugEnabled) return false;
+        if (typeof CastManager !== 'undefined' && CastManager.isCasting()) return false;
+        return true;
+    },
+
+    _bindNativePlayerEvents() {
+        if (typeof window === 'undefined' || window.__waveNativeEventsBound) return;
+        window.__waveNativeEventsBound = true;
+        this._nativeState = { currentTime: 0, duration: 0 };
+
+        window.__waveNativeOnEvent = (ev) => {
+            if (!ev || !ev.type) return;
+            const track = this.currentTrack;
+            const trackId = track?.video_id || track?.id || '';
+            if (ev.videoId && trackId && ev.videoId !== trackId) return;
+
+            switch (ev.type) {
+                case 'loadstart':
+                    if (this.activeEngine === 'native') {
+                        this.setLoadingState(true);
+                    }
+                    break;
+                case 'waiting':
+                    if (this.activeEngine === 'native' && this.isPlaying) {
+                        this.setLoadingState(true);
+                    }
+                    break;
+                case 'durationchange':
+                    if (this.activeEngine === 'native' && Number.isFinite(ev.duration) && ev.duration > 0) {
+                        this._nativeState.duration = ev.duration;
+                        this.onLoaded();
+                    }
+                    break;
+                case 'canplay':
+                    if (this.activeEngine === 'native') {
+                        this._clearStreamWatchdog();
+                        if (Number.isFinite(ev.duration) && ev.duration > 0) {
+                            this._nativeState.duration = ev.duration;
+                            this.onLoaded();
+                        }
+                    }
+                    break;
+                case 'playing':
+                    if (this.activeEngine !== 'native') return;
+                    this._clearStreamWatchdog();
+                    if (Number.isFinite(ev.currentTime)) this._nativeState.currentTime = ev.currentTime;
+                    if (Number.isFinite(ev.duration) && ev.duration > 0) this._nativeState.duration = ev.duration;
+                    this.setLoadingState(false);
+                    this.isPlaying = true;
+                    this.onPlayState(true);
+                    if (this._nativePendingPostTrackId && track && this._nativePendingPostTrackId === trackId) {
+                        const prevId = this._nativePendingPrevId;
+                        this._nativePendingPostTrackId = null;
+                        this._nativePendingPrevId = null;
+                        this.postPlayTracking(track, prevId);
+                        this.checkAndPrefetchRadio(track);
+                        this.prebufferNextTrack();
+                    }
+                    this._currentLoadingId = null;
+                    break;
+                case 'pause':
+                    if (this.activeEngine === 'native' && !this._currentLoadingId) {
+                        this.setLoadingState(false);
+                        this.isPlaying = false;
+                        this.onPlayState(false);
+                    }
+                    break;
+                case 'timeupdate':
+                    if (this.activeEngine !== 'native') return;
+                    if (Number.isFinite(ev.currentTime)) this._nativeState.currentTime = ev.currentTime;
+                    if (Number.isFinite(ev.duration) && ev.duration > 0) this._nativeState.duration = ev.duration;
+                    this.onTimeUpdate();
+                    break;
+                case 'ended':
+                    if (this.activeEngine === 'native') {
+                        this.setLoadingState(false);
+                        this.onEnded();
+                    }
+                    break;
+                case 'error':
+                    if (this.activeEngine === 'native' && track) {
+                        this._clearStreamWatchdog();
+                        this._currentLoadingId = null;
+                        const prevId = this._nativePendingPrevId || null;
+                        this._nativePendingPostTrackId = null;
+                        this._nativePendingPrevId = null;
+                        console.warn('Native iOS player error, falling back to YTBridge:', ev.message);
+                        this.playViaYTBridge(track, prevId);
+                    }
+                    break;
+            }
+        };
+    },
+
     getEffectiveTime() {
+        if (this.activeEngine === 'native') {
+            return this._nativeState?.currentTime || 0;
+        }
         if (this.activeEngine === 'cast' && typeof CastManager !== 'undefined') {
             return CastManager.remoteState.position || 0;
         }
@@ -1273,6 +1384,9 @@ const Player = {
     },
 
     getEffectiveDuration() {
+        if (this.activeEngine === 'native') {
+            return this._nativeState?.duration || this.currentTrack?.duration || 0;
+        }
         if (this.activeEngine === 'cast' && typeof CastManager !== 'undefined') {
             return CastManager.remoteState.duration || this.currentTrack?.duration || 0;
         }
@@ -1976,12 +2090,57 @@ const Player = {
         this._teardownSiugStems(false);
 
         // Reset previous playing engine
+        if (this.activeEngine === 'native' && this._hasNativePlayer()) {
+            window.WaveNativePlayer.stop();
+        }
         if (this.activeEngine === 'yt') {
             YTBridge.stop();
         } else if (this.activeEngine === 'musickit' && typeof MusicKitEngine !== 'undefined') {
             MusicKitEngine.stop();
         }
         this._prebufferedTrackId = null;
+
+        // Native iOS Capacitor AVPlayer + on-device loopback extractor
+        if (this._shouldUseNativePlayer(track)) {
+            this._bindNativePlayerEvents();
+            try {
+                if (this.audio) {
+                    this.audio.pause();
+                    this.audio.removeAttribute('src');
+                }
+            } catch (e) {}
+            this.activeEngine = 'native';
+            this._ytFallbackTrackId = null;
+            this._unlocked = true;
+            this._clearStreamWatchdog();
+            this._currentLoadingId = trackId;
+            this._lastPlayAttemptTime = Date.now();
+            this._nativeState = { currentTime: 0, duration: Number(track.duration) || 0 };
+            this._nativePendingPostTrackId = trackId;
+            this._nativePendingPrevId = prevTrackId;
+            if (!track.isLocal) {
+                this.saveToLocalHistory(track);
+            }
+            const nativeSrc = this.buildStreamUrlSync(track) || await this.buildStreamUrl(track);
+            if (this.currentTrack?.video_id !== trackId) return;
+            this.updateQualityBadge(track);
+            const meta = typeof getTrackMetadata === 'function' ? getTrackMetadata(track) : null;
+            const rawArt = track.thumbnail || track.album_art || '/static/icons/icon-512.png';
+            const artUrl = rawArt.startsWith('http') ? rawArt : `${window.location.origin}${rawArt.startsWith('/') ? '' : '/'}${rawArt}`;
+            const token = typeof localStorage !== 'undefined' ? (localStorage.getItem('wave_access_token') || '') : '';
+            window.WaveNativePlayer.setVolume((this.volume ?? 80) / 100);
+            window.WaveNativePlayer.play({
+                videoId: trackId,
+                url: nativeSrc,
+                authToken: token,
+                title: (meta?.title) || track.track_name || track.title || 'Unknown Track',
+                artist: (meta?.movie) || (meta?.artist) || track.artist || 'Wave Music',
+                album: (meta?.movie) || track.movie || 'Wave',
+                artwork: artUrl,
+                startTime: 0,
+            });
+            return;
+        }
 
         // Apple MusicKit JS track (`am_*`)
         if (track.video_id && track.video_id.startsWith('am_') && typeof MusicKitEngine !== 'undefined') {
@@ -2218,7 +2377,7 @@ const Player = {
 
     prewarmStreams(tracksOrIds) {
         if (!Array.isArray(tracksOrIds) || tracksOrIds.length === 0) return;
-        if (this._isProxyDegraded() || typeof API === 'undefined') return;
+        if (!this._hasNativePlayer() && (this._isProxyDegraded() || typeof API === 'undefined')) return;
         const ids = [];
         for (const item of tracksOrIds) {
             if (!item) continue;
@@ -2236,6 +2395,10 @@ const Player = {
             if (ids.length >= 5) break;
         }
         if (ids.length === 0) return;
+        if (this._hasNativePlayer()) {
+            window.WaveNativePlayer.prewarm(ids);
+            return;
+        }
         API.post('/api/stream/prewarm', {
             video_ids: ids,
             codec: this.getPreferredStreamCodec(),
@@ -2587,6 +2750,23 @@ const Player = {
             AudioDSP.ctx.resume().catch(() => {});
         }
 
+        if (this.activeEngine === 'native' && this._hasNativePlayer()) {
+            if (this.isPlaying) {
+                window.WaveNativePlayer.pause();
+                this.isPlaying = false;
+                this.onPlayState(false);
+            } else if (this.currentTrack) {
+                if (this._pausedPreloadTrackId === (this.currentTrack.video_id || this.currentTrack.id)) {
+                    this.play(this.currentTrack);
+                } else {
+                    window.WaveNativePlayer.resume();
+                    this.isPlaying = true;
+                    this.onPlayState(true);
+                }
+            }
+            return;
+        }
+
         if (this.activeEngine === 'cast' && typeof CastManager !== 'undefined' && CastManager.isCasting()) {
             CastManager.togglePlay();
             return;
@@ -2759,7 +2939,12 @@ const Player = {
     },
 
     previous() {
-        if (this.activeEngine === 'cast' && typeof CastManager !== 'undefined' && CastManager.isCasting()) {
+        if (this.activeEngine === 'native' && this._hasNativePlayer()) {
+            if ((this._nativeState?.currentTime || 0) > 3) {
+                window.WaveNativePlayer.seek(0);
+                return;
+            }
+        } else if (this.activeEngine === 'cast' && typeof CastManager !== 'undefined' && CastManager.isCasting()) {
             if ((CastManager.remoteState.position || 0) > 3) {
                 CastManager.seekToSeconds(0);
                 return;
@@ -2822,6 +3007,13 @@ const Player = {
     },
 
     seekTo(percent) {
+        if (this.activeEngine === 'native' && this._hasNativePlayer()) {
+            const dur = this.getEffectiveDuration();
+            if (dur > 0) {
+                window.WaveNativePlayer.seek(percent * dur);
+            }
+            return;
+        }
         if (this.activeEngine === 'cast' && typeof CastManager !== 'undefined' && CastManager.isCasting()) {
             const dur = CastManager.remoteState.duration || this.currentTrack?.duration || 0;
             if (dur > 0) {
@@ -2850,6 +3042,13 @@ const Player = {
     },
 
     seekToSeconds(seconds) {
+        if (this.activeEngine === 'native' && this._hasNativePlayer()) {
+            window.WaveNativePlayer.seek(seconds);
+            if (typeof PairManager !== 'undefined' && PairManager.isSender()) {
+                PairManager.notifySenderStateChange(this.currentTrack, this.isPlaying, seconds);
+            }
+            return;
+        }
         if (this.activeEngine === 'cast' && typeof CastManager !== 'undefined' && CastManager.isCasting()) {
             CastManager.seekToSeconds(seconds);
             return;
@@ -2899,6 +3098,12 @@ const Player = {
     },
 
     seekRelative(seconds) {
+        if (this.activeEngine === 'native' && this._hasNativePlayer()) {
+            const cur = this.getEffectiveTime();
+            const dur = this.getEffectiveDuration();
+            window.WaveNativePlayer.seek(Math.max(0, Math.min(dur || (cur + seconds), cur + seconds)));
+            return;
+        }
         if (this.activeEngine === 'cast' && typeof CastManager !== 'undefined' && CastManager.isCasting()) {
             const cur = CastManager.remoteState.position || 0;
             const dur = CastManager.remoteState.duration || this.currentTrack?.duration || 0;
@@ -3215,6 +3420,9 @@ const Player = {
         this.audio.volume = this.volume / 100;
         if (this._standbyAudio) this._standbyAudio.volume = this.volume / 100;
         this._syncSiugVocalVolume();
+        if (this._hasNativePlayer()) {
+            window.WaveNativePlayer.setVolume(this.volume / 100);
+        }
         YTBridge.setVolume(this.volume);
         if (typeof MusicKitEngine !== 'undefined') {
             MusicKitEngine.setVolume(this.volume / 100);
@@ -3616,7 +3824,10 @@ const Player = {
         }
 
         if (this.repeatMode === 'one') {
-            if (this.activeEngine === 'yt') {
+            if (this.activeEngine === 'native' && this._hasNativePlayer()) {
+                window.WaveNativePlayer.seek(0);
+                window.WaveNativePlayer.resume();
+            } else if (this.activeEngine === 'yt') {
                 YTBridge.seekTo(0);
                 YTBridge.resume();
             } else if (this.activeEngine === 'musickit' && typeof MusicKitEngine !== 'undefined') {
@@ -4114,11 +4325,7 @@ const Player = {
     },
 
     updateMediaSession(track) {
-        if (!track || !('mediaSession' in navigator)) return;
-
-        // Re-affirm Next & Previous track action handlers for this active song
-        this.setupMediaSession();
-
+        if (!track) return;
         const meta = typeof getTrackMetadata === 'function' ? getTrackMetadata(track) : null;
         const title = (meta?.title) || track.track_name || track.title || 'Unknown Track';
         const artist = (meta?.movie) || (meta?.artist) || track.artist || 'Wave Music';
@@ -4126,6 +4333,23 @@ const Player = {
         const rawArt = track.thumbnail || track.album_art || '/static/icons/icon-512.png';
         const origin = window.location.origin;
         const artUrl = rawArt.startsWith('http') ? rawArt : `${origin}${rawArt.startsWith('/') ? '' : '/'}${rawArt}`;
+
+        if (this._hasNativePlayer() && (this.activeEngine === 'native' || this._shouldUseNativePlayer(track))) {
+            try {
+                window.WaveNativePlayer.updateMetadata({
+                    videoId: track.video_id || track.id || '',
+                    title: title,
+                    artist: artist,
+                    album: album,
+                    artwork: artUrl,
+                });
+            } catch (e) {}
+            return;
+        }
+        if (!('mediaSession' in navigator)) return;
+
+        // Re-affirm Next & Previous track action handlers for this active song
+        this.setupMediaSession();
 
         try {
             navigator.mediaSession.metadata = new MediaMetadata({

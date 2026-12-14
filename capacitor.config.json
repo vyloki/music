@@ -10,7 +10,7 @@
     "preferredContentMode": "mobile"
   },
   "server": {
-    "url": "http://192.168.0.7:8000",
+    "url": "https://waveorigin.onrender.com",
     "cleartext": true,
     "allowNavigation": [
       "*"

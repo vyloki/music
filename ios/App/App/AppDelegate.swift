@@ -9,96 +9,12 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
     var window: UIWindow?
 
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
-        // Configure native audio session for background audio playback
-        do {
-            try AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, options: [])
-            try AVAudioSession.sharedInstance().setActive(true)
-        } catch {
-            print("Failed to configure AVAudioSession: \(error)")
-        }
-
-        // Configure lock screen / notification center media controls
-        setupRemoteCommandCenter()
+        // Start on-device loopback YouTube proxy and configure native AVAudioSession + remote controls
+        WaveLoopbackProxy.shared.startIfNeeded()
+        WaveNativeAudioController.shared.configureAudioSession()
+        WaveNativeAudioController.shared.configureRemoteCommands()
 
         return true
-    }
-
-    private var commandCenterTimer: Timer?
-
-    private func setupRemoteCommandCenter() {
-        let commandCenter = MPRemoteCommandCenter.shared()
-
-        // 1. Explicitly REMOVE any skip/seek targets and disable them
-        commandCenter.skipForwardCommand.removeTarget(nil)
-        commandCenter.skipBackwardCommand.removeTarget(nil)
-        commandCenter.seekForwardCommand.removeTarget(nil)
-        commandCenter.seekBackwardCommand.removeTarget(nil)
-        commandCenter.changePlaybackPositionCommand.removeTarget(nil)
-
-        commandCenter.skipForwardCommand.isEnabled = false
-        commandCenter.skipBackwardCommand.isEnabled = false
-        commandCenter.seekForwardCommand.isEnabled = false
-        commandCenter.seekBackwardCommand.isEnabled = false
-        commandCenter.changePlaybackPositionCommand.isEnabled = false
-
-        // 2. Explicitly ENABLE Next Track (⏭) and Previous Track (⏮) buttons
-        commandCenter.nextTrackCommand.isEnabled = true
-        commandCenter.nextTrackCommand.addTarget { [weak self] _ in
-            self?.executeJS("if (typeof Player !== 'undefined') Player.next();")
-            return .success
-        }
-
-        commandCenter.previousTrackCommand.isEnabled = true
-        commandCenter.previousTrackCommand.addTarget { [weak self] _ in
-            self?.executeJS("if (typeof Player !== 'undefined') Player.previous();")
-            return .success
-        }
-
-        // 3. Enable Play / Pause / Toggle
-        commandCenter.playCommand.isEnabled = true
-        commandCenter.playCommand.addTarget { [weak self] _ in
-            self?.executeJS("if (typeof Player !== 'undefined') { if (!Player.isPlaying) Player.togglePlay(); }")
-            return .success
-        }
-
-        commandCenter.pauseCommand.isEnabled = true
-        commandCenter.pauseCommand.addTarget { [weak self] _ in
-            self?.executeJS("if (typeof Player !== 'undefined') { if (Player.isPlaying) Player.togglePlay(); }")
-            return .success
-        }
-
-        commandCenter.togglePlayPauseCommand.isEnabled = true
-        commandCenter.togglePlayPauseCommand.addTarget { [weak self] _ in
-            self?.executeJS("if (typeof Player !== 'undefined') Player.togglePlay();")
-            return .success
-        }
-
-        UIApplication.shared.beginReceivingRemoteControlEvents()
-
-        // Periodically enforce track navigation commands so WebKit cannot re-enable skip/seek
-        commandCenterTimer?.invalidate()
-        commandCenterTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
-            self?.enforceTrackNavigationCommands()
-        }
-    }
-
-    private func enforceTrackNavigationCommands() {
-        let commandCenter = MPRemoteCommandCenter.shared()
-        commandCenter.skipForwardCommand.isEnabled = false
-        commandCenter.skipBackwardCommand.isEnabled = false
-        commandCenter.seekForwardCommand.isEnabled = false
-        commandCenter.seekBackwardCommand.isEnabled = false
-        commandCenter.changePlaybackPositionCommand.isEnabled = false
-        commandCenter.nextTrackCommand.isEnabled = true
-        commandCenter.previousTrackCommand.isEnabled = true
-    }
-
-    private func executeJS(_ js: String) {
-        DispatchQueue.main.async {
-            if let bridgeVC = self.window?.rootViewController as? CAPBridgeViewController {
-                bridgeVC.webView?.evaluateJavaScript(js, completionHandler: nil)
-            }
-        }
     }
 
     func applicationWillResignActive(_ application: UIApplication) {
