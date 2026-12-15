@@ -14,6 +14,7 @@ from app.database import database
 from app.services.youtube_service import (
     search_youtube,
     get_related_videos,
+    detect_language,
     is_official_music_source,
     is_unofficial_source,
     is_compilation_or_junk,
@@ -30,17 +31,84 @@ import re
 
 logger = logging.getLogger(__name__)
 
-# Predefined categories for quick browsing with official audio queries
+# Predefined categories for quick browsing with clean language-focused audio queries
+# Avoid record-label names (e.g. "Aditya Music", "T-Series") in YTMusic song queries so they
+# never match unrelated artists/albums sharing a token (e.g. "Aditya Rikhari").
 CATEGORIES = [
-    {"id": "trending", "name": "Trending Hits", "query": "Trending official song T-Series Aditya Music Sony Music Saregama", "icon": "flame"},
-    {"id": "telugu", "name": "Telugu Hits", "query": "Aditya Music Telugu hit official song", "icon": "music-2"},
-    {"id": "hindi", "name": "Bollywood Top", "query": "T-Series Bollywood hit official song", "icon": "sparkles"},
-    {"id": "english", "name": "Global Pop", "query": "VEVO global hit official music video", "icon": "globe"},
-    {"id": "punjabi", "name": "Punjabi Beats", "query": "Speed Records T-Series Apna Punjab official song", "icon": "zap"},
-    {"id": "tamil", "name": "Tamil Hits", "query": "Sony Music South Tamil hit official song", "icon": "disc"},
-    {"id": "lofi", "name": "Acoustic & Chill", "query": "Anirudh Sid Sriram Arijit acoustic official song", "icon": "coffee"},
-    {"id": "rock", "name": "Rock & Indie", "query": "Sony Music Indie official music video", "icon": "guitar"},
+    {"id": "trending", "name": "Trending Hits", "query": "top indian hit songs", "icon": "flame"},
+    {"id": "telugu", "name": "Telugu Hits", "query": "telugu hit songs", "icon": "music-2"},
+    {"id": "hindi", "name": "Bollywood Top", "query": "bollywood hindi hit songs", "icon": "sparkles"},
+    {"id": "english", "name": "Global Pop", "query": "english pop hit songs", "icon": "globe"},
+    {"id": "punjabi", "name": "Punjabi Beats", "query": "punjabi hit songs", "icon": "zap"},
+    {"id": "tamil", "name": "Tamil Hits", "query": "tamil hit songs", "icon": "disc"},
+    {"id": "lofi", "name": "Acoustic & Chill", "query": "sid sriram arijit singh acoustic songs", "icon": "coffee"},
+    {"id": "rock", "name": "Rock & Indie", "query": "indie pop rock hit songs", "icon": "guitar"},
 ]
+
+CATEGORY_TARGET_LANGUAGE = {
+    "telugu": "telugu",
+    "hindi": "hindi",
+    "tamil": "tamil",
+    "punjabi": "punjabi",
+    "english": "english",
+}
+
+_CATEGORY_NON_SCRIPT_RANGES = {
+    "telugu": re.compile(r"[\u0900-\u0BFF\u0C80-\u0D7F\u4e00-\u9fff\u0400-\u04ff\u0600-\u06ff]"),
+    "hindi": re.compile(r"[\u0B80-\u0D7F\u0A00-\u0A7F\u4e00-\u9fff\u0400-\u04ff]"),
+    "tamil": re.compile(r"[\u0900-\u0B7F\u0C00-\u0D7F\u4e00-\u9fff\u0400-\u04ff\u0600-\u06ff]"),
+    "punjabi": re.compile(r"[\u0900-\u09FF\u0B80-\u0D7F\u4e00-\u9fff\u0400-\u04ff]"),
+    "english": re.compile(r"[\u0900-\u0D7F\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7a3\u0400-\u04ff\u0600-\u06ff\u0e00-\u0e7f]"),
+}
+
+_NON_TELUGU_ARTIST_OR_ALBUM_MARKERS = re.compile(
+    r"\b(aditya\s+rikhari|aditya\s+narayan|aditya\s+roy|aditya['’]s\s+song|"
+    r"foreversongs|best\s+of\s+aditya|bollywood|bhojpuri|haryanvi|punjabi|"
+    r"apna\s+punjab|speed\s+records|zee\s+music\s+company|yrf|think\s+indie)\b",
+    re.IGNORECASE,
+)
+
+
+def _matches_category_language(track: Any, category: str) -> bool:
+    """
+    Verify a candidate track does not conflict with the target category language.
+    Prevents Hindi/English/Tamil tracks (e.g. Aditya Rikhari, Malang, ForeverSongs)
+    from leaking into Telugu Hits or other language-specific shelves.
+    """
+    if not isinstance(track, dict):
+        return False
+
+    target_lang = CATEGORY_TARGET_LANGUAGE.get((category or "").lower())
+    if not target_lang:
+        return True
+
+    title = str(track.get("title") or track.get("track_name") or "")
+    album = str(track.get("album") or track.get("movie") or "")
+    artist = str(track.get("artist") or track.get("channel") or "")
+    subtitle = str(track.get("subtitle") or "")
+    combined = f"{title} {album} {artist} {subtitle}".strip()
+
+    # Reject non-target scripts (e.g. Devanagari/Tamil/CJK in Telugu shelf)
+    bad_script = _CATEGORY_NON_SCRIPT_RANGES.get(target_lang)
+    if bad_script and bad_script.search(combined):
+        return False
+
+    # Check own-metadata language without query poisoning
+    own_lang = detect_language(f"{title} {album}", artist, query="").lower()
+    if own_lang and own_lang != target_lang:
+        return False
+
+    # Reject explicit non-target language tokens in lean cached subtitles (e.g. "• Hindi")
+    if subtitle:
+        sub_lang = detect_language(subtitle, "", query="").lower()
+        if sub_lang and sub_lang != target_lang:
+            return False
+
+    if target_lang == "telugu" and own_lang != "telugu":
+        if _NON_TELUGU_ARTIST_OR_ALBUM_MARKERS.search(combined):
+            return False
+
+    return True
 
 
 # =====================================================================
@@ -404,24 +472,32 @@ async def get_personalized_home_feed(user_id: Optional[str] = None, hour: Option
         except Exception as e:
             logger.debug(f"User profile inference error: {e}")
 
-    # Build queries with official audio markers and record labels
+    # Build clean, label-free queries so YTMusic song search never matches unrelated
+    # artists/albums sharing a label token (e.g. "Aditya Music" -> "Aditya Rikhari").
+    slot_keyword_map = {
+        "morning": "melody",
+        "afternoon": "hit",
+        "evening": "trending",
+        "night": "melody",
+    }
+    mood_kw = slot_keyword_map.get(slot, "hit")
     if preferred_lang == "Telugu":
-        mood_query = f"Aditya Music Saregama Telugu {time_ctx.get('keyword', 'hit')} official song"
-        for_you_query = f"Aditya Music {top_artist} Telugu official song" if top_artist else "Aditya Music Saregama Telugu blockbuster official song"
+        mood_query = f"telugu {mood_kw} songs"
+        for_you_query = f"{top_artist} telugu songs" if top_artist else "telugu hit songs"
     elif preferred_lang == "Tamil":
-        mood_query = f"Sony Music South Tamil {time_ctx.get('keyword', 'hit')} official song"
-        for_you_query = f"Sony Music South {top_artist} Tamil official song" if top_artist else "Sony Music South Anirudh Tamil official song"
+        mood_query = f"tamil {mood_kw} songs"
+        for_you_query = f"{top_artist} tamil songs" if top_artist else "tamil hit songs"
     elif preferred_lang == "Hindi":
-        mood_query = f"T-Series Sony Music Hindi {time_ctx.get('keyword', 'hit')} official song"
-        for_you_query = f"T-Series {top_artist} Hindi official song" if top_artist else "T-Series Arijit Singh Hindi official song"
+        mood_query = f"hindi bollywood {mood_kw} songs"
+        for_you_query = f"{top_artist} hindi songs" if top_artist else "bollywood hindi hit songs"
     else:
-        mood_query = f"VEVO {preferred_lang} {time_ctx.get('keyword', 'hit')} official song"
-        for_you_query = f"VEVO {top_artist} official music video" if top_artist else f"VEVO {preferred_lang} official music video"
+        mood_query = f"{preferred_lang.lower()} {mood_kw} songs"
+        for_you_query = f"{top_artist} songs" if top_artist else f"{preferred_lang.lower()} hit songs"
 
     async def _safe_search(query: str, max_results: int = 12) -> List[dict]:
         try:
             return await asyncio.wait_for(
-                search_youtube(query, max_results=max_results, filter_mode="song"),
+                search_youtube(query, max_results=max_results, filter_mode="song", expand_albums=False),
                 timeout=4.5
             )
         except Exception as e:
@@ -441,8 +517,16 @@ async def get_personalized_home_feed(user_id: Optional[str] = None, hour: Option
         return_exceptions=True
     )
 
-    mood_tracks = [t for t in results[0] if is_valid_single_song(t, strict_official=True)] if isinstance(results[0], list) else []
-    for_you_tracks = [t for t in results[1] if is_valid_single_song(t, strict_official=True)] if isinstance(results[1], list) else []
+    pref_cat = preferred_lang.lower() if preferred_lang else ""
+    mood_tracks = [
+        t for t in results[0]
+        if is_valid_single_song(t, strict_official=True) and _matches_category_language(t, pref_cat)
+    ] if isinstance(results[0], list) else []
+    for_you_tracks = [
+        t for t in results[1]
+        if is_valid_single_song(t, strict_official=True) and _matches_category_language(t, pref_cat)
+    ] if isinstance(results[1], list) else []
+    # Note: get_trending_tracks() already enforces _matches_category_language() per category.
     trending_tracks = [t for t in results[2] if _is_valid_feed_track(t)] if isinstance(results[2], list) else []
     telugu_tracks = [t for t in results[3] if _is_valid_feed_track(t)] if isinstance(results[3], list) else []
     hindi_tracks = [t for t in results[4] if _is_valid_feed_track(t)] if isinstance(results[4], list) else []
@@ -478,7 +562,7 @@ async def get_personalized_home_feed(user_id: Optional[str] = None, hour: Option
 
 async def get_trending_tracks(category: str = "trending", limit: int = 15) -> List[dict]:
     """Get trending tracks for a given category with dual L1 RAM and MongoDB caching."""
-    cache_key = f"feed:{category}:{limit}"
+    cache_key = f"feed_v2:{category}:{limit}"
 
     # 1. Fast in-memory L1 check (< 0.01ms)
     l1_cached = trending_l1_cache.get(cache_key)
@@ -495,7 +579,10 @@ async def get_trending_tracks(category: str = "trending", limit: int = 15) -> Li
                 "cached_at": {"$gt": datetime.now(timezone.utc) - timedelta(hours=24)}
             })
             if cached and cached.get("tracks"):
-                valid_cached = [t for t in cached["tracks"] if _is_valid_feed_track(t)]
+                valid_cached = [
+                    t for t in cached["tracks"]
+                    if _is_valid_feed_track(t) and _matches_category_language(t, category)
+                ]
                 if len(valid_cached) >= min(limit, 5):
                     res = to_lean_tracks(valid_cached, limit=limit)
                     trending_l1_cache.set(cache_key, res, ttl=3600.0)
@@ -507,14 +594,18 @@ async def get_trending_tracks(category: str = "trending", limit: int = 15) -> Li
     query = cat_info["query"]
     try:
         raw_tracks = await asyncio.wait_for(
-            search_youtube(query, max_results=max(limit * 2, 20), filter_mode="song"),
+            search_youtube(query, max_results=max(limit * 2, 20), filter_mode="song", expand_albums=False),
             timeout=5.0
         )
     except Exception as e:
         logger.debug(f"Trending tracks search timeout/error for '{category}': {e}")
         raw_tracks = []
 
-    tracks = to_lean_tracks([t for t in raw_tracks if is_valid_single_song(t, strict_official=True)][:limit])
+    filtered = [
+        t for t in raw_tracks
+        if is_valid_single_song(t, strict_official=True) and _matches_category_language(t, category)
+    ]
+    tracks = to_lean_tracks(filtered[:limit])
 
     if tracks:
         trending_l1_cache.set(cache_key, tracks, ttl=3600.0)
@@ -555,7 +646,7 @@ async def get_home_feed(user_id: Optional[str] = None, hour: Optional[int] = Non
 
     db = database.db
     # 2. Check persistent MongoDB cache (< 15ms)
-    doc_key = f"feed_doc_{user_id or 'anon'}_{slot}"
+    doc_key = f"feed_doc_v2_{user_id or 'anon'}_{slot}"
     if db is not None:
         try:
             cached_doc = await db.recommendation_cache.find_one({

@@ -344,6 +344,84 @@ class TestOfficialMusicFilter(unittest.TestCase):
         kingdom_langs = {t["language"] for t in deduped if t["title"] == "Idhayam Ulle Vaa"}
         self.assertEqual(kingdom_langs, {"Tamil", "Telugu"})
 
+    def test_telugu_category_rejects_hindi_aditya_and_query_poisoning(self):
+        """Regression: Telugu Hits must not return Hindi/English 'Aditya' tracks or query-poisoned labels."""
+        from unittest.mock import AsyncMock, patch
+        from app.services import recommendation_service as rec
+        from app.services.youtube_service import _extract_track_from_ytmusic
+        from app.utils.cache import trending_l1_cache
+
+        # 1. Category queries must not inject record-label tokens that match unrelated artists
+        telugu_cat = next(c for c in rec.CATEGORIES if c["id"] == "telugu")
+        self.assertNotIn("aditya", telugu_cat["query"].lower())
+
+        # 2. YTMusic extractor must not stamp search query language onto non-Telugu tracks
+        ytm_hindi_item = {
+            "videoId": "hindi123456",
+            "title": "Sunn Mere Yaar Ve",
+            "artists": [{"name": "Aditya Rikhari"}],
+            "album": {"name": "Best of Aditya Rikhari"},
+            "duration_seconds": 210,
+            "videoType": "MUSIC_VIDEO_TYPE_ATV",
+        }
+        extracted = _extract_track_from_ytmusic(ytm_hindi_item, query="Aditya Music Telugu hit official song")
+        self.assertIsNotNone(extracted)
+        self.assertNotEqual(extracted["language"].lower(), "telugu")
+        self.assertNotIn("Telugu", extracted["subtitle"])
+
+        # 3. _matches_category_language rejects Hindi/English/Tamil leaks in Telugu shelf
+        self.assertFalse(rec._matches_category_language(extracted, "telugu"))
+        self.assertFalse(rec._matches_category_language({
+            "video_id": "eng12345678",
+            "title": "Proud to Be Your Mom (Aditya's Song)",
+            "artist": "ForeverSongs",
+            "album": "Proud to Be Your Mom (Aditya's Song)",
+            "subtitle": "Proud to Be Your Mom (Aditya's Song) • Telugu",
+            "duration": 200,
+            "is_official": True,
+        }, "telugu"))
+        self.assertFalse(rec._matches_category_language({
+            "video_id": "hin23456789",
+            "title": "Malang Title Track (Aditya Roy K,Disha P)",
+            "artist": "Josh Baraka",
+            "album": "Malang Title Track",
+            "duration": 220,
+            "is_official": True,
+        }, "telugu"))
+        self.assertTrue(rec._matches_category_language({
+            "video_id": "tel12345678",
+            "title": "Vachindamma",
+            "artist": "Sid Sriram",
+            "movie": "Geetha Govindam",
+            "language": "Telugu",
+            "duration": 250,
+            "is_official": True,
+        }, "telugu"))
+
+        # 4. get_trending_tracks('telugu') uses expand_albums=False and filters out Hindi leaks
+        import asyncio
+        trending_l1_cache.clear()
+        mixed_results = [
+            extracted,
+            {
+                "video_id": "tel12345678",
+                "title": "Vachindamma",
+                "artist": "Sid Sriram",
+                "movie": "Geetha Govindam",
+                "language": "Telugu",
+                "duration": 250,
+                "is_official": True,
+            },
+        ]
+        mock_search = AsyncMock(return_value=mixed_results)
+        with patch.object(rec.database, "db", None), \
+             patch.object(rec, "search_youtube", new=mock_search):
+            tracks = asyncio.run(rec.get_trending_tracks("telugu", 10))
+        trending_l1_cache.clear()
+
+        self.assertEqual([t["id"] for t in tracks], ["tel12345678"])
+        self.assertEqual(mock_search.call_args.kwargs.get("expand_albums"), False)
+
 
 if __name__ == "__main__":
     unittest.main()

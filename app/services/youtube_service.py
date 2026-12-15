@@ -281,6 +281,10 @@ _SEARCH_STOPWORDS = {
     "song", "songs", "audio", "video", "music", "album", "albums", "full", "all",
     "hits", "hit", "ost", "soundtrack", "mp3", "lyrics", "lyrical", "4k", "8k",
     "hd", "official", "jukebox", "track", "tracks", "movie",
+    "latest", "new", "top", "best", "trending", "popular", "super", "blockbuster",
+    "chartbuster", "chartbusters", "global", "melody", "melodies", "pleasant",
+    "soulful", "upbeat", "feel", "good", "fresh", "energetic", "morning",
+    "afternoon", "evening", "night", "playlist", "collection", "mix",
 }
 
 _SEARCH_LANG_WORDS = {
@@ -518,8 +522,12 @@ def detect_language(raw_title: str, uploader: str, query: str = "") -> str:
     """Detect language of a song from title, uploader, or query."""
     combined = f"{raw_title} {uploader} {query}".lower()
     lang_map = {
-        "telugu": "Telugu", "tamil": "Tamil", "hindi": "Hindi",
-        "malayalam": "Malayalam", "kannada": "Kannada", "punjabi": "Punjabi",
+        "telugu": "Telugu", "tollywood": "Telugu",
+        "tamil": "Tamil", "kollywood": "Tamil",
+        "hindi": "Hindi", "bollywood": "Hindi",
+        "malayalam": "Malayalam", "mollywood": "Malayalam",
+        "kannada": "Kannada", "sandalwood": "Kannada",
+        "punjabi": "Punjabi",
         "english": "English", "bengali": "Bengali", "bangla": "Bengali",
         "marathi": "Marathi", "gujarati": "Gujarati", "bhojpuri": "Bhojpuri",
         "korean": "Korean", "spanish": "Spanish", "japanese": "Japanese"
@@ -673,7 +681,9 @@ def _parse_track_metadata(raw_title: str, uploader: str, query: str = "") -> dic
     - Artist
     - Subtitle (e.g. 'Dude • Telugu')
     """
-    language = detect_language(raw_title, uploader, query)
+    # Detect language strictly from the track's own metadata so search query words
+    # (e.g. "telugu") never falsely stamp unrelated Hindi/English songs as Telugu.
+    language = detect_language(raw_title, uploader, query="")
 
     # Check for (From "Movie")
     from_match = re.search(r"""(?:(?:\(|\[)?(?:From|from)\s*["\x27]([^"\x27]+)["\x27](?:\)|\])?)""", raw_title, re.IGNORECASE)
@@ -863,12 +873,12 @@ def _extract_track_from_ytmusic(item: dict, query: str = "", source: str = "ytmu
     album_obj = item.get("album")
     album_name = album_obj.get("name", "").strip() if isinstance(album_obj, dict) else ""
 
-    meta = _parse_track_metadata(raw_title, artist_str, query)
+    meta = _parse_track_metadata(raw_title, artist_str, query="")
     clean_title = meta["title"] or clean_spotify_title(raw_title)
     movie = meta["movie"] or (clean_spotify_title(album_name) if album_name else "")
     if movie and movie.strip().lower() == clean_title.lower() and artist_str:
         movie = ""
-    language = meta["language"] or detect_language(f"{raw_title} {album_name}", artist_str, query)
+    language = meta["language"] or detect_language(f"{raw_title} {album_name}", artist_str, query="")
     subtitle = f"{movie} • {language}" if movie and language else (movie or (f"{artist_str} • {language}" if language else artist_str))
 
     duration = int(item.get("duration_seconds") or 0) or _parse_duration_str(item.get("duration") or item.get("length"))
@@ -1137,6 +1147,7 @@ async def search_youtube(
     query: str,
     max_results: int = 20,
     filter_mode: str = "song",
+    expand_albums: bool = True,
 ) -> List[dict]:
     """
     Search for clean studio audio songs matching the query.
@@ -1155,7 +1166,7 @@ async def search_youtube(
         # 1. Primary: YouTube Music Audio Songs + matching official album tracks
         if filter_mode in ("song", "all") and not wants_compilation and not wants_video_explicitly:
             ytm_tracks = _search_ytmusic_songs_sync(query, limit=max(max_results, 25))
-            album_tracks = _search_ytmusic_matching_album_tracks_sync(query)
+            album_tracks = _search_ytmusic_matching_album_tracks_sync(query) if expand_albums else []
             for t in (ytm_tracks + album_tracks):
                 vid = t.get("video_id")
                 if vid and vid not in seen_ids:
