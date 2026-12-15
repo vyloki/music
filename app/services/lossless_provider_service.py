@@ -16,6 +16,7 @@ import logging
 import os
 import re
 import secrets
+import socket
 import time
 import urllib.parse
 from datetime import datetime, timedelta, timezone
@@ -67,8 +68,28 @@ def decrypt_secret(token: str) -> str:
         return ""
 
 
+_BLOCKED_PROVIDER_HOSTS = {
+    "localhost",
+    "localhost.localdomain",
+    "ip6-localhost",
+    "ip6-loopback",
+    "metadata.google.internal",
+    "metadata",
+}
+
+
+def _is_blocked_provider_ip(ip_obj) -> bool:
+    return bool(
+        ip_obj.is_loopback
+        or ip_obj.is_link_local
+        or ip_obj.is_multicast
+        or ip_obj.is_reserved
+        or ip_obj.is_unspecified
+    )
+
+
 def validate_provider_url(raw_url: str) -> str:
-    """Validate HTTP(S) provider base URL and block cloud metadata SSRF targets."""
+    """Validate HTTP(S) provider base URL and block localhost, loopback, link-local, and cloud metadata SSRF targets."""
     cleaned = (raw_url or "").strip().rstrip("/")
     if not cleaned:
         raise HTTPException(
@@ -81,22 +102,35 @@ def validate_provider_url(raw_url: str) -> str:
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Server URL must use http:// or https:// with a valid host",
         )
-    host = parsed.hostname.lower()
-    if host in ("169.254.169.254", "metadata.google.internal"):
+    if parsed.username or parsed.password:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Disallowed metadata host",
+            detail="Embedded credentials in URL are not allowed",
+        )
+    host = parsed.hostname.lower().rstrip(".")
+    if host in _BLOCKED_PROVIDER_HOSTS or host.endswith(".localhost") or host.endswith(".internal"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Disallowed local or metadata host",
         )
     try:
         ip_obj = ipaddress.ip_address(host)
-        if ip_obj.is_link_local or ip_obj.is_multicast:
+        if _is_blocked_provider_ip(ip_obj):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Disallowed network address",
+                detail="Disallowed loopback or metadata network address",
             )
     except ValueError:
-        # Hostname rather than literal IP; safe
-        pass
+        try:
+            for item in socket.getaddrinfo(host, None):
+                ip_str = item[4][0].split("%")[0]
+                if _is_blocked_provider_ip(ipaddress.ip_address(ip_str)):
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail="Host resolves to a disallowed loopback or metadata address",
+                    )
+        except socket.gaierror:
+            pass
     return f"{parsed.scheme}://{parsed.netloc}{parsed.path}".rstrip("/")
 
 
@@ -135,13 +169,13 @@ def parse_provider_track_id(track_id: str) -> Optional[Tuple[str, str, str]]:
 
 
 def mint_provider_stream_token(user_id: str) -> str:
-    """Mint a short-lived signed JWT so HTML5 <audio> elements can stream private provider tracks."""
+    """Mint a short-lived signed JWT so native/cross-origin <audio> elements can stream private provider tracks."""
     now = datetime.now(timezone.utc)
     payload = {
         "sub": str(user_id),
         "scope": "provider_stream",
         "iat": int(now.timestamp()),
-        "exp": int((now + timedelta(hours=12)).timestamp()),
+        "exp": int((now + timedelta(minutes=15)).timestamp()),
     }
     return jwt.encode(payload, settings.jwt_secret_key, algorithm=settings.jwt_algorithm)
 
@@ -203,8 +237,7 @@ def _subsonic_track_dict(
         "album": song.get("album") or "",
         "movie": song.get("album") or "",
         "duration": int(song.get("duration") or 0),
-        "thumbnail": f"/api/providers/cover/{provider_id}/{urllib.parse.quote(cover_id, safe='')}"
-        + (f"?st={urllib.parse.quote(stream_token, safe='')}" if stream_token else ""),
+        "thumbnail": f"/api/providers/cover/{provider_id}/{urllib.parse.quote(cover_id, safe='')}",
         "source": "navidrome",
         "provider_id": provider_id,
         "codec": suffix,
@@ -264,8 +297,7 @@ def _jellyfin_track_dict(
         "album": item.get("Album") or "",
         "movie": item.get("Album") or "",
         "duration": duration,
-        "thumbnail": f"/api/providers/cover/{provider_id}/{urllib.parse.quote(item_id, safe='')}"
-        + (f"?st={urllib.parse.quote(stream_token, safe='')}" if stream_token else ""),
+        "thumbnail": f"/api/providers/cover/{provider_id}/{urllib.parse.quote(item_id, safe='')}",
         "source": "jellyfin",
         "provider_id": provider_id,
         "codec": codec or container,
@@ -306,8 +338,7 @@ def _plex_track_dict(
         "album": item.get("parentTitle") or "",
         "movie": item.get("parentTitle") or "",
         "duration": duration,
-        "thumbnail": f"/api/providers/cover/{provider_id}/{urllib.parse.quote(thumb_key, safe='')}"
-        + (f"?st={urllib.parse.quote(stream_token, safe='')}" if stream_token else ""),
+        "thumbnail": f"/api/providers/cover/{provider_id}/{urllib.parse.quote(thumb_key, safe='')}",
         "source": "plex",
         "provider_id": provider_id,
         "codec": codec,

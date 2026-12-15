@@ -291,12 +291,19 @@ class TestPairFeature(unittest.TestCase):
         token_c = create_access_token(str(self.user_c_id), "charlie")
 
         with TestClient(app) as client:
-            with client.websocket_connect(f"/api/pair/ws?token={token_a}") as ws_a:
+            # Query-string ?token= must be rejected so JWTs never leak into URLs
+            with self.assertRaises(Exception):
+                with client.websocket_connect(f"/api/pair/ws?token={token_a}") as rejected_ws:
+                    rejected_ws.receive_json()
+
+            with client.websocket_connect("/api/pair/ws") as ws_a:
+                    ws_a.send_json({"type": "auth", "token": token_a})
                     ready_a = ws_a.receive_json()
                     self.assertEqual(ready_a["type"], "pair_ws_ready")
 
-                    # Connect Charlie (online), while Bob remains offline
-                    with client.websocket_connect(f"/api/pair/ws?token={token_c}") as ws_c:
+                    # Connect Charlie (online) using first-frame auth, while Bob remains offline
+                    with client.websocket_connect("/api/pair/ws") as ws_c:
+                        ws_c.send_json({"type": "auth", "token": token_c})
                         ready_c = ws_c.receive_json()
                         self.assertEqual(ready_c["type"], "pair_ws_ready")
 

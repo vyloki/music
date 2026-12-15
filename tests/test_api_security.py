@@ -4,16 +4,26 @@ Verifies auth isolation (401 on protected routes), IDOR prevention, SSRF blockin
 input validation, JWT uniqueness, security headers, and guest-safe frontend guards.
 """
 
+import json
+import subprocess
 import unittest
 from pathlib import Path
+from bson import ObjectId
 from fastapi.testclient import TestClient
 
+from app.config import Settings, settings
+from app.database import get_db
 from app.main import app
 from app.models.user import UserProfileUpdate
+from app.utils.cache import revoked_jti_cache
 from app.utils.security import (
+    ACCESS_COOKIE_NAME,
+    REFRESH_COOKIE_NAME,
     create_access_token,
     create_refresh_token,
     decode_token,
+    hash_password,
+    rate_limiter,
     validate_public_http_url,
 )
 
@@ -103,12 +113,18 @@ class TestAPISecurity(unittest.TestCase):
         self.assertIn("jti", decode_token(r1))
 
     def test_security_headers_present(self):
-        """Responses include baseline security headers."""
+        """Responses include baseline security headers and no-store on SPA & private auth routes."""
         res = self.client.get("/api/health")
         self.assertEqual(res.status_code, 200)
         self.assertEqual(res.headers.get("x-content-type-options"), "nosniff")
         self.assertEqual(res.headers.get("referrer-policy"), "strict-origin-when-cross-origin")
         self.assertEqual(res.headers.get("x-frame-options"), "SAMEORIGIN")
+
+        for path in ("/", "/api/auth/me", "/api/providers", "/api/pair/overview"):
+            r = self.client.get(path)
+            cc = (r.headers.get("cache-control") or "").lower()
+            self.assertIn("no-store", cc, f"{path} missing no-store Cache-Control: {cc}")
+            self.assertIn("no-cache", cc, f"{path} missing no-cache Cache-Control: {cc}")
 
     def test_frontend_guest_auth_guards_and_safe_avatar_rendering(self):
         """Frontend must guard protected calls with session checks and avoid avatar innerHTML XSS."""
@@ -116,6 +132,7 @@ class TestAPISecurity(unittest.TestCase):
         auth_js = (self.root_dir / "frontend" / "js" / "auth.js").read_text(encoding="utf-8")
         library_js = (self.root_dir / "frontend" / "js" / "library.js").read_text(encoding="utf-8")
         extract_js = (self.root_dir / "frontend" / "js" / "extract.js").read_text(encoding="utf-8")
+        index_html = (self.root_dir / "frontend" / "index.html").read_text(encoding="utf-8")
 
         self.assertIn("hasSession()", auth_js)
         self.assertIn("wasAuthenticated", auth_js)
@@ -124,6 +141,351 @@ class TestAPISecurity(unittest.TestCase):
         self.assertIn("hasSessionToken", app_js)
         self.assertIn("_hasAuthSession()", library_js)
         self.assertIn("hasAuthSession", extract_js)
+        self.assertIn("clearSensitiveInputs", auth_js)
+        self.assertIn("pageshow", auth_js)
+        self.assertIn("pagehide", auth_js)
+        self.assertIn('id="register-form" class="auth-form hidden" autocomplete="off"', index_html)
+        self.assertIn('id="register-password" autocomplete="new-password"', index_html)
+
+    def test_frontend_registration_clears_credentials_across_bfcache_navigation(self):
+        """After register/login, credentials must be wiped from DOM and stay hidden/empty on pageshow/pagehide/showAuthModal."""
+        auth_js_path = str(self.root_dir / "frontend" / "js" / "auth.js")
+        node_script = r"""
+const fs = require('fs');
+const vm = require('vm');
+const assert = require('assert');
+
+const store = {};
+const localStorage = {
+    getItem: (k) => (Object.prototype.hasOwnProperty.call(store, k) ? store[k] : null),
+    setItem: (k, v) => { store[k] = String(v); },
+    removeItem: (k) => { delete store[k]; },
+};
+const sessionStorage = {
+    store: {},
+    getItem(k) { return Object.prototype.hasOwnProperty.call(this.store, k) ? this.store[k] : null; },
+    setItem(k, v) { this.store[k] = String(v); },
+    removeItem(k) { delete this.store[k]; },
+};
+
+function makeClassList(initial = []) {
+    const set = new Set(initial);
+    return {
+        add: (...cls) => cls.forEach((c) => set.add(c)),
+        remove: (...cls) => cls.forEach((c) => set.delete(c)),
+        contains: (c) => set.has(c),
+    };
+}
+
+function makeEl(id, extra = {}) {
+    return {
+        id,
+        value: '',
+        defaultValue: '',
+        textContent: '',
+        disabled: false,
+        classList: makeClassList(extra.hidden ? ['hidden'] : []),
+        listeners: {},
+        addEventListener(ev, fn) { this.listeners[ev] = fn; },
+        reset() {
+            if (Array.isArray(extra.inputs)) {
+                extra.inputs.forEach((inpId) => {
+                    if (elements[inpId]) elements[inpId].value = '';
+                });
+            }
+        },
+        setAttribute() {},
+        querySelector: () => null,
+        replaceChildren() {},
+    };
+}
+
+const elements = {
+    'auth-overlay': makeEl('auth-overlay', { hidden: false }),
+    'login-form': makeEl('login-form', { hidden: true, inputs: ['login-email', 'login-password'] }),
+    'register-form': makeEl('register-form', { hidden: false, inputs: ['register-username', 'register-email', 'register-password'] }),
+    'provider-add-form': makeEl('provider-add-form', { inputs: ['provider-username-input', 'provider-secret-input'] }),
+    'login-email': makeEl('login-email'),
+    'login-password': makeEl('login-password'),
+    'login-error': makeEl('login-error', { hidden: true }),
+    'login-btn': makeEl('login-btn'),
+    'register-username': makeEl('register-username'),
+    'register-email': makeEl('register-email'),
+    'register-password': makeEl('register-password'),
+    'register-error': makeEl('register-error', { hidden: true }),
+    'register-btn': makeEl('register-btn'),
+    'provider-username-input': makeEl('provider-username-input'),
+    'provider-secret-input': makeEl('provider-secret-input'),
+    'show-register': makeEl('show-register'),
+    'show-login': makeEl('show-login'),
+    'btn-logout': makeEl('btn-logout'),
+    'user-display-name': makeEl('user-display-name'),
+    'top-user-initial': makeEl('top-user-initial'),
+    'profile-dropdown': makeEl('profile-dropdown', { hidden: true }),
+    'top-user-avatar': makeEl('top-user-avatar'),
+};
+
+const windowListeners = {};
+const sandbox = {
+    console,
+    Date,
+    Math,
+    JSON,
+    Boolean,
+    String,
+    Array,
+    Object,
+    Promise,
+    Error,
+    setTimeout: (fn) => { fn(); return 1; },
+    clearTimeout: () => {},
+    localStorage,
+    sessionStorage,
+    AppState: { user: null, isAuthenticated: false, currentPage: 'home' },
+    API: {
+        baseUrl: '',
+        post: async (url, body) => ({
+            access_token: 'tok_new_user',
+            refresh_token: 'ref_new_user',
+            user: { id: 'u1', username: body.username || 'alice', email: body.email, display_name: body.username || 'alice' },
+        }),
+        get: async () => ({ id: 'u1', username: 'alice', email: 'alice@example.com', display_name: 'alice' }),
+    },
+    showToast: () => {},
+    fetch: async () => ({ ok: true, json: async () => ({}) }),
+    history: { replaceState() {} },
+    location: { hash: '' },
+    document: {
+        getElementById: (id) => elements[id] || null,
+        querySelector: () => null,
+        createElement: () => ({ id: '', textContent: '' }),
+    },
+    addEventListener: (ev, fn) => {
+        windowListeners[ev] = windowListeners[ev] || [];
+        windowListeners[ev].push(fn);
+    },
+};
+sandbox.window = sandbox;
+vm.createContext(sandbox);
+vm.runInContext(fs.readFileSync(process.argv[1], 'utf8'), sandbox);
+
+(async () => {
+    sandbox.Auth.init();
+    // Simulate user switching to Create Account and entering credentials
+    elements['show-register'].listeners.click({ preventDefault() {} });
+    elements['register-username'].value = 'secretuser';
+    elements['register-email'].value = 'secretuser@example.com';
+    elements['register-password'].value = 'SuperSecretPass123!';
+
+    await sandbox.Auth.register();
+
+    // Immediately after registration: overlay hidden, register form hidden & cleared, login form reset
+    assert.strictEqual(elements['auth-overlay'].classList.contains('hidden'), true);
+    assert.strictEqual(elements['register-form'].classList.contains('hidden'), true);
+    assert.strictEqual(elements['login-form'].classList.contains('hidden'), false);
+    assert.strictEqual(elements['register-username'].value, '');
+    assert.strictEqual(elements['register-email'].value, '');
+    assert.strictEqual(elements['register-password'].value, '');
+
+    // Simulate browser/trackpad back/forward bfcache events (even if browser tried to repopulate form inputs)
+    elements['register-username'].value = 'stale_browser_restore';
+    elements['register-email'].value = 'stale@example.com';
+    elements['register-password'].value = 'stale_pass';
+    (windowListeners.pagehide || []).forEach((fn) => fn({ persisted: true }));
+    (windowListeners.pageshow || []).forEach((fn) => fn({ persisted: true }));
+
+    assert.strictEqual(elements['auth-overlay'].classList.contains('hidden'), true);
+    assert.strictEqual(elements['register-form'].classList.contains('hidden'), true);
+    assert.strictEqual(elements['register-username'].value, '');
+    assert.strictEqual(elements['register-email'].value, '');
+    assert.strictEqual(elements['register-password'].value, '');
+
+    // Simulate logout -> must show clean login form, never populated register form
+    sandbox.Auth.logout();
+    assert.strictEqual(elements['auth-overlay'].classList.contains('hidden'), false);
+    assert.strictEqual(elements['register-form'].classList.contains('hidden'), true);
+    assert.strictEqual(elements['login-form'].classList.contains('hidden'), false);
+    assert.strictEqual(elements['register-username'].value, '');
+    assert.strictEqual(elements['register-email'].value, '');
+    assert.strictEqual(elements['register-password'].value, '');
+    console.log('AUTH_BFCACHE_SCRUB_OK');
+})().catch((err) => {
+    console.error(err);
+    process.exit(1);
+});
+"""
+        proc = subprocess.run(
+            ["node", "-e", node_script, auth_js_path],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        self.assertEqual(proc.returncode, 0, msg=f"STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}")
+        self.assertIn("AUTH_BFCACHE_SCRUB_OK", proc.stdout)
+
+    def test_jwt_secret_never_uses_placeholder_default(self):
+        """Settings must reject placeholder/empty JWT secrets and generate a strong ephemeral secret."""
+        s1 = Settings(JWT_SECRET_KEY="change-this-secret-key")
+        s2 = Settings(JWT_SECRET_KEY="")
+        self.assertTrue(s1.jwt_secret_is_ephemeral)
+        self.assertTrue(s2.jwt_secret_is_ephemeral)
+        self.assertNotEqual(s1.jwt_secret_key, "change-this-secret-key")
+        self.assertGreaterEqual(len(s1.jwt_secret_key), 32)
+        self.assertNotEqual(s1.jwt_secret_key, s2.jwt_secret_key)
+        self.assertNotEqual(settings.jwt_secret_key, "change-this-secret-key")
+
+    def test_httponly_cookie_auth_access_token_revocation_and_rate_limiting(self):
+        """Verify HttpOnly cookie login/refresh/logout, immediate access-token revocation on logout, and 429 rate limits."""
+        user_oid = ObjectId("507f1f77bcf86cd799439099")
+        user_doc = {
+            "_id": user_oid,
+            "username": "secuser",
+            "email": "secuser@example.com",
+            "password_hash": hash_password("StrongPass123!"),
+            "display_name": "Sec User",
+            "pair_code": "654321",
+            "liked_tracks": [],
+            "settings": {"theme": "sand", "quality": "high", "language_preference": []},
+        }
+
+        class _FakeUsers:
+            async def find_one(self, query, projection=None):
+                if query.get("_id") == user_oid or query.get("email") == "secuser@example.com":
+                    out = dict(user_doc)
+                    if projection and projection.get("password_hash") == 0:
+                        out.pop("password_hash", None)
+                    return out
+                return None
+
+        class _FakeRevoked:
+            def __init__(self):
+                self.docs = []
+
+            async def find_one(self, query, projection=None):
+                for d in self.docs:
+                    if "$or" in query:
+                        for c in query["$or"]:
+                            if all(d.get(k) == v for k, v in c.items()):
+                                return d
+                    elif all(d.get(k) == v for k, v in query.items()):
+                        return d
+                return None
+
+            async def update_one(self, query, update, upsert=False):
+                doc = dict(update.get("$set") or {})
+                self.docs.append(doc)
+
+        class _FakeDB:
+            def __init__(self):
+                self.users = _FakeUsers()
+                self.revoked_tokens = _FakeRevoked()
+
+        fake_db = _FakeDB()
+        rate_limiter.clear()
+        revoked_jti_cache.clear()
+        app.dependency_overrides[get_db] = lambda: fake_db
+        try:
+            with TestClient(app) as client:
+                # 1. Login sets HttpOnly cookies and cookie_auth=True
+                login_res = client.post(
+                    "/api/auth/login",
+                    json={"email": "secuser@example.com", "password": "StrongPass123!"},
+                )
+                self.assertEqual(login_res.status_code, 200)
+                body = login_res.json()
+                self.assertTrue(body.get("cookie_auth"))
+                access_tok = body["access_token"]
+                self.assertIn(ACCESS_COOKIE_NAME, client.cookies)
+                self.assertIn(REFRESH_COOKIE_NAME, client.cookies)
+
+                # 2. Cookie-authenticated /api/auth/me succeeds without Authorization header
+                me_res = client.get("/api/auth/me")
+                self.assertEqual(me_res.status_code, 200)
+                self.assertEqual(me_res.json()["username"], "secuser")
+
+                # 3. Cookie-authenticated /api/auth/refresh rotates tokens cleanly with empty body
+                ref_res = client.post("/api/auth/refresh", json={})
+                self.assertEqual(ref_res.status_code, 200)
+                new_access_tok = ref_res.json()["access_token"]
+                self.assertNotEqual(new_access_tok, access_tok)
+
+                # 4. Logout revokes BOTH access token and refresh token and clears cookies
+                out_res = client.post("/api/auth/logout", json={})
+                self.assertEqual(out_res.status_code, 200)
+                self.assertEqual(client.get("/api/auth/me").status_code, 401)
+                self.assertEqual(
+                    client.get("/api/auth/me", headers={"Authorization": f"Bearer {new_access_tok}"}).status_code,
+                    401,
+                )
+
+                # 5. Rate limiting triggers 429 after repeated failed logins
+                rate_limiter.clear()
+                for _ in range(10):
+                    r = client.post(
+                        "/api/auth/login",
+                        json={"email": "secuser@example.com", "password": "WrongPassword!"},
+                    )
+                    self.assertEqual(r.status_code, 401)
+                blocked = client.post(
+                    "/api/auth/login",
+                    json={"email": "secuser@example.com", "password": "WrongPassword!"},
+                )
+                self.assertEqual(blocked.status_code, 429)
+        finally:
+            app.dependency_overrides.pop(get_db, None)
+            rate_limiter.clear()
+            revoked_jti_cache.clear()
+
+    def test_frontend_cookie_mode_avoids_localstorage_tokens_and_email(self):
+        """When backend returns cookie_auth=true, web frontend must not store JWTs or email in localStorage."""
+        auth_js_path = str(self.root_dir / "frontend" / "js" / "auth.js")
+        node_script = r"""
+const fs = require('fs');
+const vm = require('vm');
+const assert = require('assert');
+
+const store = {};
+const localStorage = {
+    getItem: (k) => (Object.prototype.hasOwnProperty.call(store, k) ? store[k] : null),
+    setItem: (k, v) => { store[k] = String(v); },
+    removeItem: (k) => { delete store[k]; },
+};
+const sandbox = {
+    console, Date, Math, JSON, Boolean, String, Array, Object, Promise, Error,
+    setTimeout: (fn) => 1, clearTimeout: () => {},
+    localStorage,
+    AppState: { user: null, isAuthenticated: false, currentPage: 'home' },
+    API: { baseUrl: '', getHeaders: () => ({ 'Content-Type': 'application/json' }) },
+    location: { protocol: 'https:', hash: '' },
+    document: { getElementById: () => null, querySelector: () => null },
+    addEventListener: () => {},
+};
+sandbox.window = sandbox;
+vm.createContext(sandbox);
+vm.runInContext(fs.readFileSync(process.argv[1], 'utf8'), sandbox);
+
+sandbox.Auth.saveSession({
+    access_token: 'jwt_access_secret',
+    refresh_token: 'jwt_refresh_secret',
+    cookie_auth: true,
+    user: { id: 'u1', username: 'alice', email: 'alice@private.com', display_name: 'Alice' },
+});
+
+assert.strictEqual(store.wave_access_token, undefined);
+assert.strictEqual(store.wave_refresh_token, undefined);
+assert.strictEqual(store.wave_session_active, '1');
+assert.strictEqual(JSON.parse(store.wave_user).email, undefined);
+assert.strictEqual(sandbox.Auth.hasSession(), true);
+console.log('COOKIE_STORAGE_ISOLATION_OK');
+"""
+        proc = subprocess.run(
+            ["node", "-e", node_script, auth_js_path],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        self.assertEqual(proc.returncode, 0, msg=f"STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}")
+        self.assertIn("COOKIE_STORAGE_ISOLATION_OK", proc.stdout)
 
 
 if __name__ == "__main__":

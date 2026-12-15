@@ -140,10 +140,18 @@ class TestLosslessHybrid(unittest.TestCase):
         self.assertNotEqual(enc, plain)
         self.assertEqual(decrypt_secret(enc), plain)
 
-    def test_provider_url_validation_blocks_metadata_ssrf(self):
+    def test_provider_url_validation_blocks_metadata_and_loopback_ssrf(self):
         self.assertEqual(validate_provider_url("https://music.example.com/"), "https://music.example.com")
         self.assertEqual(validate_provider_url("http://192.168.1.50:4533/"), "http://192.168.1.50:4533")
-        for bad in ("http://169.254.169.254/latest", "ftp://nas.local/music", "javascript:alert(1)"):
+        for bad in (
+            "http://169.254.169.254/latest",
+            "http://127.0.0.1:8000/",
+            "http://localhost:4533/",
+            "http://[::1]:4533/",
+            "http://user:pass@192.168.1.50:4533/",
+            "ftp://nas.local/music",
+            "javascript:alert(1)",
+        ):
             with self.assertRaises(HTTPException):
                 validate_provider_url(bad)
 

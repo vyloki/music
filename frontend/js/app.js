@@ -103,7 +103,9 @@ const API = {
 
     getHeaders() {
         const headers = { 'Content-Type': 'application/json' };
-        const token = localStorage.getItem('wave_access_token');
+        const token = (typeof Auth !== 'undefined' && typeof Auth.getAccessToken === 'function')
+            ? Auth.getAccessToken()
+            : localStorage.getItem('wave_access_token');
         if (token) {
             headers['Authorization'] = `Bearer ${token}`;
         }
@@ -113,6 +115,7 @@ const API = {
     async request(method, url, body = null, attempt = 0, fetchOptions = {}) {
         const options = {
             method,
+            credentials: this.baseUrl ? 'include' : 'same-origin',
             headers: this.getHeaders(),
             ...fetchOptions,
         };
@@ -126,8 +129,10 @@ const API = {
             // Handle token expiry only when a session/token actually exists
             if (response.status === 401 && !url.includes('/api/auth/login') && !url.includes('/api/auth/register') && !url.includes('/api/auth/refresh')) {
                 const hasSessionToken = Boolean(
+                    (typeof Auth !== 'undefined' && typeof Auth.hasSession === 'function' && Auth.hasSession()) ||
                     localStorage.getItem('wave_access_token') ||
                     localStorage.getItem('wave_refresh_token') ||
+                    localStorage.getItem('wave_session_active') === '1' ||
                     AppState.isAuthenticated
                 );
                 if (hasSessionToken) {
@@ -266,6 +271,22 @@ function navigateTo(page, updateHash = true, extra = {}) {
         if (typeof CastManager !== 'undefined' && typeof CastManager.closeDrawer === 'function') {
             CastManager.closeDrawer();
         }
+        if (typeof Library !== 'undefined' && typeof Library.closeImportPlaylistDrawer === 'function') {
+            Library.closeImportPlaylistDrawer();
+        }
+        if (typeof Library !== 'undefined' && typeof Library.closePlaylistAddDrawer === 'function') {
+            Library.closePlaylistAddDrawer();
+        }
+    }
+
+    if (page !== 'playlist-detail' && typeof Library !== 'undefined') {
+        if (typeof Library.closePlaylistAddDrawer === 'function') {
+            Library.closePlaylistAddDrawer();
+        }
+        if (typeof Library.closePlaylistMoreMenu === 'function') {
+            Library.closePlaylistMoreMenu();
+        }
+        Library.isReorderMode = false;
     }
 
     const mainContent = document.getElementById('main-content');
@@ -274,11 +295,15 @@ function navigateTo(page, updateHash = true, extra = {}) {
     }
 
     document.querySelectorAll('.nav-item').forEach(item => {
-        item.classList.toggle('active', item.dataset.page === page);
+        item.classList.toggle(
+            'active',
+            item.dataset.page === page || (page === 'playlist-detail' && item.dataset.page === 'playlists')
+        );
     });
     document.getElementById('sidebar-home-btn')?.classList.toggle('active', page === 'home');
     document.getElementById('sidebar-search-btn')?.classList.toggle('active', page === 'search');
     document.getElementById('sidebar-library-btn')?.classList.toggle('active', page === 'library');
+    document.getElementById('sidebar-playlists-btn')?.classList.toggle('active', page === 'playlists' || page === 'playlist-detail');
 
     AppState.currentPage = page;
     try {
@@ -292,6 +317,8 @@ function navigateTo(page, updateHash = true, extra = {}) {
             window.location.hash = q ? ('#search?q=' + encodeURIComponent(q)) : '#search';
         } else if (page === 'library') {
             window.location.hash = '#library';
+        } else if (page === 'playlists') {
+            window.location.hash = '#playlists';
         } else if (page === 'extract') {
             window.location.hash = '#extract';
         } else if (page === 'queue') {
@@ -324,11 +351,19 @@ function navigateTo(page, updateHash = true, extra = {}) {
         }
     } else if (page === 'library') {
         if (typeof Library !== 'undefined') {
+            if (extra.tab === 'playlists') {
+                navigateTo('playlists', updateHash, { ...extra, tab: undefined });
+                return;
+            }
             if (extra.tab) {
                 Library.switchToTab(extra.tab);
             } else {
                 Library.renderTabContent();
             }
+        }
+    } else if (page === 'playlists') {
+        if (typeof Library !== 'undefined' && typeof Library.renderPlaylistsPage === 'function') {
+            Library.renderPlaylistsPage();
         }
     } else if (page === 'queue') {
         if (typeof Player !== 'undefined') {
@@ -922,7 +957,7 @@ function getRecentlyPlayedUserScope() {
         return String(AppState.user.id);
     }
     try {
-        if (typeof localStorage !== 'undefined' && localStorage.getItem('wave_access_token')) {
+        if (typeof localStorage !== 'undefined' && (localStorage.getItem('wave_access_token') || localStorage.getItem('wave_session_active') === '1')) {
             const rawUser = localStorage.getItem('wave_user');
             if (rawUser) {
                 const parsed = JSON.parse(rawUser);
@@ -2192,6 +2227,8 @@ function restorePageState() {
         }
     } else if (hash.startsWith('#library') || (!hash && savedPage === 'library')) {
         navigateTo('library', false);
+    } else if (hash.startsWith('#playlists') || (!hash && savedPage === 'playlists')) {
+        navigateTo('playlists', false);
     } else if (hash.startsWith('#extract') || (!hash && savedPage === 'extract')) {
         navigateTo('extract', false);
         if (typeof Extract !== 'undefined') {
@@ -3001,6 +3038,9 @@ function initSpotifyUI() {
     });
     document.getElementById('sidebar-library-btn')?.addEventListener('click', () => {
         navigateTo('library');
+    });
+    document.getElementById('sidebar-playlists-btn')?.addEventListener('click', () => {
+        navigateTo('playlists');
     });
 
     // 4. Bottom-Left Profile Dropdown Toggle (Desktop) & Mobile Profile Nav

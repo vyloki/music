@@ -8,7 +8,19 @@ from app.database import get_db
 from app.models.playlist import (
     PlaylistCreate,
     PlaylistUpdate,
+    PlaylistImportRequest,
     AddTrackRequest,
+    PlaylistReorderRequest,
+    PlaylistMergeRequest,
+)
+from app.services.playlist_import_service import (
+    PlaylistImportError,
+    import_playlist_from_url,
+)
+from app.services.playlist_service import (
+    reorder_playlist_tracks,
+    shuffle_playlist_tracks,
+    merge_playlists,
 )
 from app.utils.security import get_current_user, validate_safe_id
 from app.utils.db import to_object_id
@@ -56,6 +68,24 @@ async def create_playlist(
         "track_count": 0,
         "created_at": now,
     }
+
+
+@router.post("/import", status_code=status.HTTP_201_CREATED, summary="Import playlist from URL")
+async def import_playlist(
+    data: PlaylistImportRequest,
+    user: dict = Depends(get_current_user),
+    db=Depends(get_db),
+):
+    _require_db(db)
+    try:
+        return await import_playlist_from_url(
+            url=data.url,
+            custom_name=data.name,
+            user_id=user["_id"],
+            db=db,
+        )
+    except PlaylistImportError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message)
 
 
 @router.get("", summary="List user playlists")
@@ -253,3 +283,51 @@ async def remove_track(
     )
 
     return {"message": "Track removed from playlist"}
+
+
+@router.put("/{playlist_id}/reorder", summary="Reorder playlist tracks")
+async def reorder_playlist(
+    playlist_id: str,
+    data: PlaylistReorderRequest,
+    user: dict = Depends(get_current_user),
+    db=Depends(get_db),
+):
+    _require_db(db)
+    return await reorder_playlist_tracks(
+        db=db,
+        user_id=user["_id"],
+        playlist_id=playlist_id,
+        video_ids=data.video_ids,
+    )
+
+
+@router.post("/{playlist_id}/shuffle", summary="Shuffle playlist track order")
+async def shuffle_playlist_order(
+    playlist_id: str,
+    user: dict = Depends(get_current_user),
+    db=Depends(get_db),
+):
+    _require_db(db)
+    return await shuffle_playlist_tracks(
+        db=db,
+        user_id=user["_id"],
+        playlist_id=playlist_id,
+    )
+
+
+@router.post("/{playlist_id}/merge", summary="Merge playlists")
+async def merge_playlist_endpoint(
+    playlist_id: str,
+    data: PlaylistMergeRequest,
+    user: dict = Depends(get_current_user),
+    db=Depends(get_db),
+):
+    _require_db(db)
+    return await merge_playlists(
+        db=db,
+        user_id=user["_id"],
+        target_playlist_id=playlist_id,
+        source_playlist_id=data.source_playlist_id,
+        mode=data.mode,
+        custom_name=data.name,
+    )

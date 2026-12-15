@@ -5,7 +5,16 @@ Loads settings from .env file using Pydantic Settings.
 
 from pydantic_settings import BaseSettings
 from pydantic import Field, AliasChoices, field_validator
-from typing import List, Union
+from typing import List
+import secrets
+
+_PLACEHOLDER_JWT_SECRETS = {
+    "",
+    "change-this-secret-key",
+    "secret",
+    "changeme",
+    "your-secret-key",
+}
 
 
 class Settings(BaseSettings):
@@ -40,9 +49,19 @@ class Settings(BaseSettings):
 
     # JWT Authentication
     jwt_secret_key: str = Field(
-        default="change-this-secret-key",
+        default="",
         validation_alias=AliasChoices("JWT_SECRET_KEY", "JWT_SECRET")
     )
+    jwt_secret_is_ephemeral: bool = False
+
+    def model_post_init(self, __context) -> None:
+        cleaned = (self.jwt_secret_key or "").strip()
+        if not cleaned or cleaned.lower() in _PLACEHOLDER_JWT_SECRETS or len(cleaned) < 16:
+            self.jwt_secret_key = secrets.token_urlsafe(48)
+            self.jwt_secret_is_ephemeral = True
+        else:
+            self.jwt_secret_key = cleaned
+            self.jwt_secret_is_ephemeral = False
     jwt_algorithm: str = Field(default="HS256", alias="JWT_ALGORITHM")
     jwt_access_token_expire_minutes: int = Field(
         default=60,

@@ -5,12 +5,13 @@ Thin router delegating all logic to app.services.pair_service.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import uuid
 from typing import Any, Dict, Optional
 
 from bson import ObjectId
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, WebSocket, WebSocketDisconnect, status
+from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, WebSocketDisconnect, status
 from pydantic import BaseModel, Field
 
 from app.database import get_db
@@ -25,7 +26,7 @@ from app.services.pair_service import (
     respond_pair_request,
     send_pair_request,
 )
-from app.utils.security import decode_token, get_current_user
+from app.utils.security import ACCESS_COOKIE_NAME, decode_token, enforce_rate_limit, get_current_user, is_token_revoked
 
 logger = logging.getLogger(__name__)
 
@@ -70,6 +71,13 @@ async def request_pair_by_code(
     user: dict = Depends(get_current_user),
     db=Depends(get_db),
 ):
+    enforce_rate_limit(
+        "pair_request",
+        str(user["_id"]),
+        limit=10,
+        window_seconds=60.0,
+        detail="Too many pair requests. Please wait a minute.",
+    )
     return await send_pair_request(db, user, body.pair_code)
 
 
@@ -176,15 +184,30 @@ async def leave_pair_session(user: dict = Depends(get_current_user)):
 @router.websocket("/ws")
 async def pair_websocket(
     websocket: WebSocket,
-    token: Optional[str] = Query(default=None, max_length=2048),
     db=Depends(get_db),
 ):
     """Real-time authenticated WebSocket for presence, notifications, and Pair Mode sync."""
-    raw_token = (token or "").strip()
+    # Reject tokens in query strings so JWTs never leak into server/proxy URL logs
+    if websocket.query_params.get("token"):
+        await websocket.close(code=4401)
+        return
+
+    raw_token = ""
+    auth_header = websocket.headers.get("authorization") or ""
+    if auth_header.lower().startswith("bearer "):
+        raw_token = auth_header[7:].strip()
     if not raw_token:
-        auth_header = websocket.headers.get("authorization") or ""
-        if auth_header.lower().startswith("bearer "):
-            raw_token = auth_header[7:].strip()
+        raw_token = (websocket.cookies.get(ACCESS_COOKIE_NAME) or "").strip()
+
+    await websocket.accept()
+
+    if not raw_token:
+        try:
+            first_msg = await asyncio.wait_for(websocket.receive_json(), timeout=5.0)
+            if isinstance(first_msg, dict) and first_msg.get("type") == "auth":
+                raw_token = str(first_msg.get("token") or "").strip()
+        except Exception:
+            raw_token = ""
 
     if not raw_token:
         await websocket.close(code=4401)
@@ -193,6 +216,9 @@ async def pair_websocket(
     try:
         payload = decode_token(raw_token)
         if payload.get("type") != "access":
+            await websocket.close(code=4401)
+            return
+        if await is_token_revoked(payload, raw_token, db=db):
             await websocket.close(code=4401)
             return
         user_id = payload.get("sub")
@@ -221,7 +247,6 @@ async def pair_websocket(
     summary = _lean_user_summary(user, online=True)
     conn_id = uuid.uuid4().hex[:12]
 
-    await websocket.accept()
     await pair_hub.register_connection(
         user_id=str(user["_id"]),
         conn_id=conn_id,

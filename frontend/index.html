@@ -41,7 +41,7 @@
     <link rel="stylesheet" href="/static/css/astryx/theme-neutral.css?v=15.0">
 
     <!-- Wave App Stylesheets -->
-    <link rel="stylesheet" href="/static/css/index.css?v=15.5">
+    <link rel="stylesheet" href="/static/css/index.css?v=15.8">
     <link rel="stylesheet" href="/static/css/player.css?v=15.5">
     <link rel="stylesheet" href="/static/css/animations.css?v=15.0">
 </head>
@@ -63,14 +63,14 @@
             </div>
 
             <!-- Login Form -->
-            <form id="login-form" class="auth-form">
+            <form id="login-form" class="auth-form" autocomplete="on">
                 <div class="form-group">
                     <label for="login-email">Email</label>
-                    <input type="email" id="login-email" placeholder="you@example.com" required>
+                    <input type="email" id="login-email" autocomplete="email" placeholder="you@example.com" required>
                 </div>
                 <div class="form-group">
                     <label for="login-password">Password</label>
-                    <input type="password" id="login-password" placeholder="••••••••" required>
+                    <input type="password" id="login-password" autocomplete="current-password" placeholder="••••••••" required>
                 </div>
                 <button type="submit" class="btn btn-primary btn-full" id="login-btn">
                     Sign In
@@ -82,18 +82,18 @@
             </form>
 
             <!-- Register Form -->
-            <form id="register-form" class="auth-form hidden">
+            <form id="register-form" class="auth-form hidden" autocomplete="off">
                 <div class="form-group">
                     <label for="register-username">Username</label>
-                    <input type="text" id="register-username" placeholder="coollistener" required minlength="3" maxlength="30" pattern="[a-zA-Z0-9_]+">
+                    <input type="text" id="register-username" autocomplete="off" placeholder="coollistener" required minlength="3" maxlength="30" pattern="[a-zA-Z0-9_]+">
                 </div>
                 <div class="form-group">
                     <label for="register-email">Email</label>
-                    <input type="email" id="register-email" placeholder="you@example.com" required>
+                    <input type="email" id="register-email" autocomplete="off" placeholder="you@example.com" required>
                 </div>
                 <div class="form-group">
                     <label for="register-password">Password</label>
-                    <input type="password" id="register-password" placeholder="••••••••" required minlength="6">
+                    <input type="password" id="register-password" autocomplete="new-password" placeholder="••••••••" required minlength="6">
                 </div>
                 <button type="submit" class="btn btn-primary btn-full" id="register-btn">
                     Create Account
@@ -107,24 +107,41 @@
     </div>
 
     <!-- ============================== -->
-    <!--     CREATE PLAYLIST MODAL      -->
+    <!--  CREATE / IMPORT PLAYLIST MODAL -->
     <!-- ============================== -->
     <div id="playlist-modal" class="modal-overlay hidden">
         <div class="modal-card">
             <div class="modal-header">
-                <h2>Create Playlist</h2>
-                <button class="btn-icon" id="btn-close-playlist-modal">
+                <h2>Create or Import Playlist</h2>
+                <button type="button" class="btn-icon" id="btn-close-playlist-modal" aria-label="Close">
                     <i data-lucide="x"></i>
                 </button>
             </div>
             <form id="create-playlist-form">
                 <div class="form-group">
                     <label for="playlist-name-input">Playlist Name</label>
-                    <input type="text" id="playlist-name-input" placeholder="My Awesome Mix" required maxlength="100">
+                    <input type="text" id="playlist-name-input" placeholder="My Awesome Mix" required maxlength="100" autocomplete="off">
                 </div>
-                <div class="form-group">
-                    <label for="playlist-desc-input">Description (optional)</label>
-                    <input type="text" id="playlist-desc-input" placeholder="A collection of my favorites" maxlength="300">
+                <label class="playlist-import-toggle" for="playlist-import-checkbox">
+                    <input type="checkbox" id="playlist-import-checkbox">
+                    <span class="playlist-import-toggle-text">Import</span>
+                </label>
+                <div class="form-group hidden" id="playlist-import-url-group">
+                    <label for="playlist-modal-url-input">Playlist Link</label>
+                    <div class="import-url-input-wrap">
+                        <input
+                            type="url"
+                            id="playlist-modal-url-input"
+                            placeholder="Paste YouTube, Spotify, or Apple Music link..."
+                            autocomplete="off"
+                        >
+                        <button type="button" class="btn btn-secondary btn-sm import-paste-btn" id="btn-playlist-modal-paste" title="Paste link">
+                            Paste
+                        </button>
+                    </div>
+                </div>
+                <div id="playlist-modal-error" class="import-playlist-error hidden" role="alert">
+                    <span id="playlist-modal-error-msg">Could not import playlist.</span>
                 </div>
                 <div class="modal-actions">
                     <button type="button" class="btn btn-ghost" id="btn-cancel-playlist">Cancel</button>
@@ -148,6 +165,44 @@
             <div class="add-playlist-list" id="add-playlist-list">
                 <!-- User playlists rendered here -->
             </div>
+        </div>
+    </div>
+
+    <!-- ============================== -->
+    <!--     MERGE PLAYLISTS MODAL      -->
+    <!-- ============================== -->
+    <div id="playlist-merge-modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="playlist-merge-modal-title">
+        <div class="modal-card">
+            <div class="modal-header">
+                <h2 id="playlist-merge-modal-title">Merge Playlist</h2>
+                <button type="button" class="btn-icon" id="btn-close-merge-modal" aria-label="Close">
+                    <i data-lucide="x"></i>
+                </button>
+            </div>
+            <form id="playlist-merge-form">
+                <p class="playlist-merge-subtitle" id="playlist-merge-subtitle"></p>
+                <div class="form-group hidden" id="playlist-merge-name-group">
+                    <label for="playlist-merge-name-input">New Playlist Name</label>
+                    <input
+                        type="text"
+                        id="playlist-merge-name-input"
+                        class="import-playlist-input"
+                        placeholder="Merged Playlist"
+                        maxlength="100"
+                        autocomplete="off"
+                    >
+                </div>
+                <div class="form-group">
+                    <label id="playlist-merge-list-label">Select Playlist</label>
+                    <div class="add-playlist-list" id="playlist-merge-list" role="radiogroup" aria-labelledby="playlist-merge-list-label">
+                        <!-- Other user playlists rendered here -->
+                    </div>
+                </div>
+                <div class="modal-actions">
+                    <button type="button" class="btn btn-ghost" id="btn-cancel-merge-modal">Cancel</button>
+                    <button type="submit" class="btn btn-primary" id="btn-confirm-merge-modal" disabled>Merge</button>
+                </div>
+            </form>
         </div>
     </div>
 
@@ -212,17 +267,17 @@
                 <div class="settings-section">
                     <div class="settings-section-title">Self-Hosted Lossless (Navidrome / Jellyfin / Plex)</div>
                     <div id="provider-servers-list" class="provider-servers-list"></div>
-                    <form id="provider-add-form" class="provider-add-form">
+                    <form id="provider-add-form" class="provider-add-form" autocomplete="off">
                         <div class="provider-form-grid">
                             <select id="provider-type-select" class="settings-select" aria-label="Server type">
                                 <option value="navidrome">Navidrome / Subsonic</option>
                                 <option value="jellyfin">Jellyfin</option>
                                 <option value="plex">Plex</option>
                             </select>
-                            <input type="text" id="provider-name-input" placeholder="Server Name (e.g. Home FLAC)" required maxlength="80">
-                            <input type="url" id="provider-url-input" placeholder="https://music.example.com or http://192.168.1.10:4533" required>
-                            <input type="text" id="provider-username-input" placeholder="Username (Navidrome/Subsonic)">
-                            <input type="password" id="provider-secret-input" placeholder="Password or API / Plex Token" required>
+                            <input type="text" id="provider-name-input" autocomplete="off" placeholder="Server Name (e.g. Home FLAC)" required maxlength="80">
+                            <input type="url" id="provider-url-input" autocomplete="off" placeholder="https://music.example.com or http://192.168.1.10:4533" required>
+                            <input type="text" id="provider-username-input" autocomplete="off" placeholder="Username (Navidrome/Subsonic)">
+                            <input type="password" id="provider-secret-input" autocomplete="new-password" placeholder="Password or API / Plex Token" required>
                         </div>
                         <button type="submit" class="btn btn-primary btn-sm" id="btn-provider-submit">Connect Lossless Server</button>
                     </form>
@@ -268,6 +323,10 @@
                     <i data-lucide="library" class="sidebar-lib-icon"></i>
                     <span class="sidebar-lib-heading">Library</span>
                 </button>
+                <button type="button" class="sidebar-nav-btn" id="sidebar-playlists-btn" title="Playlists">
+                    <i data-lucide="list-music" class="sidebar-lib-icon"></i>
+                    <span class="sidebar-lib-heading">Playlists</span>
+                </button>
             </div>
 
             <ul class="nav-menu">
@@ -282,6 +341,10 @@
                 <li class="nav-item" data-page="library">
                     <i data-lucide="library"></i>
                     <span>Library</span>
+                </li>
+                <li class="nav-item" data-page="playlists">
+                    <i data-lucide="list-music"></i>
+                    <span>Playlists</span>
                 </li>
                 <li class="nav-item" id="mobile-nav-profile" data-page="profile">
                     <i data-lucide="user"></i>
@@ -314,6 +377,10 @@
                         <button type="button" class="profile-dropdown-item" id="btn-dropdown-notifications" title="Notifications" role="menuitem">
                             <i data-lucide="bell"></i>
                             <span id="dropdown-notifications-label">Notifications</span>
+                        </button>
+                        <button type="button" class="profile-dropdown-item" id="btn-dropdown-import-playlist" title="Import Playlist" role="menuitem">
+                            <i data-lucide="list-plus"></i>
+                            <span>Import Playlist</span>
                         </button>
                         <button type="button" class="profile-dropdown-item" id="btn-dropdown-pair" title="Pair Listening" role="menuitem">
                             <i data-lucide="users"></i>
@@ -549,9 +616,6 @@
                     <button class="tab active" data-tab="liked">
                         <i data-lucide="heart"></i> Liked Songs
                     </button>
-                    <button class="tab" data-tab="playlists">
-                        <i data-lucide="list-music"></i> Playlists
-                    </button>
                     <button class="tab" data-tab="local">
                         <i data-lucide="hard-drive"></i> Local Files
                     </button>
@@ -664,10 +728,17 @@
                 </div>
             </section>
 
+            <!-- ===== PLAYLISTS PAGE ===== -->
+            <section id="page-playlists" class="page">
+                <div id="playlists-page-content" class="library-content">
+                    <!-- Rendered by library.js -->
+                </div>
+            </section>
+
             <!-- ===== PLAYLIST DETAIL PAGE ===== -->
             <section id="page-playlist-detail" class="page">
                 <div class="playlist-detail-header">
-                    <button class="btn-icon" onclick="navigateTo('library')" title="Back">
+                    <button class="btn-icon" onclick="navigateTo('playlists')" title="Back">
                         <i data-lucide="arrow-left"></i>
                     </button>
                     <div class="playlist-detail-cover" id="playlist-detail-cover">
@@ -679,14 +750,62 @@
                         <p class="playlist-detail-desc" id="playlist-detail-desc"></p>
                         <div class="playlist-detail-meta" id="playlist-detail-meta">0 songs</div>
                         <div class="playlist-detail-actions">
-                            <button class="btn btn-primary" id="btn-play-playlist">
+                            <button type="button" class="btn btn-primary" id="btn-play-playlist">
                                 <i data-lucide="play"></i> Play All
                             </button>
-                            <button class="btn btn-ghost" id="btn-delete-playlist" title="Delete Playlist">
-                                <i data-lucide="trash-2"></i> Delete
+                            <button type="button" class="btn btn-secondary" id="btn-playlist-add" title="Add songs">
+                                <i data-lucide="plus"></i> Add
                             </button>
+                            <button type="button" class="btn btn-secondary" id="btn-shuffle-playlist" title="Shuffle playlist">
+                                <i data-lucide="shuffle"></i> Shuffle
+                            </button>
+                            <div class="playlist-more-wrapper" id="playlist-more-wrapper">
+                                <button
+                                    type="button"
+                                    class="btn btn-ghost playlist-more-btn"
+                                    id="btn-playlist-more"
+                                    title="More options"
+                                    aria-label="Playlist options"
+                                    aria-haspopup="true"
+                                    aria-expanded="false"
+                                    aria-controls="playlist-more-menu"
+                                >
+                                    <i data-lucide="more-horizontal"></i>
+                                </button>
+                                <div class="playlist-more-menu hidden" id="playlist-more-menu" role="menu" aria-label="Playlist options">
+                                    <button type="button" class="playlist-more-item" id="btn-playlist-reorder" role="menuitem">
+                                        <i data-lucide="arrow-up-down"></i>
+                                        <span id="playlist-reorder-menu-label">Reorder Songs</span>
+                                    </button>
+                                    <button type="button" class="playlist-more-item" id="btn-playlist-shuffle-order" role="menuitem">
+                                        <i data-lucide="shuffle"></i>
+                                        <span>Shuffle Order</span>
+                                    </button>
+                                    <button type="button" class="playlist-more-item" id="btn-playlist-merge-with" role="menuitem">
+                                        <i data-lucide="git-merge"></i>
+                                        <span>Merge with Another Playlist</span>
+                                    </button>
+                                    <button type="button" class="playlist-more-item" id="btn-playlist-merge-into" role="menuitem">
+                                        <i data-lucide="list-plus"></i>
+                                        <span>Merge Another Playlist Here</span>
+                                    </button>
+                                    <div class="playlist-more-divider" role="separator"></div>
+                                    <button type="button" class="playlist-more-item playlist-more-item-danger" id="btn-delete-playlist" role="menuitem">
+                                        <i data-lucide="trash-2"></i>
+                                        <span>Delete Playlist</span>
+                                    </button>
+                                </div>
+                            </div>
                         </div>
                     </div>
+                </div>
+
+                <div id="playlist-reorder-bar" class="playlist-reorder-bar hidden">
+                    <div class="playlist-reorder-info">
+                        <span class="playlist-reorder-title">Reorder Mode</span>
+                        <span class="playlist-reorder-hint">Click the arrows or drag songs to change order</span>
+                    </div>
+                    <button type="button" class="btn btn-primary btn-sm" id="btn-playlist-reorder-done">Done</button>
                 </div>
 
                 <div class="playlist-track-list" id="playlist-track-list">
@@ -927,6 +1046,139 @@
                             <i data-lucide="qr-code"></i>
                             <span>Scan QR Code</span>
                         </button>
+                    </div>
+                </div>
+            </div>
+        </aside>
+
+        <!-- Right Drawer: Import Playlist -->
+        <aside id="import-playlist-drawer" class="connect-drawer import-playlist-drawer hidden" aria-label="Import Playlist">
+            <div class="drawer-header">
+                <div class="drawer-title-group">
+                    <i data-lucide="list-plus" class="drawer-header-icon"></i>
+                    <h3 class="drawer-title">Import Playlist</h3>
+                </div>
+                <div class="connect-header-actions">
+                    <button type="button" class="btn-icon btn-drawer-close" id="btn-close-import-playlist" title="Close Import Playlist" aria-label="Close Import Playlist">
+                        <i data-lucide="x"></i>
+                    </button>
+                </div>
+            </div>
+
+            <div class="import-playlist-body">
+                <p class="import-playlist-subtitle">Paste a public playlist link from YouTube, YouTube Music, Spotify, or Apple Music to import all its songs.</p>
+
+                <form id="import-playlist-form" class="import-playlist-form">
+                    <div class="form-group">
+                        <label for="import-playlist-url-input">Playlist Link</label>
+                        <div class="import-url-input-wrap">
+                            <input
+                                type="url"
+                                id="import-playlist-url-input"
+                                class="import-playlist-input"
+                                placeholder="Paste playlist link here..."
+                                autocomplete="off"
+                                required
+                            >
+                            <button type="button" class="btn btn-secondary btn-sm import-paste-btn" id="btn-import-playlist-paste" title="Paste link">
+                                Paste
+                            </button>
+                        </div>
+                    </div>
+
+                    <div class="form-group">
+                        <label for="import-playlist-name-input">Playlist Name</label>
+                        <input
+                            type="text"
+                            id="import-playlist-name-input"
+                            class="import-playlist-input"
+                            placeholder="Enter playlist name (or leave blank to keep original)"
+                            maxlength="100"
+                            autocomplete="off"
+                        >
+                    </div>
+
+                    <button type="submit" class="btn btn-primary btn-full import-submit-btn" id="btn-import-playlist-submit">
+                        Import Playlist
+                    </button>
+                </form>
+
+                <div id="import-playlist-loading" class="import-playlist-loading hidden" role="status">
+                    <div class="loader">
+                        <div class="loader-bar"></div>
+                        <div class="loader-bar"></div>
+                        <div class="loader-bar"></div>
+                    </div>
+                    <p id="import-playlist-loading-text">Fetching songs and building your playlist...</p>
+                </div>
+
+                <div id="import-playlist-error" class="import-playlist-error hidden" role="alert">
+                    <span id="import-playlist-error-msg">Could not import playlist.</span>
+                </div>
+
+                <div id="import-playlist-result" class="import-playlist-result hidden">
+                    <div class="import-result-header">
+                        <div class="import-result-cover" id="import-result-cover">
+                            <i data-lucide="list-music"></i>
+                        </div>
+                        <div class="import-result-meta">
+                            <h4 class="import-result-title" id="import-result-title">Imported Playlist</h4>
+                            <p class="import-result-count" id="import-result-count">0 songs imported</p>
+                        </div>
+                    </div>
+                    <div class="import-result-actions">
+                        <button type="button" class="btn btn-primary btn-sm" id="btn-import-open-playlist">Open Playlist</button>
+                        <button type="button" class="btn btn-secondary btn-sm" id="btn-import-play-playlist">Play All</button>
+                    </div>
+                    <div class="import-result-tracks" id="import-result-tracks"></div>
+                </div>
+            </div>
+        </aside>
+
+        <!-- Right Drawer: Add Songs to Playlist -->
+        <aside id="playlist-add-drawer" class="connect-drawer playlist-add-drawer hidden" aria-label="Add songs to playlist">
+            <div class="drawer-header">
+                <div class="drawer-title-group">
+                    <i data-lucide="search" class="drawer-header-icon"></i>
+                    <h3 class="drawer-title">Add Songs</h3>
+                </div>
+                <div class="connect-header-actions">
+                    <button type="button" class="btn-icon btn-drawer-close" id="btn-close-playlist-add" title="Close Add Songs" aria-label="Close Add Songs">
+                        <i data-lucide="x"></i>
+                    </button>
+                </div>
+            </div>
+
+            <div class="playlist-add-drawer-body">
+                <p class="playlist-add-target" id="playlist-add-target-name">Search songs to add to this playlist</p>
+                <form id="playlist-add-search-form" class="playlist-add-search-form">
+                    <div class="playlist-add-search-wrap">
+                        <i data-lucide="search" class="playlist-add-search-icon"></i>
+                        <input
+                            type="search"
+                            id="playlist-add-search-input"
+                            class="import-playlist-input playlist-add-search-input"
+                            placeholder="Search song, movie, artist..."
+                            autocomplete="off"
+                        >
+                        <button type="button" class="btn-icon btn-sm playlist-add-clear hidden" id="btn-playlist-add-search-clear" title="Clear search" aria-label="Clear search">
+                            <i data-lucide="x"></i>
+                        </button>
+                    </div>
+                </form>
+
+                <div id="playlist-add-loading" class="import-playlist-loading hidden" role="status">
+                    <div class="loader">
+                        <div class="loader-bar"></div>
+                        <div class="loader-bar"></div>
+                        <div class="loader-bar"></div>
+                    </div>
+                    <p>Searching songs...</p>
+                </div>
+
+                <div id="playlist-add-results" class="playlist-add-results">
+                    <div class="playlist-add-empty">
+                        <p>Type a song, movie, or artist name to search and add tracks.</p>
                     </div>
                 </div>
             </div>
@@ -1418,19 +1670,19 @@
         }
     </script>
     <script src="/static/js/hero_scenes.js?v=1.1"></script>
-    <script src="/static/js/app.js?v=15.8"></script>
-    <script src="/static/js/auth.js?v=15.3"></script>
+    <script src="/static/js/app.js?v=16.0"></script>
+    <script src="/static/js/auth.js?v=15.5"></script>
     <script src="/static/js/audio_dsp.js?v=15.2"></script>
     <script src="/static/js/musickit_engine.js?v=15.0"></script>
     <script src="/static/js/providers.js?v=15.0"></script>
-    <script src="/static/js/player.js?v=15.9"></script>
-    <script src="/static/js/library.js?v=15.2"></script>
-    <script src="/static/js/extract.js?v=15.1"></script>
+    <script src="/static/js/player.js?v=16.0"></script>
+    <script src="/static/js/library.js?v=15.7"></script>
+    <script src="/static/js/extract.js?v=15.2"></script>
     <script src="/static/js/lyrics.js?v=15.1"></script>
     <script src="/static/js/local_import.js?v=15.0"></script>
     <script src="/static/js/visualizer.js?v=15.1"></script>
-    <script src="/static/js/cast.js?v=16.1"></script>
-    <script src="/static/js/pair.js?v=15.0"></script>
+    <script src="/static/js/cast.js?v=16.2"></script>
+    <script src="/static/js/pair.js?v=15.1"></script>
 
     <script>
         document.addEventListener('DOMContentLoaded', () => {

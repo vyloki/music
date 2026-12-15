@@ -133,6 +133,10 @@ const Providers = {
 
     closeModal() {
         document.getElementById('audio-settings-modal')?.classList.add('hidden');
+        const form = document.getElementById('provider-add-form');
+        if (form && typeof form.reset === 'function') form.reset();
+        const secretEl = document.getElementById('provider-secret-input');
+        if (secretEl) secretEl.value = '';
     },
 
     _syncDspControls() {

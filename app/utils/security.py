@@ -4,24 +4,104 @@ Password hashing (bcrypt), JWT token creation/validation, and auth dependencies.
 """
 
 import asyncio
+from collections import OrderedDict, deque
+import hashlib
 import ipaddress
 import re
 import socket
+import threading
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 from urllib.parse import urlparse
 from jose import JWTError, jwt
 import bcrypt
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from app.config import settings
 from app.database import get_db
+from app.utils.cache import revoked_jti_cache
 from app.utils.db import to_object_id
 from bson import ObjectId
 import logging
 
 logger = logging.getLogger(__name__)
+
+ACCESS_COOKIE_NAME = "wave_access_cookie"
+REFRESH_COOKIE_NAME = "wave_refresh_cookie"
+
+
+# --- Sliding-Window Rate Limiter ---
+
+class SlidingWindowRateLimiter:
+    """Thread-safe bounded sliding-window rate limiter."""
+
+    def __init__(self, max_buckets: int = 10000):
+        self._max_buckets = max_buckets
+        self._buckets: OrderedDict[str, deque] = OrderedDict()
+        self._lock = threading.RLock()
+
+    def allow(self, key: str, limit: int, window_seconds: float) -> tuple[bool, int]:
+        now = time.monotonic()
+        cutoff = now - window_seconds
+        with self._lock:
+            dq = self._buckets.get(key)
+            if dq is None:
+                dq = deque()
+                self._buckets[key] = dq
+            else:
+                self._buckets.move_to_end(key)
+
+            while dq and dq[0] <= cutoff:
+                dq.popleft()
+
+            if len(dq) >= limit:
+                retry_after = max(1, int(dq[0] + window_seconds - now) + 1)
+                return False, retry_after
+
+            dq.append(now)
+            while len(self._buckets) > self._max_buckets:
+                self._buckets.popitem(last=False)
+            return True, 0
+
+    def clear(self) -> None:
+        with self._lock:
+            self._buckets.clear()
+
+
+rate_limiter = SlidingWindowRateLimiter()
+
+
+def get_client_ip(request: Optional[Request]) -> str:
+    """Extract client IP safely (first X-Forwarded-For hop if present, else request.client.host)."""
+    if request is None:
+        return "unknown"
+    forwarded = request.headers.get("x-forwarded-for")
+    if forwarded:
+        first = forwarded.split(",")[0].strip()
+        if first:
+            return first[:64]
+    if request.client and request.client.host:
+        return request.client.host[:64]
+    return "unknown"
+
+
+def enforce_rate_limit(
+    bucket: str,
+    key: str,
+    limit: int,
+    window_seconds: float,
+    detail: str = "Too many requests. Please wait and try again.",
+) -> None:
+    """Enforce sliding-window rate limit and raise HTTP 429 on breach."""
+    allowed, retry_after = rate_limiter.allow(f"{bucket}:{key}", limit, window_seconds)
+    if not allowed:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=detail,
+            headers={"Retry-After": str(retry_after)},
+        )
 
 # --- Password Hashing (Direct native bcrypt for Python 3.13 compatibility) ---
 
@@ -133,34 +213,125 @@ def decode_token(token: str) -> dict:
         )
 
 
+def _token_revocation_key(payload: Optional[dict], token: str) -> str:
+    jti = payload.get("jti") if isinstance(payload, dict) else None
+    if jti:
+        return f"jti:{jti}"
+    digest = hashlib.sha256(token.encode("utf-8")).hexdigest()
+    return f"tok:{digest}"
+
+
+async def revoke_token(token: str, payload: Optional[dict] = None, db=None) -> None:
+    """Revoke an access or refresh JWT in both L1 cache and MongoDB (when available)."""
+    if not token:
+        return
+    if payload is None:
+        try:
+            payload = jwt.decode(
+                token,
+                settings.jwt_secret_key,
+                algorithms=[settings.jwt_algorithm],
+                options={"verify_exp": False},
+            )
+        except Exception:
+            payload = {}
+
+    ttl = 86400.0
+    exp = payload.get("exp") if isinstance(payload, dict) else None
+    if isinstance(exp, (int, float)):
+        ttl = max(60.0, float(exp) - datetime.now(timezone.utc).timestamp() + 60.0)
+    elif isinstance(payload, dict) and payload.get("type") == "refresh":
+        ttl = float(settings.jwt_refresh_token_expire_days * 86400)
+
+    cache_key = _token_revocation_key(payload, token)
+    revoked_jti_cache.set(cache_key, True, ttl=ttl)
+    if payload.get("jti"):
+        tok_digest = hashlib.sha256(token.encode("utf-8")).hexdigest()
+        revoked_jti_cache.set(f"tok:{tok_digest}", True, ttl=ttl)
+
+    revoked_col = getattr(db, "revoked_tokens", None) if db is not None else None
+    if revoked_col is not None:
+        try:
+            await revoked_col.update_one(
+                {"token": token},
+                {
+                    "$set": {
+                        "token": token,
+                        "jti": payload.get("jti") if isinstance(payload, dict) else None,
+                        "token_type": payload.get("type") if isinstance(payload, dict) else None,
+                        "user_id": payload.get("sub") if isinstance(payload, dict) else None,
+                        "revoked_at": datetime.now(timezone.utc),
+                    }
+                },
+                upsert=True,
+            )
+        except Exception as e:
+            logger.debug(f"Revoke token DB note: {e}")
+
+
+async def is_token_revoked(payload: Optional[dict], token: str, db=None) -> bool:
+    """Return True if a JWT has been revoked by jti or raw token."""
+    if not token:
+        return False
+    jti = payload.get("jti") if isinstance(payload, dict) else None
+    if jti and revoked_jti_cache.get(f"jti:{jti}"):
+        return True
+    tok_digest = hashlib.sha256(token.encode("utf-8")).hexdigest()
+    if revoked_jti_cache.get(f"tok:{tok_digest}"):
+        return True
+
+    revoked_col = getattr(db, "revoked_tokens", None) if db is not None else None
+    if revoked_col is not None:
+        try:
+            clauses = [{"token": token}]
+            if jti:
+                clauses.append({"jti": jti})
+            found = await revoked_col.find_one({"$or": clauses}, {"_id": 1})
+            if found:
+                revoked_jti_cache.set(_token_revocation_key(payload, token), True)
+                return True
+        except Exception as e:
+            logger.debug(f"Revocation check DB note: {e}")
+    return False
+
+
 # --- Auth Dependency (Route Protection) ---
 
 security_scheme = HTTPBearer(auto_error=False)
 
 
+def _extract_request_access_token(
+    request: Optional[Request],
+    credentials: Optional[HTTPAuthorizationCredentials],
+) -> Optional[str]:
+    if credentials is not None and credentials.credentials:
+        return credentials.credentials
+    if request is not None:
+        cookie_tok = request.cookies.get(ACCESS_COOKIE_NAME)
+        if cookie_tok:
+            return cookie_tok.strip()
+    return None
+
+
 async def get_current_user(
+    request: Request = None,
     credentials: Optional[HTTPAuthorizationCredentials] = Depends(
         security_scheme
     ),
     db=Depends(get_db)
 ) -> dict:
     """
-    FastAPI dependency to extract and validate the current user from JWT.
+    FastAPI dependency to extract and validate the current user from JWT (Bearer header or HttpOnly cookie).
     Use this on any route that requires authentication.
-
-    Usage:
-        @router.get("/protected")
-        async def protected_route(user: dict = Depends(get_current_user)):
-            return {"user_id": user["_id"]}
     """
-    if credentials is None:
+    token = _extract_request_access_token(request, credentials)
+    if not token:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Authentication required",
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    token = credentials.credentials
     payload = decode_token(token)
 
     # Verify this is an access token (not a refresh token)
@@ -168,6 +339,13 @@ async def get_current_user(
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid token type",
+        )
+
+    if await is_token_revoked(payload, token, db=db):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Token has been revoked",
+            headers={"WWW-Authenticate": "Bearer"},
         )
 
     user_id = payload.get("sub")
@@ -197,6 +375,7 @@ async def get_current_user(
 
 
 async def get_optional_user(
+    request: Request = None,
     credentials: Optional[HTTPAuthorizationCredentials] = Depends(
         security_scheme
     ),
@@ -206,29 +385,32 @@ async def get_optional_user(
     Optional auth dependency — returns user if authenticated, None otherwise.
     Use for routes that work with or without authentication.
     """
-    if credentials is None:
+    token = _extract_request_access_token(request, credentials)
+    if not token:
         return None
 
     try:
-        return await get_current_user(credentials, db)
+        return await get_current_user(request, credentials, db)
     except HTTPException:
         return None
 
 
 async def get_optional_user_or_401(
+    request: Request = None,
     credentials: Optional[HTTPAuthorizationCredentials] = Depends(
         security_scheme
     ),
     db=Depends(get_db)
 ) -> Optional[dict]:
     """
-    Optional auth dependency that rejects invalid/expired Bearer tokens with 401
-    while still allowing unauthenticated guest requests (no Authorization header).
+    Optional auth dependency that rejects invalid/expired tokens with 401
+    while still allowing unauthenticated guest requests (no Authorization header or cookie).
     """
-    if credentials is None:
+    token = _extract_request_access_token(request, credentials)
+    if not token:
         return None
 
-    return await get_current_user(credentials, db)
+    return await get_current_user(request, credentials, db)
 
 
 # --- Input & SSRF Validation Helpers ---

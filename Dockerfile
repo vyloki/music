@@ -8,7 +8,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 # Security: create non-root user (UID 1000 required for Hugging Face Spaces)
-RUN useradd -m -u 1000 user
+RUN useradd -m -u 1000 user \
+    && mkdir -p /home/user/app/models/siug /home/user/app/.cache/siug \
+    && chown -R user:user /home/user/app
 WORKDIR /home/user/app
 
 # Copy requirements and install Python dependencies
@@ -19,6 +21,9 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY --chown=user:user app/ app/
 COPY --chown=user:user frontend/ frontend/
 COPY --chown=user:user run.py .
+
+# Ensure runtime directories remain writable for non-root user
+RUN chown -R user:user /home/user/app
 
 # Switch to non-root user
 USER user

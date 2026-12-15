@@ -227,7 +227,7 @@ const Extract = {
                         <button class="btn btn-secondary" id="btn-extract-playlist">
                             <i data-lucide="plus"></i> Add to Playlist
                         </button>
-                        <button class="btn btn-secondary btn-like ${isLiked ? 'liked' : ''}" id="btn-extract-like">
+                        <button class="btn btn-secondary btn-like ${isLiked ? 'liked' : ''}" id="btn-extract-like" data-video-id="${escapeHtml(track.video_id || '')}">
                             <i data-lucide="heart" ${isLiked ? 'style="fill: var(--color-error); color: var(--color-error);"' : ''}></i>
                             <span id="extract-like-text">${isLiked ? 'Liked' : 'Like'}</span>
                         </button>
@@ -371,11 +371,14 @@ const Extract = {
     },
 
     _isLoadingHistory: false,
+    _historyRequestSeq: 0,
 
-    async loadHistory() {
+    async loadHistory(force = false) {
         const container = document.getElementById('extract-history-list');
         if (!container) return;
-        if (this._isLoadingHistory) return;
+        if (this._isLoadingHistory && !force) return;
+
+        const reqSeq = ++this._historyRequestSeq;
         this._isLoadingHistory = true;
 
         let historyItems = [];
@@ -392,17 +395,28 @@ const Extract = {
             : Boolean(typeof AppState !== 'undefined' && AppState.isAuthenticated && localStorage.getItem('wave_access_token'));
         try {
             if (hasAuthSession) {
-                const data = await API.get('/api/extract/history?limit=15');
+                const data = await API.get('/api/extract/history?limit=15', { cache: 'no-store' });
+                if (reqSeq !== this._historyRequestSeq) return;
                 if (data && Array.isArray(data.history)) {
                     historyItems = this._dedupeHistory(data.history);
                     localStorage.setItem('wave_extract_history', JSON.stringify(historyItems));
                 }
             }
         } catch (e) {} finally {
-            this._isLoadingHistory = false;
+            if (reqSeq === this._historyRequestSeq) {
+                this._isLoadingHistory = false;
+            }
         }
 
-        if (historyItems.length === 0) {
+        if (reqSeq !== this._historyRequestSeq) return;
+        this._renderHistoryList(historyItems, container);
+    },
+
+    _renderHistoryList(historyItems, container = document.getElementById('extract-history-list')) {
+        if (!container) return;
+        this._historyCache = Array.isArray(historyItems) ? historyItems : [];
+
+        if (this._historyCache.length === 0) {
             container.innerHTML = `
                 <div class="empty-state" style="padding: 24px 0;">
                     <i data-lucide="link"></i>
@@ -413,7 +427,7 @@ const Extract = {
             return;
         }
 
-        container.innerHTML = historyItems.map((item, index) => {
+        container.innerHTML = this._historyCache.map((item, index) => {
             const track = item.track || {
                 video_id: item.url,
                 title: item.title,
@@ -462,6 +476,7 @@ const Extract = {
                             <i data-lucide="download"></i>
                         </button>
                         <button class="btn-icon btn-like ${typeof Library !== 'undefined' && Library.isLiked(track.video_id) ? 'liked' : ''}"
+                                data-video-id="${safeVid}"
                                 onclick="event.stopPropagation(); Library.toggleLike('${safeVid}', ${safeTrackJson})"
                                 title="Like">
                             <i data-lucide="heart" ${typeof Library !== 'undefined' && Library.isLiked(track.video_id) ? 'style="fill: var(--color-error); color: var(--color-error);"' : ''}></i>
@@ -477,7 +492,6 @@ const Extract = {
             `;
         }).join('');
 
-        this._historyCache = historyItems;
         safeCreateIcons({ nodes: [container] });
     },
 
@@ -489,40 +503,57 @@ const Extract = {
     },
 
     async deleteHistoryItem(id) {
+        this._historyRequestSeq += 1;
+        this._isLoadingHistory = false;
+
+        const filteredCache = (this._historyCache || []).filter(
+            (item, idx) => String(item.id) !== String(id) && String(idx) !== String(id)
+        );
+        try {
+            let list = JSON.parse(localStorage.getItem('wave_extract_history') || '[]');
+            list = list.filter((item, idx) => String(item.id) !== String(id) && String(idx) !== String(id));
+            localStorage.setItem('wave_extract_history', JSON.stringify(list));
+            if (filteredCache.length === 0 && list.length > 0) {
+                this._renderHistoryList(list);
+            } else {
+                this._renderHistoryList(filteredCache);
+            }
+        } catch (e) {
+            this._renderHistoryList(filteredCache);
+        }
+
         const hasAuthSession = (typeof Auth !== 'undefined' && typeof Auth.hasSession === 'function')
             ? Auth.hasSession()
             : Boolean(typeof AppState !== 'undefined' && AppState.isAuthenticated && localStorage.getItem('wave_access_token'));
         try {
             if (hasAuthSession) {
                 await API.delete(`/api/extract/history/${encodeURIComponent(id)}`);
+                await this.loadHistory(true);
             }
         } catch (e) {}
 
-        try {
-            let list = JSON.parse(localStorage.getItem('wave_extract_history') || '[]');
-            list = list.filter((item, idx) => item.id !== id && String(idx) !== String(id));
-            localStorage.setItem('wave_extract_history', JSON.stringify(list));
-        } catch (e) {}
-
-        this.loadHistory();
         showToast('Item removed from extraction history', 'info');
     },
 
     async clearHistory() {
+        this._historyRequestSeq += 1;
+        this._isLoadingHistory = false;
+
+        try {
+            localStorage.removeItem('wave_extract_history');
+        } catch (e) {}
+        this._renderHistoryList([]);
+
         const hasAuthSession = (typeof Auth !== 'undefined' && typeof Auth.hasSession === 'function')
             ? Auth.hasSession()
             : Boolean(typeof AppState !== 'undefined' && AppState.isAuthenticated && localStorage.getItem('wave_access_token'));
         try {
             if (hasAuthSession) {
                 await API.delete('/api/extract/history');
+                await this.loadHistory(true);
             }
         } catch (e) {}
 
-        try {
-            localStorage.removeItem('wave_extract_history');
-        } catch (e) {}
-
-        this.loadHistory();
         showToast('Extraction history cleared', 'info');
     }
 };

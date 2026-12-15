@@ -3,7 +3,7 @@ Wave - Playlist Data Models
 """
 
 from pydantic import BaseModel, Field
-from typing import Optional, List
+from typing import Optional, List, Literal
 from datetime import datetime
 
 
@@ -29,6 +29,12 @@ class PlaylistUpdate(BaseModel):
     description: Optional[str] = Field(default=None, max_length=300)
 
 
+class PlaylistImportRequest(BaseModel):
+    """Schema for importing a playlist from an external URL."""
+    url: str = Field(..., min_length=4, max_length=2048)
+    name: Optional[str] = Field(default=None, max_length=100)
+
+
 class PlaylistResponse(BaseModel):
     """Schema for playlist response."""
     id: str
@@ -48,6 +54,18 @@ class AddTrackRequest(BaseModel):
     artist: str = ""
     duration: int = 0
     thumbnail: str = ""
+
+
+class PlaylistReorderRequest(BaseModel):
+    """Schema for reordering tracks in a playlist."""
+    video_ids: List[str] = Field(..., min_length=1, max_length=5000)
+
+
+class PlaylistMergeRequest(BaseModel):
+    """Schema for merging two playlists."""
+    source_playlist_id: str = Field(..., min_length=1, max_length=64)
+    mode: Literal["new", "into_current"] = "into_current"
+    name: Optional[str] = Field(default=None, max_length=100)
 
 
 class HistoryEntry(BaseModel):

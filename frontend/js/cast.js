@@ -57,9 +57,11 @@ const CastManager = {
         this.deviceName = this._detectLocalDeviceName();
         this._loadSavedDevices();
         this.bindUI();
-        this.fetchCastInfo();
+        if (this._hasAuthSession()) {
+            this.fetchCastInfo();
+            this.connectWebSocket();
+        }
         this.initGoogleCastSDK();
-        this.connectWebSocket();
         this.setupRemotePlaybackAPI();
         this.renderDevices();
         this.updateDeviceIndicator();
@@ -68,6 +70,52 @@ const CastManager = {
         if (savedActive) {
             this._restorePersistedConnection(savedActive);
         }
+    },
+
+    _hasAuthSession() {
+        if (typeof Auth !== 'undefined' && typeof Auth.hasSession === 'function') {
+            return Auth.hasSession();
+        }
+        return Boolean(
+            typeof AppState !== 'undefined' &&
+            AppState.isAuthenticated &&
+            (localStorage.getItem('wave_access_token') || localStorage.getItem('wave_session_active') === '1')
+        );
+    },
+
+    _fetchOptions(extra = {}) {
+        const headers = (typeof API !== 'undefined' && typeof API.getHeaders === 'function')
+            ? API.getHeaders()
+            : { 'Content-Type': 'application/json' };
+        const creds = (typeof API !== 'undefined' && API.baseUrl) ? 'include' : 'same-origin';
+        return {
+            credentials: creds,
+            ...extra,
+            headers: { ...headers, ...(extra.headers || {}) },
+        };
+    },
+
+    onAuthChanged(isAuthenticated) {
+        if (isAuthenticated && this._hasAuthSession()) {
+            this.fetchCastInfo();
+            this.connectWebSocket();
+        } else {
+            this.disconnectWebSocket();
+            this.devices = [];
+            this.activeTarget = null;
+            this.renderDevices();
+            this.updateDeviceIndicator();
+        }
+    },
+
+    disconnectWebSocket() {
+        clearTimeout(this.reconnectTimer);
+        this.reconnectTimer = null;
+        if (this.ws) {
+            try { this.ws.close(); } catch (e) {}
+            this.ws = null;
+        }
+        this.wsConnected = false;
     },
 
     _getOrCreateDeviceId() {
@@ -336,9 +384,13 @@ const CastManager = {
     },
 
     async fetchCastInfo() {
+        if (!this._hasAuthSession()) {
+            this.streamOrigin = window.location.origin;
+            return;
+        }
         try {
             const apiBase = (typeof API !== 'undefined' && API.baseUrl) ? API.baseUrl : '';
-            const res = await fetch(`${apiBase}/api/cast/info`);
+            const res = await fetch(`${apiBase}/api/cast/info`, this._fetchOptions());
             if (!res.ok) return;
             const data = await res.json();
             this.lanBaseUrl = data.lan_base_url || '';
@@ -497,6 +549,15 @@ const CastManager = {
     openDrawer() {
         const drawer = document.getElementById('connect-drawer');
         if (!drawer) return;
+        if (typeof PairManager !== 'undefined' && typeof PairManager.closeDrawer === 'function') {
+            PairManager.closeDrawer();
+        }
+        if (typeof Library !== 'undefined' && typeof Library.closeImportPlaylistDrawer === 'function') {
+            Library.closeImportPlaylistDrawer();
+        }
+        if (typeof Library !== 'undefined' && typeof Library.closePlaylistAddDrawer === 'function') {
+            Library.closePlaylistAddDrawer();
+        }
         drawer.classList.remove('hidden');
         document.getElementById('btn-device')?.classList.add('active');
         this.renderDevices();
@@ -520,6 +581,11 @@ const CastManager = {
         if (statusEl) {
             statusEl.textContent = forceScan ? 'Scanning network...' : '';
         }
+        if (!this._hasAuthSession()) {
+            if (statusEl) statusEl.textContent = '';
+            this.renderDevices();
+            return;
+        }
         try {
             const apiBase = (typeof API !== 'undefined' && API.baseUrl) ? API.baseUrl : '';
             const q = new URLSearchParams({
@@ -527,7 +593,7 @@ const CastManager = {
                 exclude_id: this.deviceId,
                 refresh: forceScan ? 'true' : 'false',
             });
-            const res = await fetch(`${apiBase}/api/cast/devices?${q.toString()}`);
+            const res = await fetch(`${apiBase}/api/cast/devices?${q.toString()}`, this._fetchOptions());
             if (res.ok) {
                 const data = await res.json();
                 if (data.stream_origin) this.streamOrigin = data.stream_origin;
@@ -933,9 +999,13 @@ const CastManager = {
     },
 
     async pairByCode(code) {
+        if (!this._hasAuthSession()) {
+            if (typeof Auth !== 'undefined') Auth.showAuthModal();
+            return;
+        }
         try {
             const apiBase = (typeof API !== 'undefined' && API.baseUrl) ? API.baseUrl : '';
-            const res = await fetch(`${apiBase}/api/cast/pair/${encodeURIComponent(code)}`);
+            const res = await fetch(`${apiBase}/api/cast/pair/${encodeURIComponent(code)}`, this._fetchOptions());
             if (!res.ok) {
                 if (typeof showToast === 'function') {
                     showToast('No TV or device found with that code', 'error');
@@ -1076,10 +1146,12 @@ const CastManager = {
     },
 
     async _postCastCommand(deviceId, protocol, command, payload) {
+        if (!this._hasAuthSession()) {
+            return { ok: false, data: { detail: 'Authentication required' } };
+        }
         const apiBase = (typeof API !== 'undefined' && API.baseUrl) ? API.baseUrl : '';
-        const res = await fetch(`${apiBase}/api/cast/command`, {
+        const res = await fetch(`${apiBase}/api/cast/command`, this._fetchOptions({
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
                 device_id: deviceId,
                 protocol: protocol || 'wave_connect',
@@ -1087,7 +1159,7 @@ const CastManager = {
                 payload,
                 sender_device_id: this.deviceId,
             }),
-        });
+        }));
         const data = await res.json().catch(() => ({}));
         return { ok: res.ok, data };
     },
@@ -1559,6 +1631,10 @@ const CastManager = {
     // =========================================================================
 
     connectWebSocket() {
+        if (!this._hasAuthSession()) return;
+        if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) {
+            return;
+        }
         try {
             const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
             let wsHost = window.location.host;
@@ -1578,6 +1654,12 @@ const CastManager = {
 
             ws.onopen = () => {
                 this.wsConnected = true;
+                const token = (typeof Auth !== 'undefined' && typeof Auth.getAccessToken === 'function')
+                    ? Auth.getAccessToken()
+                    : '';
+                if (token) {
+                    try { ws.send(JSON.stringify({ type: 'auth', token })); } catch (e) {}
+                }
             };
 
             ws.onmessage = (evt) => {
@@ -1589,8 +1671,11 @@ const CastManager = {
 
             ws.onclose = () => {
                 this.wsConnected = false;
+                this.ws = null;
                 clearTimeout(this.reconnectTimer);
-                this.reconnectTimer = setTimeout(() => this.connectWebSocket(), 5000);
+                if (this._hasAuthSession()) {
+                    this.reconnectTimer = setTimeout(() => this.connectWebSocket(), 5000);
+                }
             };
         } catch (e) {
             console.debug('Wave Connect WS skipped:', e);

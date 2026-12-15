@@ -319,9 +319,15 @@ const PairManager = {
         if (typeof Player !== 'undefined' && typeof Player.toggleLyricsMoreSheet === 'function') {
             Player.toggleLyricsMoreSheet(false);
         }
-        // Close Connect drawer if open so right side drawers don't stack
+        // Close Connect and Import Playlist drawers if open so right side drawers don't stack
         if (typeof CastManager !== 'undefined' && typeof CastManager.closeDrawer === 'function') {
             CastManager.closeDrawer();
+        }
+        if (typeof Library !== 'undefined' && typeof Library.closeImportPlaylistDrawer === 'function') {
+            Library.closeImportPlaylistDrawer();
+        }
+        if (typeof Library !== 'undefined' && typeof Library.closePlaylistAddDrawer === 'function') {
+            Library.closePlaylistAddDrawer();
         }
         const drawer = document.getElementById('pair-drawer');
         if (!drawer) return;
@@ -1274,8 +1280,9 @@ const PairManager = {
 
     connectWebSocket() {
         if (typeof Auth === 'undefined' || !Auth.hasSession()) return;
-        const token = localStorage.getItem('wave_access_token');
-        if (!token) return;
+        const token = (typeof Auth.getAccessToken === 'function')
+            ? Auth.getAccessToken()
+            : localStorage.getItem('wave_access_token');
 
         if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) {
             return;
@@ -1283,10 +1290,13 @@ const PairManager = {
 
         try {
             const base = (typeof API !== 'undefined' && API.baseUrl) ? API.baseUrl : window.location.origin;
-            const wsUrl = `${base.replace(/^http/i, 'ws')}/api/pair/ws?token=${encodeURIComponent(token)}`;
+            const wsUrl = `${base.replace(/^http/i, 'ws')}/api/pair/ws`;
             this.ws = new WebSocket(wsUrl);
 
             this.ws.onopen = () => {
+                if (token) {
+                    try { this.ws.send(JSON.stringify({ type: 'auth', token })); } catch (e) {}
+                }
                 this.wsConnected = true;
                 if (this._reconnectTimer) {
                     clearTimeout(this._reconnectTimer);

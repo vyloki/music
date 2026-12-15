@@ -55,8 +55,8 @@ async def lifespan(app: FastAPI):
     logger.info("🎵 Starting Wave Music App...")
     logger.info(f"   Version: {settings.app_version}")
     logger.info(f"   Debug: {settings.debug}")
-    if not settings.debug and settings.jwt_secret_key == "change-this-secret-key":
-        logger.warning("⚠️ SECURITY WARNING: JWT_SECRET_KEY is using the insecure default value! Set a strong random secret in .env.")
+    if settings.jwt_secret_is_ephemeral:
+        logger.warning("⚠️ SECURITY WARNING: JWT_SECRET_KEY is unset or placeholder; using an ephemeral runtime secret. Set a strong random JWT_SECRET_KEY in .env for persistent sessions.")
 
     # Connect to MongoDB
     try:
@@ -163,15 +163,33 @@ async def invalid_id_handler(request: Request, exc: InvalidId):
     )
 
 
-# No-cache middleware for static frontend assets and SPA HTML to guarantee fresh execution
+# No-cache middleware for static frontend assets, SPA HTML, and private user API endpoints
+_NO_STORE_API_PREFIXES = ("/api/auth/", "/api/pair/", "/api/playlists", "/api/history", "/api/extract/history")
+
+
 @app.middleware("http")
 async def no_cache_static_middleware(request: Request, call_next):
     response = await call_next(request)
     path = request.url.path
-    if path.startswith("/static/") or path in ("/", "/tv", "/index.html", "/frontend/index.html", "/sw.js", "/manifest.json"):
+    is_private_provider_api = path == "/api/providers" or (
+        path.startswith("/api/providers/") and not path.startswith("/api/providers/cover/")
+    )
+    is_static_or_spa = path.startswith("/static/") or path in (
+        "/",
+        "/tv",
+        "/index.html",
+        "/frontend/index.html",
+        "/sw.js",
+        "/manifest.json",
+    )
+    if is_static_or_spa:
         response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate, max-age=0"
         response.headers["Pragma"] = "no-cache"
         response.headers["Expires"] = "0"
+    elif path.startswith(_NO_STORE_API_PREFIXES) or is_private_provider_api:
+        response.headers.setdefault("Cache-Control", "no-cache, no-store, must-revalidate, max-age=0")
+        response.headers.setdefault("Pragma", "no-cache")
+        response.headers.setdefault("Expires", "0")
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
     response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")

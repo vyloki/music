@@ -437,12 +437,42 @@ def _get_node_binary() -> Optional[str]:
     return None
 
 
+_cookies_file_cache: Optional[str] = None
+
+
+def _get_youtube_cookies_file() -> Optional[str]:
+    """Locate or materialize an optional Netscape YouTube cookies.txt file from env."""
+    global _cookies_file_cache
+    if _cookies_file_cache and os.path.exists(_cookies_file_cache):
+        return _cookies_file_cache
+    path_env = (os.environ.get("YOUTUBE_COOKIES_FILE") or "").strip()
+    if path_env and os.path.exists(path_env):
+        _cookies_file_cache = path_env
+        return _cookies_file_cache
+    raw_txt = (os.environ.get("YOUTUBE_COOKIES_TXT") or "").strip()
+    if raw_txt:
+        import tempfile
+        try:
+            dest = os.path.join(tempfile.gettempdir(), "wave_yt_cookies.txt")
+            with open(dest, "w", encoding="utf-8") as fh:
+                fh.write(raw_txt.replace("\\n", "\n"))
+            _cookies_file_cache = dest
+            return _cookies_file_cache
+        except Exception:
+            pass
+    return None
+
+
 def _base_ytdlp_js_opts() -> dict:
-    """Return js_runtimes config for yt-dlp if Node.js is available."""
+    """Return js_runtimes and optional cookiefile config for yt-dlp."""
+    opts: dict = {}
     node_bin = _get_node_binary()
     if node_bin:
-        return {"js_runtimes": {"node": {"path": node_bin}}}
-    return {}
+        opts["js_runtimes"] = {"node": {"path": node_bin}}
+    cookiefile = _get_youtube_cookies_file()
+    if cookiefile:
+        opts["cookiefile"] = cookiefile
+    return opts
 
 
 # yt-dlp options for stream URL extraction (default prefers highest perceptual quality Opus/AAC)
@@ -1412,7 +1442,7 @@ async def get_stream_url(
             from pytubefix import YouTube
         except Exception:
             return None
-        for client in ("ANDROID_VR", "IOS", "ANDROID"):
+        for client in ("VISION_OS", "ANDROID_VR", "IOS", "ANDROID"):
             try:
                 yt = YouTube(url, client=client)
                 streams = list(yt.streams.filter(only_audio=True))
@@ -1476,16 +1506,20 @@ async def get_stream_url(
     def _extract_ytdlp_fallback() -> Optional[dict]:
         url = f"https://www.youtube.com/watch?v={video_id}"
         js_opts = _base_ytdlp_js_opts()
-        fallback_default = {
-            **{k: v for k, v in STREAM_OPTS.items() if k != "extractor_args"},
-            **js_opts,
-            "format": "bestaudio/best",
-        }
-        try:
-            return _extract_with_opts(url, fallback_default)
-        except Exception as e:
-            logger.debug(f"Fallback yt-dlp extraction failed for {video_id} ({codec_norm}): {e}")
-            return None
+        for clients in (["android_vr", "tv_simply"], ["web"]):
+            fallback_default = {
+                **{k: v for k, v in STREAM_OPTS.items() if k != "extractor_args"},
+                **js_opts,
+                "extractor_args": {"youtube": {"player_client": clients}},
+                "format": "bestaudio/best",
+            }
+            try:
+                res = _extract_with_opts(url, fallback_default)
+                if res:
+                    return res
+            except Exception as e:
+                logger.debug(f"Fallback yt-dlp ({clients}) extraction failed for {video_id} ({codec_norm}): {e}")
+        return None
 
     def _extract_pytubefix_only() -> Optional[dict]:
         return _extract_with_pytubefix(f"https://www.youtube.com/watch?v={video_id}")

@@ -139,12 +139,13 @@ class TokenResponse(BaseModel):
         ...,
         description="Access token expiry in seconds"
     )
+    cookie_auth: bool = False
     user: UserResponse
 
 
 class RefreshTokenRequest(BaseModel):
     """Schema for token refresh request."""
-    refresh_token: str
+    refresh_token: Optional[str] = None
 
 
 class MessageResponse(BaseModel):

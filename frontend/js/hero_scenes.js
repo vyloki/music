@@ -101,7 +101,7 @@ const HeroScenes = (function () {
             return AppState.user;
         }
         try {
-            if (typeof localStorage !== 'undefined' && localStorage.getItem('wave_access_token')) {
+            if (typeof localStorage !== 'undefined' && (localStorage.getItem('wave_access_token') || localStorage.getItem('wave_session_active') === '1')) {
                 const rawUser = localStorage.getItem('wave_user');
                 if (rawUser) {
                     const parsed = JSON.parse(rawUser);

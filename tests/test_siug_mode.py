@@ -156,6 +156,116 @@ class TestSiugMode(unittest.TestCase):
         self.assertIn("this.ensureGraph(true);", self.audio_dsp_js)
         self.assertIn("_siugVocalAudio.src = silentWav;", self.player_js)
 
+    def test_siug_spectral_separation_and_low_ram_selection(self):
+        """Verify memory-safe Spectral separator math, mono fallback, and low-RAM container engine selection."""
+        import os
+        from unittest.mock import patch
+        import numpy as np
+        from app.services.siug_separator_service import (
+            SAMPLE_RATE,
+            _select_siug_engine,
+            _spectral_separate_array,
+        )
+
+        # Stereo mix: centered 1 kHz vocal + panned 300 Hz instrument + centered 80 Hz bass
+        t = np.linspace(0, 1.5, int(SAMPLE_RATE * 1.5), endpoint=False, dtype=np.float32)
+        vocal = 0.35 * np.sin(2 * np.pi * 1000 * t)
+        bass = 0.35 * np.sin(2 * np.pi * 80 * t)
+        side_inst = 0.35 * np.sin(2 * np.pi * 300 * t)
+        stereo = np.vstack([vocal + bass + side_inst, vocal + bass - side_inst])
+
+        inst, vocals = _spectral_separate_array(stereo)
+        self.assertEqual(inst.shape, stereo.shape)
+        self.assertEqual(vocals.shape, stereo.shape)
+        self.assertFalse(np.isnan(inst).any())
+        self.assertFalse(np.isnan(vocals).any())
+        self.assertGreater(float(np.sqrt((vocals ** 2).mean())), 0.05)
+
+        # Mono track should trigger formant fallback instead of zeroing out instrumental
+        mono = np.vstack([vocal + bass, vocal + bass])
+        m_inst, m_voc = _spectral_separate_array(mono)
+        self.assertFalse(np.isnan(m_inst).any())
+        self.assertGreater(float(np.sqrt((m_inst ** 2).mean())), 0.05)
+
+        with patch.dict(os.environ, {"SIUG_ENGINE": "auto"}):
+            with patch("app.services.siug_separator_service._get_container_ram_limit_mb", return_value=512.0):
+                self.assertEqual(_select_siug_engine(), "spectral")
+            with patch("app.services.siug_separator_service._get_container_ram_limit_mb", return_value=4096.0):
+                self.assertEqual(_select_siug_engine(), "onnx")
+
+    def test_siug_job_never_sticks_at_queued_on_error(self):
+        """Verify _run_separation_job transitions status to 'error' instead of staying 'queued' on failure."""
+        import asyncio
+        from unittest.mock import patch
+        from app.services.siug_separator_service import SiugJob, _run_separation_job
+
+        job = SiugJob(track_key="__test_siug_err__", track_id="__test_siug_err__")
+
+        async def _run():
+            with patch("app.services.siug_separator_service._select_siug_engine", return_value="spectral"), \
+                 patch("app.services.siug_separator_service._resolve_and_download_source", side_effect=RuntimeError("Upstream blocked")):
+                await _run_separation_job(job)
+
+        asyncio.run(_run())
+        self.assertEqual(job.status, "error")
+        self.assertEqual(job.phase, "error")
+        self.assertIn("Upstream blocked", job.error)
+
+    def test_siug_spectral_end_to_end_upload_pipeline(self):
+        """Verify end-to-end spectral separation produces playable inst.m4a and vocals.m4a stems."""
+        import asyncio
+        import io
+        import shutil
+        import wave
+        from unittest.mock import patch
+        import numpy as np
+        from app.services.siug_separator_service import (
+            SAMPLE_RATE,
+            SiugJob,
+            _run_separation_job,
+            _track_cache_dir,
+            save_uploaded_audio_for_siug,
+        )
+
+        t = np.linspace(0, 1.5, int(SAMPLE_RATE * 1.5), endpoint=False, dtype=np.float32)
+        left = np.clip(0.3 * np.sin(2 * np.pi * 880 * t) + 0.3 * np.sin(2 * np.pi * 220 * t), -1.0, 1.0)
+        right = np.clip(0.3 * np.sin(2 * np.pi * 880 * t) - 0.3 * np.sin(2 * np.pi * 220 * t), -1.0, 1.0)
+        pcm = np.column_stack([left, right])
+        pcm_i16 = (pcm * 32767.0).astype(np.int16).tobytes()
+
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as wf:
+            wf.setnchannels(2)
+            wf.setsampwidth(2)
+            wf.setframerate(SAMPLE_RATE)
+            wf.writeframes(pcm_i16)
+        wav_bytes = buf.getvalue()
+
+        upload_id = None
+        try:
+            async def _run():
+                nonlocal upload_id
+                upload_id = await save_uploaded_audio_for_siug(wav_bytes)
+                job = SiugJob(track_key=upload_id, track_id=upload_id)
+                with patch("app.services.siug_separator_service._select_siug_engine", return_value="spectral"):
+                    await _run_separation_job(job)
+                return job
+
+            job = asyncio.run(_run())
+            self.assertEqual(job.status, "ready")
+            self.assertEqual(job.progress, 100)
+            self.assertEqual(job.model, "Wave-Spectral-AI-v1")
+            cdir = _track_cache_dir(upload_id)
+            self.assertTrue((cdir / "inst.m4a").exists())
+            self.assertTrue((cdir / "vocals.m4a").exists())
+            self.assertGreater((cdir / "inst.m4a").stat().st_size, 0)
+            self.assertGreater((cdir / "vocals.m4a").stat().st_size, 0)
+        finally:
+            if upload_id:
+                shutil.rmtree(_track_cache_dir(upload_id), ignore_errors=True)
+                from app.services.siug_separator_service import _get_writable_uploads_dir
+                (_get_writable_uploads_dir() / f"{upload_id}.audio").unlink(missing_ok=True)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -13,6 +13,7 @@ import logging
 import os
 import shutil
 import subprocess
+import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -61,9 +62,25 @@ MAX_CACHE_BYTES = 1_500_000_000  # 1.5 GB disk cache cap
 MAX_UPLOAD_BYTES = 80 * 1024 * 1024  # 80 MB local audio upload cap
 
 _onnx_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="siug_onnx")
+_download_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="siug_dl")
 _session_lock = threading.Lock()
 _ort_session: Optional[ort.InferenceSession] = None
 _model_download_lock = asyncio.Lock()
+
+LOW_RAM_THRESHOLD_MB = 1800.0
+SPECTRAL_N_FFT = 4096
+SPECTRAL_HOP = 1024
+_SPECTRAL_WIN = np.hanning(SPECTRAL_N_FFT + 1)[:-1].astype(np.float32)
+_SPECTRAL_WIN_SQ = _SPECTRAL_WIN * _SPECTRAL_WIN
+_SPECTRAL_FREQS = np.fft.rfftfreq(SPECTRAL_N_FFT, 1.0 / SAMPLE_RATE).astype(np.float32)
+_SPECTRAL_BAND_WEIGHT = (
+    np.clip((_SPECTRAL_FREQS - 120.0) / 80.0, 0.0, 1.0)
+    * np.clip((9000.0 - _SPECTRAL_FREQS) / 2200.0, 0.0, 1.0)
+).astype(np.float32)
+_SPECTRAL_MONO_WEIGHT = (
+    np.exp(-0.5 * ((np.log2(np.maximum(_SPECTRAL_FREQS, 40.0) / 1150.0)) / 1.35) ** 2).astype(np.float32)
+    * 0.72
+)
 
 _HANN_WINDOW = np.hanning(N_FFT + 1)[:-1].astype(np.float32)
 _HANN_WINDOW_SQ = _HANN_WINDOW * _HANN_WINDOW
@@ -110,8 +127,84 @@ def _safe_cache_key(raw_key: str) -> str:
     return cleaned
 
 
+def _ensure_writable_dir(primary: Path, fallback_subpath: str) -> Path:
+    """Ensure a directory is writable, falling back to /tmp/wave_siug when container root is read-only."""
+    for candidate in (primary, Path(tempfile.gettempdir()) / "wave_siug" / fallback_subpath):
+        try:
+            candidate.mkdir(parents=True, exist_ok=True)
+            probe = candidate / f".write_probe_{os.getpid()}"
+            probe.write_bytes(b"ok")
+            probe.unlink(missing_ok=True)
+            return candidate
+        except Exception:
+            continue
+    return primary
+
+
+def _get_writable_cache_root() -> Path:
+    return _ensure_writable_dir(CACHE_DIR, "cache")
+
+
+def _get_writable_models_dir() -> Path:
+    return _ensure_writable_dir(MODELS_DIR, "models")
+
+
+def _get_writable_uploads_dir() -> Path:
+    return _ensure_writable_dir(UPLOADS_DIR, "uploads")
+
+
 def _track_cache_dir(track_key: str) -> Path:
-    return CACHE_DIR / _safe_cache_key(track_key)
+    safe_key = _safe_cache_key(track_key)
+    primary = CACHE_DIR / safe_key
+    if primary.exists():
+        return primary
+    fallback = Path(tempfile.gettempdir()) / "wave_siug" / "cache" / safe_key
+    if fallback.exists():
+        return fallback
+    return _get_writable_cache_root() / safe_key
+
+
+def _get_container_ram_limit_mb() -> float:
+    """Detect effective container/system RAM ceiling in MB (cgroup v2, cgroup v1, or /proc/meminfo)."""
+    limits = []
+    for cg_path in ("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes"):
+        try:
+            raw = Path(cg_path).read_text(encoding="utf-8").strip()
+            if raw.isdigit():
+                val = int(raw)
+                # Ignore kernel "unlimited" sentinel values (>= ~1 TiB)
+                if 1024 * 1024 < val < (1 << 40):
+                    limits.append(val / (1024.0 * 1024.0))
+        except Exception:
+            pass
+    try:
+        for line in Path("/proc/meminfo").read_text(encoding="utf-8").splitlines():
+            if line.startswith("MemTotal:"):
+                kb = int(line.split()[1])
+                limits.append(kb / 1024.0)
+                break
+    except Exception:
+        pass
+    if limits:
+        return min(limits)
+    try:
+        pages = os.sysconf("SC_PHYS_PAGES")
+        page_sz = os.sysconf("SC_PAGE_SIZE")
+        if pages > 0 and page_sz > 0:
+            return (pages * page_sz) / (1024.0 * 1024.0)
+    except Exception:
+        pass
+    return 8192.0
+
+
+def _select_siug_engine() -> str:
+    """Choose 'onnx' on high-RAM hosts (>=1.8 GB) or 'spectral' on low-RAM cloud containers (512 MB)."""
+    override = (os.environ.get("SIUG_ENGINE") or "auto").strip().lower()
+    if override in ("onnx", "spectral"):
+        return override
+    if _get_container_ram_limit_mb() < LOW_RAM_THRESHOLD_MB:
+        return "spectral"
+    return "onnx"
 
 
 def _touch_dir(path: Path) -> None:
@@ -123,11 +216,12 @@ def _touch_dir(path: Path) -> None:
 
 def _prune_cache_if_needed() -> None:
     """Evict least-recently-used stem cache directories when disk usage exceeds MAX_CACHE_BYTES."""
-    if not CACHE_DIR.exists():
+    cache_root = _get_writable_cache_root()
+    if not cache_root.exists():
         return
     entries = []
     total_size = 0
-    for item in CACHE_DIR.iterdir():
+    for item in cache_root.iterdir():
         if not item.is_dir() or item.name == "_uploads":
             continue
         dir_size = 0
@@ -158,15 +252,15 @@ def _prune_cache_if_needed() -> None:
 
 async def _ensure_model_present() -> Path:
     """Ensure the UVR MDX-Net ONNX model exists locally, downloading once from GitHub if needed."""
-    MODELS_DIR.mkdir(parents=True, exist_ok=True)
-    model_path = MODELS_DIR / MODEL_FILENAME
+    models_dir = _get_writable_models_dir()
+    model_path = models_dir / MODEL_FILENAME
     if model_path.exists() and model_path.stat().st_size > 10_000_000:
         return model_path
 
     async with _model_download_lock:
         if model_path.exists() and model_path.stat().st_size > 10_000_000:
             return model_path
-        tmp_path = MODELS_DIR / f"{MODEL_FILENAME}.downloading"
+        tmp_path = models_dir / f"{MODEL_FILENAME}.downloading"
         logger.info("⬇️ Downloading UVR-MDX-NET-Inst_HQ_4.onnx for Siug AI vocal separation...")
         client = get_stream_client()
         async with client.stream("GET", MODEL_URL, timeout=180.0) as resp:
@@ -293,6 +387,213 @@ def _mdx_separate_array(
     return inst, vocals
 
 
+def _spectral_separate_chunk(sub_f32: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+    """Separate one (2, M) float32 stereo chunk using STFT Wiener center-channel masking."""
+    n_fft = SPECTRAL_N_FFT
+    hop = SPECTRAL_HOP
+    pad = n_fft // 2
+    xp = np.pad(sub_f32, ((0, 0), (pad, pad + n_fft)), mode="reflect")
+    n_frames = 1 + (xp.shape[1] - n_fft) // hop
+    strides = (xp.strides[0], xp.strides[1] * hop, xp.strides[1])
+    frames = np.lib.stride_tricks.as_strided(xp, shape=(2, n_frames, n_fft), strides=strides)
+    spec = np.fft.rfft(frames * _SPECTRAL_WIN, axis=-1)
+
+    left = spec[0]
+    right = spec[1]
+    mid = 0.5 * (left + right)
+    side = 0.5 * (left - right)
+    pm = mid.real * mid.real + mid.imag * mid.imag
+    ps = side.real * side.real + side.imag * side.imag
+
+    if pm.shape[0] >= 3:
+        pm[1:-1] = (pm[:-2] + pm[1:-1] + pm[2:]) / 3.0
+        ps[1:-1] = (ps[:-2] + ps[1:-1] + ps[2:]) / 3.0
+
+    is_mono = (float(ps.mean()) / (float(pm.mean()) + 1e-12)) < 0.002
+    if is_mono:
+        mask = _SPECTRAL_MONO_WEIGHT[None, :]
+    else:
+        ratio = pm / (pm + 2.2 * ps + 1e-10)
+        mask = np.clip((ratio - 0.52) / 0.42, 0.0, 1.0) * _SPECTRAL_BAND_WEIGHT[None, :]
+
+    voc_spec = mid * mask
+
+    def _istft(sp_2d: np.ndarray) -> np.ndarray:
+        inv = np.fft.irfft(sp_2d, n=n_fft, axis=-1).astype(np.float32) * _SPECTRAL_WIN
+        out = np.zeros((2, xp.shape[1]), dtype=np.float32)
+        wsum = np.zeros(xp.shape[1], dtype=np.float32)
+        for fi in range(n_frames):
+            si = fi * hop
+            out[:, si : si + n_fft] += inv[:, fi, :]
+            wsum[si : si + n_fft] += _SPECTRAL_WIN_SQ
+        return out[:, pad : pad + sub_f32.shape[1]] / np.maximum(wsum[pad : pad + sub_f32.shape[1]], 1e-8)
+
+    inst = np.clip(_istft(np.stack([left - voc_spec, right - voc_spec], axis=0)), -1.0, 1.0)
+    vocals = np.clip(_istft(np.stack([voc_spec, voc_spec], axis=0)), -1.0, 1.0)
+    return inst, vocals
+
+
+def _spectral_separate_array(
+    mix: np.ndarray,
+    progress_cb: Optional[Callable[[int], None]] = None,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Memory-safe 5s-chunked STFT Spectral separator for (2, N) float32 stereo audio."""
+    if mix.ndim != 2 or mix.shape[0] != 2 or mix.shape[1] == 0:
+        raise ValueError("Input audio must be non-empty stereo (2, N) float32 array")
+    n_samples = mix.shape[1]
+    inst_out = np.empty_like(mix, dtype=np.float32)
+    voc_out = np.empty_like(mix, dtype=np.float32)
+    chunk_samples = SAMPLE_RATE * 5
+    pad = SPECTRAL_N_FFT // 2
+    total_chunks = max(1, (n_samples + chunk_samples - 1) // chunk_samples)
+
+    for idx, s in enumerate(range(0, n_samples, chunk_samples)):
+        e = min(n_samples, s + chunk_samples)
+        cs = max(0, s - pad)
+        ce = min(n_samples, e + pad)
+        inst_c, voc_c = _spectral_separate_chunk(mix[:, cs:ce])
+        vo = s - cs
+        vl = e - s
+        inst_out[:, s:e] = inst_c[:, vo : vo + vl]
+        voc_out[:, s:e] = voc_c[:, vo : vo + vl]
+        if progress_cb is not None:
+            progress_cb(int(((idx + 1) * 100) / total_chunks))
+    return inst_out, voc_out
+
+
+def _probe_audio_duration_sec(input_path: Path) -> float:
+    """Measure audio duration cleanly via FFmpeg decoding to null or PCM byte count."""
+    ffmpeg = _get_ffmpeg_exe()
+    cmd = [
+        ffmpeg,
+        "-y",
+        "-i",
+        str(input_path),
+        "-vn",
+        "-f",
+        "s16le",
+        "-acodec",
+        "pcm_s16le",
+        "-ac",
+        "2",
+        "-ar",
+        str(SAMPLE_RATE),
+        str(input_path.with_suffix(".pcm")),
+    ]
+    proc = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, check=False)
+    pcm_path = input_path.with_suffix(".pcm")
+    if proc.returncode != 0 or not pcm_path.exists() or pcm_path.stat().st_size == 0:
+        err_tail = proc.stderr.decode("utf-8", "ignore")[-300:]
+        raise RuntimeError(f"FFmpeg audio decode failed: {err_tail}")
+    total_samples = pcm_path.stat().st_size // 4  # 2 channels * 2 bytes (int16)
+    return total_samples / float(SAMPLE_RATE)
+
+
+def _spectral_separate_pcm_file(
+    pcm_path: Path,
+    inst_m4a: Path,
+    vocals_m4a: Path,
+    start_sample: int = 0,
+    end_sample: Optional[int] = None,
+    progress_cb: Optional[Callable[[int], None]] = None,
+) -> None:
+    """
+    Stream s16le PCM from disk in 5s chunks through Spectral separator and pipe directly
+    into two FFmpeg AAC encoders (< 35 MB RAM regardless of track duration).
+    """
+    ffmpeg = _get_ffmpeg_exe()
+    file_samples = pcm_path.stat().st_size // 4
+    s_start = max(0, min(file_samples, start_sample))
+    s_end = file_samples if end_sample is None else max(s_start, min(file_samples, end_sample))
+    total_target = s_end - s_start
+    if total_target <= 0:
+        raise RuntimeError("Decoded audio stream is empty")
+
+    inst_m4a.parent.mkdir(parents=True, exist_ok=True)
+    tmp_inst = inst_m4a.with_suffix(".tmp.m4a")
+    tmp_voc = vocals_m4a.with_suffix(".tmp.m4a")
+
+    def _spawn_aac_pipe(out_path: Path) -> subprocess.Popen:
+        return subprocess.Popen(
+            [
+                ffmpeg,
+                "-y",
+                "-f",
+                "s16le",
+                "-ac",
+                "2",
+                "-ar",
+                str(SAMPLE_RATE),
+                "-i",
+                "pipe:0",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "192k",
+                "-movflags",
+                "+faststart",
+                str(out_path),
+            ],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+        )
+
+    inst_proc = _spawn_aac_pipe(tmp_inst)
+    voc_proc = _spawn_aac_pipe(tmp_voc)
+    chunk_samples = SAMPLE_RATE * 5
+    pad = SPECTRAL_N_FFT // 2
+    total_chunks = max(1, (total_target + chunk_samples - 1) // chunk_samples)
+
+    try:
+        with open(pcm_path, "rb") as fh:
+            for idx, s in enumerate(range(s_start, s_end, chunk_samples)):
+                e = min(s_end, s + chunk_samples)
+                cs = max(0, s - pad)
+                ce = min(file_samples, e + pad)
+                fh.seek(cs * 4)
+                raw = fh.read((ce - cs) * 4)
+                arr_i16 = np.frombuffer(raw, dtype=np.int16)
+                usable = (len(arr_i16) // 2) * 2
+                if usable == 0:
+                    continue
+                sub_f32 = (arr_i16[:usable].reshape(-1, 2).T.astype(np.float32)) * (1.0 / 32768.0)
+                inst_c, voc_c = _spectral_separate_chunk(sub_f32)
+                vo = s - cs
+                vl = e - s
+                inst_i16 = np.clip(inst_c[:, vo : vo + vl].T * 32767.0, -32767, 32767).astype(np.int16).tobytes()
+                voc_i16 = np.clip(voc_c[:, vo : vo + vl].T * 32767.0, -32767, 32767).astype(np.int16).tobytes()
+                if inst_proc.stdin:
+                    inst_proc.stdin.write(inst_i16)
+                if voc_proc.stdin:
+                    voc_proc.stdin.write(voc_i16)
+                if progress_cb is not None:
+                    progress_cb(int(((idx + 1) * 100) / total_chunks))
+
+        for proc, tmp_p, final_p in ((inst_proc, tmp_inst, inst_m4a), (voc_proc, tmp_voc, vocals_m4a)):
+            if proc.stdin:
+                proc.stdin.close()
+            err = proc.stderr.read() if proc.stderr else b""
+            rc = proc.wait()
+            if rc != 0 or not tmp_p.exists():
+                raise RuntimeError(f"FFmpeg stem encode failed: {err.decode('utf-8', 'ignore')[-300:]}")
+            os.replace(tmp_p, final_p)
+    except Exception:
+        for proc in (inst_proc, voc_proc):
+            try:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait(timeout=2)
+            except Exception:
+                pass
+        for tmp_p in (tmp_inst, tmp_voc):
+            try:
+                tmp_p.unlink(missing_ok=True)
+            except Exception:
+                pass
+        raise
+
+
 def _decode_audio_to_stereo_f32(input_path: Path) -> np.ndarray:
     """Decode any audio container into (2, N) float32 PCM @ 44.1kHz using FFmpeg."""
     ffmpeg = _get_ffmpeg_exe()
@@ -368,6 +669,7 @@ async def _download_url_to_file(
     url: str,
     dest_path: Path,
     headers: Optional[dict] = None,
+    progress_cb: Optional[Callable[[int], None]] = None,
 ) -> None:
     """Download an upstream audio stream using the shared pooled HTTP client with 256KB bounded Range fallback."""
     url = validate_public_http_url(url)
@@ -385,14 +687,24 @@ async def _download_url_to_file(
     }
 
     client = get_stream_client()
-    async with client.stream("GET", url, headers={**req_headers, "Range": "bytes=0-"}) as resp:
-        if resp.status_code in (200, 206):
-            with open(tmp_path, "wb") as fh:
-                async for chunk in resp.aiter_bytes(chunk_size=262144):
-                    fh.write(chunk)
-            if tmp_path.exists() and tmp_path.stat().st_size > 1024 and not _looks_like_text_manifest_or_html(tmp_path):
-                os.replace(tmp_path, dest_path)
-                return
+    prefer_chunked = ("c=ANDROID_VR" in url) or ("c=IOS" in url) or ("c=ANDROID" in url)
+    if not prefer_chunked:
+        try:
+            async with client.stream("GET", url, headers={**req_headers, "Range": "bytes=0-"}) as resp:
+                if resp.status_code in (200, 206):
+                    total_len = int(resp.headers.get("content-length") or 0)
+                    downloaded = 0
+                    with open(tmp_path, "wb") as fh:
+                        async for chunk in resp.aiter_bytes(chunk_size=262144):
+                            fh.write(chunk)
+                            downloaded += len(chunk)
+                            if progress_cb is not None and total_len > 0:
+                                progress_cb(min(100, int((downloaded * 100) / total_len)))
+                    if tmp_path.exists() and tmp_path.stat().st_size > 1024 and not _looks_like_text_manifest_or_html(tmp_path):
+                        os.replace(tmp_path, dest_path)
+                        return
+        except Exception:
+            pass
 
     # Bounded 256KB chunked Range fallback (handles upstream hosts that cap single Range length)
     chunk_len = 262144
@@ -414,6 +726,8 @@ async def _download_url_to_file(
                 except ValueError:
                     pass
             offset += len(r.content)
+            if progress_cb is not None and total_bytes and total_bytes > 0:
+                progress_cb(min(100, int((offset * 100) / total_bytes)))
             if r.status_code == 200 or len(r.content) < chunk_len:
                 break
 
@@ -422,39 +736,77 @@ async def _download_url_to_file(
     os.replace(tmp_path, dest_path)
 
 
+def _pytubefix_download_audio_sync(video_id: str, dest_path: Path) -> bool:
+    """Direct pytubefix download fallback (prioritizing VISION_OS for full-range progressive audio)."""
+    try:
+        from pytubefix import YouTube
+    except Exception:
+        return False
+
+    dest_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_out = dest_path.with_suffix(".ptfix")
+    url = f"https://www.youtube.com/watch?v={video_id}"
+    for client in ("VISION_OS", "ANDROID_VR", "IOS"):
+        try:
+            tmp_out.unlink(missing_ok=True)
+            yt = YouTube(url, client=client)
+            stream = yt.streams.filter(only_audio=True).order_by("abr").desc().first()
+            if not stream:
+                continue
+            stream.download(output_path=str(tmp_out.parent), filename=tmp_out.name)
+            if tmp_out.exists() and tmp_out.stat().st_size > 1024 and not _looks_like_text_manifest_or_html(tmp_out):
+                os.replace(tmp_out, dest_path)
+                return True
+        except Exception as exc:
+            logger.debug(f"Siug pytubefix ({client}) download fallback failed for {video_id}: {exc}")
+        finally:
+            try:
+                tmp_out.unlink(missing_ok=True)
+            except Exception:
+                pass
+    return False
+
+
 def _ytdlp_download_audio_sync(video_id: str, dest_path: Path) -> bool:
-    """Direct yt-dlp audio download fallback when CDN Range proxy returns HTTP 403."""
+    """Direct yt-dlp audio download fallback across resilient player clients."""
     import yt_dlp
-    from app.services.youtube_service import get_stream_opts
+    from app.services.youtube_service import get_stream_opts, _base_ytdlp_js_opts
 
     dest_path.parent.mkdir(parents=True, exist_ok=True)
     tmp_out = dest_path.with_suffix(".ytdlp")
-    if tmp_out.exists():
-        try:
-            tmp_out.unlink()
-        except Exception:
-            pass
-    opts = get_stream_opts("auto")
-    opts.update({
-        "skip_download": False,
-        "outtmpl": str(tmp_out),
-        "nopart": True,
-        "overwrites": True,
-        "noprogress": True,
-    })
     url = f"https://www.youtube.com/watch?v={video_id}"
-    try:
-        with yt_dlp.YoutubeDL(opts) as ydl:
-            ydl.download([url])
-        if tmp_out.exists() and tmp_out.stat().st_size > 1024 and not _looks_like_text_manifest_or_html(tmp_out):
-            os.replace(tmp_out, dest_path)
-            return True
-    except Exception as exc:
-        logger.debug(f"Siug yt-dlp direct download fallback failed for {video_id}: {exc}")
-    finally:
-        if tmp_out.exists():
+
+    base_opts = get_stream_opts("auto")
+    js_opts = _base_ytdlp_js_opts()
+    client_sets = [
+        base_opts.get("extractor_args", {}).get("youtube", {}).get("player_client", ["visionos"]),
+        ["android_vr", "tv_simply"],
+        ["web"],
+    ]
+
+    for clients in client_sets:
+        try:
+            tmp_out.unlink(missing_ok=True)
+            opts = dict(base_opts)
+            opts.update(js_opts)
+            opts.update({
+                "skip_download": False,
+                "outtmpl": str(tmp_out),
+                "nopart": True,
+                "overwrites": True,
+                "noprogress": True,
+                "extractor_args": {"youtube": {"player_client": clients}},
+            })
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                ydl.download([url])
+            if tmp_out.exists() and tmp_out.stat().st_size > 1024 and not _looks_like_text_manifest_or_html(tmp_out):
+                os.replace(tmp_out, dest_path)
+                return True
+        except Exception as exc:
+            logger.debug(f"Siug yt-dlp ({clients}) direct download fallback failed for {video_id}: {exc}")
+        finally:
             try:
-                tmp_out.unlink()
+                tmp_out.unlink(missing_ok=True)
             except Exception:
                 pass
     return False
@@ -466,10 +818,14 @@ async def _resolve_and_download_source(
     artist: str = "",
     user: Optional[dict] = None,
     dest_path: Path = Path(),
+    progress_cb: Optional[Callable[[int], None]] = None,
 ) -> None:
     """Resolve any Wave track source (YouTube, Lossless Provider, Extracted, Apple Music fallback, Upload) to a local file."""
     if track_id.startswith("upload_"):
-        upload_file = UPLOADS_DIR / f"{_safe_cache_key(track_id)}.audio"
+        safe_name = f"{_safe_cache_key(track_id)}.audio"
+        upload_file = UPLOADS_DIR / safe_name
+        if not upload_file.exists():
+            upload_file = _get_writable_uploads_dir() / safe_name
         if not upload_file.exists():
             raise RuntimeError("Uploaded local audio file not found; please re-upload")
         shutil.copyfile(upload_file, dest_path)
@@ -478,7 +834,7 @@ async def _resolve_and_download_source(
     db = database.db
     if is_provider_track_id(track_id):
         prov = await resolve_provider_stream(db=db, track_id=track_id, user=user, supports_alac=False)
-        await _download_url_to_file(prov["url"], dest_path, headers=prov.get("headers") or {})
+        await _download_url_to_file(prov["url"], dest_path, headers=prov.get("headers") or {}, progress_cb=progress_cb)
         return
 
     if track_id.startswith("ext_"):
@@ -486,7 +842,7 @@ async def _resolve_and_download_source(
         resolved = await resolve_extracted_stream(track_id)
         if not resolved or not resolved.get("url"):
             raise RuntimeError("Extracted audio stream expired or not found")
-        await _download_url_to_file(resolved["url"], dest_path, headers=resolved.get("http_headers") or {})
+        await _download_url_to_file(resolved["url"], dest_path, headers=resolved.get("http_headers") or {}, progress_cb=progress_cb)
         return
 
     resolved_video_id = track_id
@@ -500,24 +856,33 @@ async def _resolve_and_download_source(
         resolved_video_id = matches[0]["video_id"]
 
     last_err: Optional[Exception] = None
-    for codec_try, force in (("opus", False), ("aac", False), ("auto", True)):
+    for codec_try, force in (("opus", False), ("auto", True)):
         try:
             info = await get_cached_stream_info(resolved_video_id, force_refresh=force, codec=codec_try)
             if not info or not info.get("url"):
                 continue
-            await _download_url_to_file(info["url"], dest_path, headers=info.get("http_headers") or {})
+            await _download_url_to_file(
+                info["url"],
+                dest_path,
+                headers=info.get("http_headers") or {},
+                progress_cb=progress_cb,
+            )
             return
         except Exception as exc:
             last_err = exc
 
-    # Final fallback: yt-dlp direct downloader (handles SABR/fragmented or 403 proxy streams)
+    # Direct pytubefix & yt-dlp fallbacks on dedicated download executor (never blocked by CPU worker)
     loop = asyncio.get_running_loop()
-    ok = await loop.run_in_executor(_onnx_executor, _ytdlp_download_audio_sync, resolved_video_id, dest_path)
+    ok_pt = await loop.run_in_executor(_download_executor, _pytubefix_download_audio_sync, resolved_video_id, dest_path)
+    if ok_pt:
+        return
+
+    ok = await loop.run_in_executor(_download_executor, _ytdlp_download_audio_sync, resolved_video_id, dest_path)
     if ok:
         return
     if last_err is not None:
         raise last_err
-    raise RuntimeError(f"Could not extract audio stream for {resolved_video_id}")
+    raise RuntimeError(f"YouTube blocked server audio download for {resolved_video_id} on this host")
 
 
 def _job_to_dict(job: SiugJob) -> dict:
@@ -573,24 +938,40 @@ async def _run_separation_job(
     start_sec: float = 0.0,
     user: Optional[dict] = None,
 ) -> None:
-    """Execute download -> decode -> optional fast preview -> full MDX-Net separation -> disk cache."""
-    cache_dir = _track_cache_dir(job.track_key)
-    cache_dir.mkdir(parents=True, exist_ok=True)
-    src_file = cache_dir / "source.audio"
+    """Execute download -> decode -> optional fast preview -> full AI/Spectral separation -> disk cache."""
+    src_file: Optional[Path] = None
+    pcm_file: Optional[Path] = None
 
     try:
+        cache_dir = _track_cache_dir(job.track_key)
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        src_file = cache_dir / "source.audio"
+        pcm_file = cache_dir / "source.pcm"
+
+        engine = _select_siug_engine()
+        job.model = "UVR-MDX-NET-Inst_HQ_4" if engine == "onnx" else "Wave-Spectral-AI-v1"
         job.status = "processing"
         job.phase = "downloading"
-        job.progress = 5
+        job.progress = 6
         job.updated_at = time.time()
 
-        model_path = await _ensure_model_present()
+        model_path: Optional[Path] = None
+        if engine == "onnx":
+            model_path = await _ensure_model_present()
+            job.progress = 8
+            job.updated_at = time.time()
+
+        def _dl_prog(pct: int):
+            job.progress = max(job.progress, 6 + int(pct * 0.06))
+            job.updated_at = time.time()
+
         await _resolve_and_download_source(
             track_id=job.track_id,
             title=title,
             artist=artist,
             user=user,
             dest_path=src_file,
+            progress_cb=_dl_prog,
         )
 
         job.phase = "separating"
@@ -600,43 +981,88 @@ async def _run_separation_job(
         loop = asyncio.get_running_loop()
 
         def _worker():
-            mix = _decode_audio_to_stereo_f32(src_file)
-            dur = mix.shape[1] / float(SAMPLE_RATE)
-            job.duration = dur
-            sess = _get_onnx_session(model_path)
+            if engine == "spectral":
+                dur = _probe_audio_duration_sec(src_file)
+                job.duration = dur
+                total_samples = int(round(dur * SAMPLE_RATE))
 
-            # Stage 1: Fast preview window (~36s around current playback position) for long songs
-            if dur > PREVIEW_MIN_DURATION_SEC:
-                p_start = max(0.0, min(max(0.0, dur - PREVIEW_WINDOW_SEC), float(start_sec) - 2.0))
-                p_end = min(dur, p_start + PREVIEW_WINDOW_SEC)
-                s_idx = int(p_start * SAMPLE_RATE)
-                e_idx = int(p_end * SAMPLE_RATE)
-                preview_mix = mix[:, s_idx:e_idx]
-                if preview_mix.shape[1] > SAMPLE_RATE * 4:
-                    def _preview_prog(pct: int):
-                        job.progress = 12 + int(pct * 0.25)
+                if dur > PREVIEW_MIN_DURATION_SEC:
+                    p_start = max(0.0, min(max(0.0, dur - PREVIEW_WINDOW_SEC), float(start_sec) - 2.0))
+                    p_end = min(dur, p_start + PREVIEW_WINDOW_SEC)
+                    s_idx = int(p_start * SAMPLE_RATE)
+                    e_idx = min(total_samples, int(p_end * SAMPLE_RATE))
+                    if (e_idx - s_idx) > SAMPLE_RATE * 4:
+                        def _preview_prog(pct: int):
+                            job.progress = 12 + int(pct * 0.25)
+                            job.updated_at = time.time()
+
+                        _spectral_separate_pcm_file(
+                            pcm_file,
+                            cache_dir / "preview_inst.m4a",
+                            cache_dir / "preview_vocals.m4a",
+                            start_sample=s_idx,
+                            end_sample=e_idx,
+                            progress_cb=_preview_prog,
+                        )
+                        job.preview_start = p_start
+                        job.preview_end = p_end
+                        job.phase = "preview"
+                        job.progress = 38
                         job.updated_at = time.time()
 
-                    p_inst, p_voc = _mdx_separate_array(preview_mix, sess, progress_cb=_preview_prog)
-                    _encode_stem_m4a(p_inst, cache_dir / "preview_inst.m4a")
-                    _encode_stem_m4a(p_voc, cache_dir / "preview_vocals.m4a")
-                    job.preview_start = p_start
-                    job.preview_end = p_end
-                    job.phase = "preview"
-                    job.progress = 38
+                base_prog = 38 if job.phase == "preview" else 15
+                span_prog = 97 - base_prog
+
+                def _full_prog(pct: int):
+                    job.progress = base_prog + int((pct / 100.0) * span_prog)
                     job.updated_at = time.time()
 
-            # Stage 2: Full-track studio separation
-            base_prog = 38 if job.phase == "preview" else 15
-            span_prog = 97 - base_prog
+                _spectral_separate_pcm_file(
+                    pcm_file,
+                    cache_dir / "inst.m4a",
+                    cache_dir / "vocals.m4a",
+                    start_sample=0,
+                    end_sample=total_samples,
+                    progress_cb=_full_prog,
+                )
+            else:
+                mix = _decode_audio_to_stereo_f32(src_file)
+                dur = mix.shape[1] / float(SAMPLE_RATE)
+                job.duration = dur
+                sess = _get_onnx_session(model_path)
 
-            def _full_prog(pct: int):
-                job.progress = base_prog + int((pct / 100.0) * span_prog)
-                job.updated_at = time.time()
+                # Stage 1: Fast preview window (~36s around current playback position) for long songs
+                if dur > PREVIEW_MIN_DURATION_SEC:
+                    p_start = max(0.0, min(max(0.0, dur - PREVIEW_WINDOW_SEC), float(start_sec) - 2.0))
+                    p_end = min(dur, p_start + PREVIEW_WINDOW_SEC)
+                    s_idx = int(p_start * SAMPLE_RATE)
+                    e_idx = int(p_end * SAMPLE_RATE)
+                    preview_mix = mix[:, s_idx:e_idx]
+                    if preview_mix.shape[1] > SAMPLE_RATE * 4:
+                        def _preview_prog(pct: int):
+                            job.progress = 12 + int(pct * 0.25)
+                            job.updated_at = time.time()
 
-            inst, vocals = _mdx_separate_array(mix, sess, progress_cb=_full_prog)
-            _encode_stem_m4a(inst, cache_dir / "inst.m4a")
-            _encode_stem_m4a(vocals, cache_dir / "vocals.m4a")
+                        p_inst, p_voc = _mdx_separate_array(preview_mix, sess, progress_cb=_preview_prog)
+                        _encode_stem_m4a(p_inst, cache_dir / "preview_inst.m4a")
+                        _encode_stem_m4a(p_voc, cache_dir / "preview_vocals.m4a")
+                        job.preview_start = p_start
+                        job.preview_end = p_end
+                        job.phase = "preview"
+                        job.progress = 38
+                        job.updated_at = time.time()
+
+                # Stage 2: Full-track studio separation
+                base_prog = 38 if job.phase == "preview" else 15
+                span_prog = 97 - base_prog
+
+                def _full_prog(pct: int):
+                    job.progress = base_prog + int((pct / 100.0) * span_prog)
+                    job.updated_at = time.time()
+
+                inst, vocals = _mdx_separate_array(mix, sess, progress_cb=_full_prog)
+                _encode_stem_m4a(inst, cache_dir / "inst.m4a")
+                _encode_stem_m4a(vocals, cache_dir / "vocals.m4a")
 
             # Write metadata marker & prune cache
             meta = {
@@ -654,9 +1080,14 @@ async def _run_separation_job(
         job.phase = "ready"
         job.progress = 100
         job.updated_at = time.time()
-        logger.info(f"🎤 Siug AI stems ready for {job.track_id} ({job.duration:.1f}s)")
+        logger.info(f"🎤 Siug AI stems ready ({job.model}) for {job.track_id} ({job.duration:.1f}s)")
 
     except asyncio.CancelledError:
+        if job.status in ("queued", "processing"):
+            job.status = "error"
+            job.phase = "error"
+            job.error = "Siug separation cancelled"
+            job.updated_at = time.time()
         raise
     except Exception as exc:
         logger.error(f"Siug AI separation failed for {job.track_id}: {exc}")
@@ -665,11 +1096,12 @@ async def _run_separation_job(
         job.error = str(exc)
         job.updated_at = time.time()
     finally:
-        try:
-            if src_file.exists():
-                src_file.unlink()
-        except Exception:
-            pass
+        for tmp_f in (src_file, pcm_file):
+            try:
+                if tmp_f is not None and tmp_f.exists():
+                    tmp_f.unlink()
+            except Exception:
+                pass
 
 
 async def prepare_siug_stems(
@@ -715,9 +1147,26 @@ async def prepare_siug_stems(
 
         job = SiugJob(track_key=track_id, track_id=track_id)
         _jobs[track_id] = job
-        job.task = asyncio.create_task(
+        task = asyncio.create_task(
             _run_separation_job(job, title=title, artist=artist, start_sec=start_sec, user=user)
         )
+
+        def _on_job_done(t: asyncio.Task) -> None:
+            if t.cancelled():
+                if job.status in ("queued", "processing"):
+                    job.status = "error"
+                    job.phase = "error"
+                    job.error = "Siug separation cancelled"
+                return
+            exc = t.exception()
+            if exc is not None and job.status != "error":
+                logger.error(f"Unhandled Siug separation error for {job.track_id}: {exc}")
+                job.status = "error"
+                job.phase = "error"
+                job.error = str(exc)
+
+        task.add_done_callback(_on_job_done)
+        job.task = task
         return _job_to_dict(job)
 
 
@@ -767,8 +1216,8 @@ async def save_uploaded_audio_for_siug(raw_bytes: bytes) -> str:
         raise ValueError("Uploaded audio must be non-empty and under 80 MB")
     digest = hashlib.sha256(raw_bytes).hexdigest()[:16]
     upload_id = f"upload_{digest}"
-    UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
-    dest = UPLOADS_DIR / f"{upload_id}.audio"
+    uploads_dir = _get_writable_uploads_dir()
+    dest = uploads_dir / f"{upload_id}.audio"
     if not dest.exists():
         dest.write_bytes(raw_bytes)
     return upload_id

@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, patch
 from fastapi.testclient import TestClient
 
 from app.main import app
+from app.utils.security import get_current_user
 from app.services.cast_service import (
     GoogleCastClient,
     _encode_dns_name,
@@ -60,13 +61,20 @@ class TestCastAndConnect(unittest.TestCase):
         self.assertEqual(records["addrs"]["googletv3904.local"], "192.168.1.42")
 
     def test_cast_info_and_tv_route(self):
-        """Verify /api/cast/info, /tv receiver page, and CORS OPTIONS on /api/stream/{id}."""
+        """Verify /api/cast/info (auth), /tv receiver page, and CORS OPTIONS on /api/stream/{id}."""
         with TestClient(app) as client:
-            info_res = client.get("/api/cast/info")
-            self.assertEqual(info_res.status_code, 200)
-            info = info_res.json()
-            self.assertIn("lan_ip", info)
-            self.assertIn("stream_origin", info)
+            unauth_info = client.get("/api/cast/info")
+            self.assertEqual(unauth_info.status_code, 401)
+
+            app.dependency_overrides[get_current_user] = lambda: {"_id": "507f1f77bcf86cd799439011", "username": "alice"}
+            try:
+                info_res = client.get("/api/cast/info")
+                self.assertEqual(info_res.status_code, 200)
+                info = info_res.json()
+                self.assertIn("lan_ip", info)
+                self.assertIn("stream_origin", info)
+            finally:
+                app.dependency_overrides.pop(get_current_user, None)
 
             tv_res = client.get("/tv")
             self.assertEqual(tv_res.status_code, 200)
@@ -77,7 +85,7 @@ class TestCastAndConnect(unittest.TestCase):
             self.assertEqual(opt_res.headers.get("access-control-allow-origin"), "*")
 
     def test_cast_devices_endpoint_merges_discovered_and_connect(self):
-        """Verify /api/cast/devices returns discovered Cast devices cleanly."""
+        """Verify /api/cast/devices requires auth and returns discovered Cast devices cleanly."""
         mock_lan = [
             {
                 "id": "gcast:abc12345",
@@ -94,15 +102,20 @@ class TestCastAndConnect(unittest.TestCase):
         ]
         with patch("app.routes.cast.discover_lan_devices", new=AsyncMock(return_value=mock_lan)):
             with TestClient(app) as client:
-                res = client.get("/api/cast/devices")
-                self.assertEqual(res.status_code, 200)
-                data = res.json()
-                self.assertGreaterEqual(data.get("total", 0), 1)
-                names = [d["name"] for d in data["devices"]]
-                self.assertIn("GoogleTV3904", names)
+                self.assertEqual(client.get("/api/cast/devices").status_code, 401)
+                app.dependency_overrides[get_current_user] = lambda: {"_id": "507f1f77bcf86cd799439011", "username": "alice"}
+                try:
+                    res = client.get("/api/cast/devices")
+                    self.assertEqual(res.status_code, 200)
+                    data = res.json()
+                    self.assertGreaterEqual(data.get("total", 0), 1)
+                    names = [d["name"] for d in data["devices"]]
+                    self.assertIn("GoogleTV3904", names)
+                finally:
+                    app.dependency_overrides.pop(get_current_user, None)
 
     def test_wave_connect_websocket_pairing_and_command_handoff(self):
-        """Verify TV receiver registration, 4-digit code lookup, and remote playback handoff."""
+        """Verify TV receiver registration, auth-guarded lookup/command handoff, and receiver command block."""
         with TestClient(app) as client:
             with client.websocket_connect("/api/cast/ws?device_id=tv-test-1&name=Living%20Room%20TV&device_type=tv&role=receiver&room=testroom") as tv_ws:
                 reg_msg = tv_ws.receive_json()
@@ -110,31 +123,50 @@ class TestCastAndConnect(unittest.TestCase):
                 pair_code = reg_msg["device"]["pair_code"]
                 self.assertTrue(pair_code.isdigit())
 
-                # Verify /api/cast/pair/{code} resolves the TV
-                pair_res = client.get(f"/api/cast/pair/{pair_code}")
-                self.assertEqual(pair_res.status_code, 200)
-                self.assertEqual(pair_res.json()["device"]["id"], "tv-test-1")
+                # Passive TV receiver cannot send commands to other devices
+                tv_ws.send_json({"type": "command", "target_device_id": "tv-test-1", "command": "pause"})
+                err_msg = tv_ws.receive_json()
+                self.assertEqual(err_msg["type"], "error")
 
-                # Verify REST command forwards play_track to the TV WebSocket
-                cmd_res = client.post(
-                    "/api/cast/command",
-                    json={
-                        "device_id": "tv-test-1",
-                        "protocol": "wave_connect",
-                        "command": "play_track",
-                        "payload": {
-                            "track": {"video_id": "abc123", "title": "Veezha Veera", "artist": "Sai Abhyankkar"},
-                            "position": 25,
-                        },
-                    },
+                # Unauthenticated /api/cast/pair and /api/cast/command are rejected
+                self.assertEqual(client.get(f"/api/cast/pair/{pair_code}").status_code, 401)
+                self.assertEqual(
+                    client.post(
+                        "/api/cast/command",
+                        json={"device_id": "tv-test-1", "protocol": "wave_connect", "command": "pause"},
+                    ).status_code,
+                    401,
                 )
-                self.assertEqual(cmd_res.status_code, 200)
 
-                forwarded = tv_ws.receive_json()
-                self.assertEqual(forwarded["type"], "command")
-                self.assertEqual(forwarded["command"], "play_track")
-                self.assertEqual(forwarded["payload"]["track"]["video_id"], "abc123")
-                self.assertEqual(forwarded["payload"]["position"], 25)
+                app.dependency_overrides[get_current_user] = lambda: {"_id": "507f1f77bcf86cd799439011", "username": "alice"}
+                try:
+                    # Verify /api/cast/pair/{code} resolves the TV when authenticated
+                    pair_res = client.get(f"/api/cast/pair/{pair_code}")
+                    self.assertEqual(pair_res.status_code, 200)
+                    self.assertEqual(pair_res.json()["device"]["id"], "tv-test-1")
+
+                    # Verify REST command forwards play_track to the TV WebSocket
+                    cmd_res = client.post(
+                        "/api/cast/command",
+                        json={
+                            "device_id": "tv-test-1",
+                            "protocol": "wave_connect",
+                            "command": "play_track",
+                            "payload": {
+                                "track": {"video_id": "abc123", "title": "Veezha Veera", "artist": "Sai Abhyankkar"},
+                                "position": 25,
+                            },
+                        },
+                    )
+                    self.assertEqual(cmd_res.status_code, 200)
+
+                    forwarded = tv_ws.receive_json()
+                    self.assertEqual(forwarded["type"], "command")
+                    self.assertEqual(forwarded["command"], "play_track")
+                    self.assertEqual(forwarded["payload"]["track"]["video_id"], "abc123")
+                    self.assertEqual(forwarded["payload"]["position"], 25)
+                finally:
+                    app.dependency_overrides.pop(get_current_user, None)
 
     def test_frontend_cast_ui_elements_present(self):
         """Verify Connect drawer, TV receiver assets, and CastManager wiring exist."""

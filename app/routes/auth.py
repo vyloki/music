@@ -3,7 +3,8 @@ Wave - Authentication Routes
 User registration, login, token refresh, and profile management.
 """
 
-from fastapi import APIRouter, Depends, HTTPException, status, Body
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status, Body
+from fastapi.security import HTTPAuthorizationCredentials
 from typing import Optional, Dict, Any
 from app.database import get_db
 from app.models.user import (
@@ -16,6 +17,8 @@ from app.models.user import (
     MessageResponse,
 )
 from app.utils.security import (
+    ACCESS_COOKIE_NAME,
+    REFRESH_COOKIE_NAME,
     hash_password,
     verify_password,
     hash_password_async,
@@ -23,7 +26,12 @@ from app.utils.security import (
     create_access_token,
     create_refresh_token,
     decode_token,
+    enforce_rate_limit,
+    get_client_ip,
     get_current_user,
+    is_token_revoked,
+    revoke_token,
+    security_scheme,
     validate_safe_id,
 )
 from app.services.youtube_service import get_video_info
@@ -108,21 +116,63 @@ def user_to_response(user: dict) -> UserResponse:
     )
 
 
+def _is_https_request(request: Request) -> bool:
+    forwarded_proto = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip().lower()
+    if forwarded_proto:
+        return forwarded_proto == "https"
+    return request.url.scheme == "https"
+
+
+def _set_auth_cookies(response: Response, request: Request, access_token: str, refresh_token: str) -> None:
+    is_secure = _is_https_request(request)
+    response.set_cookie(
+        key=ACCESS_COOKIE_NAME,
+        value=access_token,
+        httponly=True,
+        samesite="lax",
+        secure=is_secure,
+        max_age=settings.jwt_access_token_expire_minutes * 60,
+        path="/",
+    )
+    response.set_cookie(
+        key=REFRESH_COOKIE_NAME,
+        value=refresh_token,
+        httponly=True,
+        samesite="lax",
+        secure=is_secure,
+        max_age=settings.jwt_refresh_token_expire_days * 86400,
+        path="/api/auth",
+    )
+
+
+def _clear_auth_cookies(response: Response, request: Request) -> None:
+    is_secure = _is_https_request(request)
+    response.delete_cookie(key=ACCESS_COOKIE_NAME, path="/", samesite="lax", secure=is_secure)
+    response.delete_cookie(key=REFRESH_COOKIE_NAME, path="/api/auth", samesite="lax", secure=is_secure)
+
+
 @router.post(
     "/register",
     response_model=TokenResponse,
     status_code=status.HTTP_201_CREATED,
     summary="Register a new user"
 )
-async def register(data: UserRegister, db=Depends(get_db)):
+async def register(data: UserRegister, request: Request, response: Response, db=Depends(get_db)):
     """
     Register a new user account.
 
     - Validates email uniqueness
     - Validates username uniqueness
     - Hashes password with bcrypt
-    - Returns JWT access + refresh tokens
+    - Returns JWT access + refresh tokens and sets HttpOnly session cookies
     """
+    enforce_rate_limit(
+        "auth_register",
+        get_client_ip(request),
+        limit=5,
+        window_seconds=60.0,
+        detail="Too many registration attempts. Please try again in a minute.",
+    )
     if db is None:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -188,11 +238,13 @@ async def register(data: UserRegister, db=Depends(get_db)):
     user_id = str(result.inserted_id)
     access_token = create_access_token(user_id, data.username)
     refresh_token = create_refresh_token(user_id)
+    _set_auth_cookies(response, request, access_token, refresh_token)
 
     return TokenResponse(
         access_token=access_token,
         refresh_token=refresh_token,
         expires_in=settings.jwt_access_token_expire_minutes * 60,
+        cookie_auth=True,
         user=user_to_response(user_doc),
     )
 
@@ -202,11 +254,26 @@ async def register(data: UserRegister, db=Depends(get_db)):
     response_model=TokenResponse,
     summary="Login with email and password"
 )
-async def login(data: UserLogin, db=Depends(get_db)):
+async def login(data: UserLogin, request: Request, response: Response, db=Depends(get_db)):
     """
     Authenticate a user with email and password.
-    Returns JWT access + refresh tokens on success.
+    Returns JWT access + refresh tokens on success and sets HttpOnly session cookies.
     """
+    client_ip = get_client_ip(request)
+    enforce_rate_limit(
+        "auth_login_ip",
+        client_ip,
+        limit=30,
+        window_seconds=60.0,
+        detail="Too many login attempts. Please try again in a minute.",
+    )
+    enforce_rate_limit(
+        "auth_login_acct",
+        f"{client_ip}:{data.email.strip().lower()}",
+        limit=10,
+        window_seconds=60.0,
+        detail="Too many login attempts for this account. Please wait a minute.",
+    )
     if db is None:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -236,11 +303,13 @@ async def login(data: UserLogin, db=Depends(get_db)):
     user_id = str(user["_id"])
     access_token = create_access_token(user_id, user["username"])
     refresh_token = create_refresh_token(user_id)
+    _set_auth_cookies(response, request, access_token, refresh_token)
 
     return TokenResponse(
         access_token=access_token,
         refresh_token=refresh_token,
         expires_in=settings.jwt_access_token_expire_minutes * 60,
+        cookie_auth=True,
         user=user_to_response(user),
     )
 
@@ -250,9 +319,14 @@ async def login(data: UserLogin, db=Depends(get_db)):
     response_model=TokenResponse,
     summary="Refresh an expired access token"
 )
-async def refresh_token(data: RefreshTokenRequest, db=Depends(get_db)):
+async def refresh_token(
+    request: Request,
+    response: Response,
+    data: Optional[RefreshTokenRequest] = Body(default=None),
+    db=Depends(get_db),
+):
     """
-    Use a valid refresh token to get a new access token.
+    Use a valid refresh token (from body or HttpOnly cookie) to get a new access token.
     Rotates the refresh token and invalidates the previous one.
     """
     if db is None:
@@ -261,8 +335,15 @@ async def refresh_token(data: RefreshTokenRequest, db=Depends(get_db)):
             detail="Database service unavailable",
         )
 
+    raw_refresh = (data.refresh_token if data and data.refresh_token else None) or request.cookies.get(REFRESH_COOKIE_NAME)
+    if not raw_refresh:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Refresh token required",
+        )
+
     # Decode the refresh token
-    payload = decode_token(data.refresh_token)
+    payload = decode_token(raw_refresh)
 
     if payload.get("type") != "refresh":
         raise HTTPException(
@@ -278,13 +359,11 @@ async def refresh_token(data: RefreshTokenRequest, db=Depends(get_db)):
         )
 
     # Check if token was revoked
-    if db is not None:
-        revoked = await db.revoked_tokens.find_one({"token": data.refresh_token})
-        if revoked:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Refresh token has been revoked"
-            )
+    if await is_token_revoked(payload, raw_refresh, db=db):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Refresh token has been revoked"
+        )
 
     user = await db.users.find_one({"_id": ObjectId(user_id)})
     if not user:
@@ -294,15 +373,7 @@ async def refresh_token(data: RefreshTokenRequest, db=Depends(get_db)):
         )
 
     # Revoke old refresh token (Token rotation)
-    if db is not None:
-        try:
-            await db.revoked_tokens.insert_one({
-                "token": data.refresh_token,
-                "user_id": user_id,
-                "revoked_at": datetime.now(timezone.utc),
-            })
-        except Exception as e:
-            logger.debug(f"Revoke token note: {e}")
+    await revoke_token(raw_refresh, payload=payload, db=db)
 
     # Generate new tokens
     user = await ensure_user_pair_code(db, user)
@@ -311,11 +382,13 @@ async def refresh_token(data: RefreshTokenRequest, db=Depends(get_db)):
         user["username"]
     )
     new_refresh_token = create_refresh_token(str(user["_id"]))
+    _set_auth_cookies(response, request, new_access_token, new_refresh_token)
 
     return TokenResponse(
         access_token=new_access_token,
         refresh_token=new_refresh_token,
         expires_in=settings.jwt_access_token_expire_minutes * 60,
+        cookie_auth=True,
         user=user_to_response(user),
     )
 
@@ -323,27 +396,35 @@ async def refresh_token(data: RefreshTokenRequest, db=Depends(get_db)):
 @router.post(
     "/logout",
     response_model=MessageResponse,
-    summary="Sign out user and invalidate refresh token"
+    summary="Sign out user and invalidate access + refresh tokens"
 )
-async def logout(data: Optional[RefreshTokenRequest] = None, db=Depends(get_db)):
-    """Revoke refresh token on sign out."""
-    if data and data.refresh_token and db is not None:
+async def logout(
+    request: Request,
+    response: Response,
+    data: Optional[RefreshTokenRequest] = Body(default=None),
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(security_scheme),
+    db=Depends(get_db),
+):
+    """Revoke both active access and refresh tokens on sign out and clear HttpOnly cookies."""
+    raw_refresh = (data.refresh_token if data and data.refresh_token else None) or request.cookies.get(REFRESH_COOKIE_NAME)
+    if raw_refresh:
         try:
-            payload = decode_token(data.refresh_token)
+            payload = decode_token(raw_refresh)
             if payload.get("type") == "refresh":
-                await db.revoked_tokens.update_one(
-                    {"token": data.refresh_token},
-                    {
-                        "$set": {
-                            "token": data.refresh_token,
-                            "user_id": payload.get("sub"),
-                            "revoked_at": datetime.now(timezone.utc),
-                        }
-                    },
-                    upsert=True,
-                )
+                await revoke_token(raw_refresh, payload=payload, db=db)
         except Exception:
             pass
+
+    raw_access = (credentials.credentials if credentials and credentials.credentials else None) or request.cookies.get(ACCESS_COOKIE_NAME)
+    if raw_access:
+        try:
+            access_payload = decode_token(raw_access)
+            if access_payload.get("type") == "access":
+                await revoke_token(raw_access, payload=access_payload, db=db)
+        except Exception:
+            pass
+
+    _clear_auth_cookies(response, request)
     return MessageResponse(message="Successfully signed out")
 
 

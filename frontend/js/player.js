@@ -375,7 +375,7 @@ const Player = {
                 target.closest(
                     '.track-card, .track-row, .playlist-result-card, .extract-history-item, ' +
                     '#btn-play, #btn-lyrics-play, #btn-siug-play, #btn-mood-play-all, ' +
-                    '#btn-foryou-play-all, #btn-play-playlist, #btn-play-artist-all, .btn-primary-sm'
+                    '#btn-foryou-play-all, #btn-play-playlist, #btn-shuffle-playlist, #btn-play-artist-all, .btn-primary-sm'
                 )
             );
 
@@ -480,7 +480,7 @@ const Player = {
             return String(AppState.user.id);
         }
         try {
-            if (typeof localStorage !== 'undefined' && localStorage.getItem('wave_access_token')) {
+            if (typeof localStorage !== 'undefined' && (localStorage.getItem('wave_access_token') || localStorage.getItem('wave_session_active') === '1')) {
                 const rawUser = localStorage.getItem('wave_user');
                 if (rawUser) {
                     const parsed = JSON.parse(rawUser);
@@ -1614,13 +1614,25 @@ const Player = {
         };
         this.updateSiugStatusUI();
 
+        let lastProgressVal = 0;
+        let lastProgressAt = Date.now();
+        let pollErrors = 0;
+
         const applyStatusPayload = (data) => {
             if (!data || this._siugJobToken !== myToken || !this.siugEnabled) return;
             if ((this.currentTrack?.video_id || this.currentTrack?.id) !== trackId) return;
 
+            const nextPhase = data.phase || data.status || 'idle';
+            const nextProg = Number(data.progress || 0);
+            if (nextProg !== lastProgressVal || (nextPhase !== 'queued' && nextPhase !== 'preparing')) {
+                lastProgressVal = nextProg;
+                lastProgressAt = Date.now();
+            }
+
             this._siugState.resolvedTrackId = data.track_id || this._siugState.resolvedTrackId;
-            this._siugState.phase = data.phase || data.status;
-            this._siugState.progress = Number(data.progress || 0);
+            this._siugState.phase = nextPhase;
+            this._siugState.progress = nextProg;
+            this._siugState.error = data.error || null;
             this._siugState.previewStart = Number(data.preview_start || 0);
             this._siugState.previewEnd = Number(data.preview_end || 0);
             if (data.duration) this._siugState.trackDuration = Number(data.duration);
@@ -1639,8 +1651,13 @@ const Player = {
                 }
             }
 
-            if (data.phase === 'error') {
+            const stalledMs = Date.now() - lastProgressAt;
+            if (nextPhase === 'error' || (nextPhase === 'queued' && stalledMs > 20000) || (nextProg <= 5 && stalledMs > 45000)) {
                 this._clearSiugPolling();
+                if (nextPhase !== 'error') {
+                    this._siugState.phase = 'error';
+                    this._siugState.error = 'Server separation stalled';
+                }
             }
             this.updateSiugStatusUI();
         };
@@ -1658,11 +1675,18 @@ const Player = {
                 fd.append('file', fileBlob, track.title ? `${track.title}.audio` : 'local.audio');
                 fd.append('start_sec', String(curSec));
                 const headers = {};
-                if (typeof Auth !== 'undefined' && Auth.token) {
-                    headers['Authorization'] = `Bearer ${Auth.token}`;
+                const tok = (typeof Auth !== 'undefined')
+                    ? (typeof Auth.getAccessToken === 'function' ? Auth.getAccessToken() : Auth.token)
+                    : null;
+                if (tok) {
+                    headers['Authorization'] = `Bearer ${tok}`;
                 }
                 const resp = await fetch(`${apiBase}/api/siug/separate-upload`, { method: 'POST', body: fd, headers });
-                if (resp.ok) initialData = await resp.json();
+                if (resp.ok) {
+                    initialData = await resp.json();
+                } else {
+                    throw new Error(`HTTP ${resp.status}`);
+                }
             } else {
                 const meta = typeof getTrackMetadata === 'function' ? getTrackMetadata(track) : null;
                 const resp = await API.post(`/api/siug/prepare/${encodeURIComponent(trackId)}`, {
@@ -1676,7 +1700,7 @@ const Player = {
             if (this._siugJobToken !== myToken) return;
             if (initialData) {
                 applyStatusPayload(initialData);
-                if (initialData.phase === 'ready' || initialData.phase === 'error') return;
+                if (this._siugState.phase === 'ready' || this._siugState.phase === 'error') return;
             }
 
             const pollId = this._siugState.resolvedTrackId || trackId;
@@ -1687,11 +1711,27 @@ const Player = {
                 }
                 try {
                     const st = await API.get(`/api/siug/status/${encodeURIComponent(pollId)}`);
+                    pollErrors = 0;
                     applyStatusPayload(st);
-                } catch (e) {}
+                } catch (e) {
+                    pollErrors += 1;
+                    if (pollErrors >= 6) {
+                        this._clearSiugPolling();
+                        if (this._siugState) {
+                            this._siugState.phase = 'error';
+                            this._siugState.error = 'Lost connection to separation service';
+                            this.updateSiugStatusUI();
+                        }
+                    }
+                }
             }, 900);
         } catch (err) {
             console.debug('Siug AI preparation fallback to instant DSP:', err);
+            if (this._siugJobToken === myToken && this._siugState) {
+                this._siugState.phase = 'error';
+                this._siugState.error = err?.message || 'Preparation failed';
+                this.updateSiugStatusUI();
+            }
         }
     },
 
@@ -1762,7 +1802,9 @@ const Player = {
         if (this.activeEngine === 'musickit') {
             statusEl.textContent = isError ? 'Siug Instant DSP Active' : `Resolving Studio AI Karaoke${aiProgress || '...'}`;
         } else if (this.activeEngine === 'yt') {
-            statusEl.textContent = isError ? 'Siug Active (Stream fallback unavailable for this track)' : `Upgrading stream for Studio AI Karaoke${aiProgress || '...'}`;
+            statusEl.textContent = isError
+                ? 'Studio AI unavailable (host stream blocked by YouTube — upload audio or use local/provider track)'
+                : `Upgrading stream for Studio AI Karaoke${aiProgress || '...'}`;
         } else if (typeof AudioDSP !== 'undefined' && AudioDSP._monoFallback) {
             statusEl.textContent = `Siug Instant DSP (Formant Notch)${aiProgress}`;
         } else if (typeof AudioDSP !== 'undefined' && AudioDSP.siug?.deepIsolation) {
@@ -1882,11 +1924,14 @@ const Player = {
             return `${apiBase}/api/extract/stream/${track.video_id}`;
         }
         if (track.video_id && /^(sub_|jf_|plex_)/.test(track.video_id)) {
-            const st = track.stream_token || (typeof Providers !== 'undefined' ? (Providers._streamToken || '') : '');
-            if (!st) return '';
             const params = new URLSearchParams();
             if (this._supportsAlac) params.set('alac', '1');
-            params.set('st', st);
+            // Same-origin web playback relies on HttpOnly cookie; only attach ?st= for cross-origin/native playback
+            if (apiBase) {
+                const st = track.stream_token || (typeof Providers !== 'undefined' ? (Providers._streamToken || '') : '');
+                if (!st) return '';
+                params.set('st', st);
+            }
             const qs = params.toString();
             return `${apiBase}/api/stream/${track.video_id}${qs ? `?${qs}` : ''}`;
         }
@@ -1907,13 +1952,15 @@ const Player = {
         }
         const apiBase = (typeof API !== 'undefined' && API.baseUrl) ? API.baseUrl : '';
         if (track.video_id && /^(sub_|jf_|plex_)/.test(track.video_id)) {
-            let st = track.stream_token || '';
-            if (!st && typeof Providers !== 'undefined') {
-                st = await Providers.ensureStreamToken();
-            }
             const params = new URLSearchParams();
             if (this._supportsAlac) params.set('alac', '1');
-            if (st) params.set('st', st);
+            if (apiBase) {
+                let st = track.stream_token || '';
+                if (!st && typeof Providers !== 'undefined') {
+                    st = await Providers.ensureStreamToken();
+                }
+                if (st) params.set('st', st);
+            }
             const qs = params.toString();
             return `${apiBase}/api/stream/${track.video_id}${qs ? `?${qs}` : ''}`;
         }
@@ -2127,7 +2174,9 @@ const Player = {
             const meta = typeof getTrackMetadata === 'function' ? getTrackMetadata(track) : null;
             const rawArt = track.thumbnail || track.album_art || '/static/icons/icon-512.png';
             const artUrl = rawArt.startsWith('http') ? rawArt : `${window.location.origin}${rawArt.startsWith('/') ? '' : '/'}${rawArt}`;
-            const token = typeof localStorage !== 'undefined' ? (localStorage.getItem('wave_access_token') || '') : '';
+            const token = (typeof Auth !== 'undefined' && typeof Auth.getAccessToken === 'function')
+                ? Auth.getAccessToken()
+                : (typeof localStorage !== 'undefined' ? (localStorage.getItem('wave_access_token') || '') : '');
             window.WaveNativePlayer.setVolume((this.volume ?? 80) / 100);
             window.WaveNativePlayer.play({
                 videoId: trackId,

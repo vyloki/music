@@ -5,11 +5,41 @@
  */
 
 const Auth = {
+    _eventsBound: false,
+    _accessToken: null,
+
+    _isNativePlatform() {
+        return typeof window !== 'undefined' && (
+            window.Capacitor !== undefined ||
+            window.location?.protocol === 'capacitor:' ||
+            window.location?.protocol === 'ionic:'
+        );
+    },
+
+    _sanitizeUserForStorage(user) {
+        if (!user || typeof user !== 'object') return user;
+        const { email, ...safeUser } = user;
+        return safeUser;
+    },
+
+    getAccessToken() {
+        return this._accessToken || localStorage.getItem('wave_access_token') || '';
+    },
+
+    _hasStoredSessionMarker() {
+        return Boolean(
+            this._accessToken ||
+            localStorage.getItem('wave_access_token') ||
+            localStorage.getItem('wave_session_active') === '1'
+        );
+    },
+
     init() {
-        const token = localStorage.getItem('wave_access_token');
+        this.resetAuthModalView();
+        const hasSessionMarker = this._hasStoredSessionMarker();
         const userData = localStorage.getItem('wave_user');
 
-        if (token && userData) {
+        if (hasSessionMarker && userData) {
             try {
                 AppState.user = JSON.parse(userData);
                 AppState.isAuthenticated = true;
@@ -33,6 +63,71 @@ const Auth = {
         this.bindEvents();
     },
 
+    clearSensitiveInputs() {
+        if (typeof document === 'undefined') return;
+        for (const formId of ['login-form', 'register-form', 'provider-add-form']) {
+            const form = document.getElementById(formId);
+            if (form && typeof form.reset === 'function') {
+                form.reset();
+            }
+        }
+        for (const inputId of [
+            'login-email',
+            'login-password',
+            'register-username',
+            'register-email',
+            'register-password',
+            'provider-username-input',
+            'provider-secret-input',
+        ]) {
+            const el = document.getElementById(inputId);
+            if (el) {
+                el.value = '';
+                if (typeof el.defaultValue === 'string') {
+                    el.defaultValue = '';
+                }
+            }
+        }
+        for (const errId of ['login-error', 'register-error']) {
+            const errEl = document.getElementById(errId);
+            if (errEl) {
+                errEl.textContent = '';
+                errEl.classList?.add('hidden');
+            }
+        }
+    },
+
+    resetAuthModalView() {
+        this.clearSensitiveInputs();
+        if (typeof document === 'undefined') return;
+        document.getElementById('register-form')?.classList?.add('hidden');
+        document.getElementById('login-form')?.classList?.remove('hidden');
+    },
+
+    syncSessionView() {
+        this.clearSensitiveInputs();
+        let hasSessionMarker = false;
+        let userData = null;
+        try {
+            hasSessionMarker = this._hasStoredSessionMarker();
+            userData = localStorage.getItem('wave_user');
+        } catch (e) {}
+
+        if (hasSessionMarker && userData) {
+            try {
+                AppState.user = JSON.parse(userData);
+                AppState.isAuthenticated = true;
+                this.showApp();
+                this.updateUI();
+                return;
+            } catch (e) {}
+        }
+
+        AppState.user = null;
+        AppState.isAuthenticated = false;
+        this.showAuthModal();
+    },
+
     async refreshUserProfile() {
         if (!this.hasSession() || !AppState.user?.id) return;
         const targetUserId = String(AppState.user.id);
@@ -41,7 +136,7 @@ const Auth = {
             if (freshUser && freshUser.id && AppState.isAuthenticated && AppState.user?.id && String(AppState.user.id) === targetUserId) {
                 AppState.user = freshUser;
                 try {
-                    localStorage.setItem('wave_user', JSON.stringify(freshUser));
+                    localStorage.setItem('wave_user', JSON.stringify(this._sanitizeUserForStorage(freshUser)));
                 } catch (e) {}
                 this.updateUI();
                 if (typeof Lyrics !== 'undefined' && typeof Lyrics.syncWithCurrentUser === 'function') {
@@ -57,6 +152,9 @@ const Auth = {
     },
 
     bindEvents() {
+        if (this._eventsBound) return;
+        this._eventsBound = true;
+
         // Login form
         document.getElementById('login-form')?.addEventListener('submit', (e) => {
             e.preventDefault();
@@ -69,27 +167,46 @@ const Auth = {
             this.register();
         });
 
-        // Toggle between login/register
+        // Toggle between login/register (scrub sensitive inputs on every switch)
         document.getElementById('show-register')?.addEventListener('click', (e) => {
             e.preventDefault();
+            this.clearSensitiveInputs();
             document.getElementById('login-form')?.classList.add('hidden');
             document.getElementById('register-form')?.classList.remove('hidden');
-            document.getElementById('login-error')?.classList.add('hidden');
-            document.getElementById('register-error')?.classList.add('hidden');
         });
 
         document.getElementById('show-login')?.addEventListener('click', (e) => {
             e.preventDefault();
+            this.clearSensitiveInputs();
             document.getElementById('register-form')?.classList.add('hidden');
             document.getElementById('login-form')?.classList.remove('hidden');
-            document.getElementById('login-error')?.classList.add('hidden');
-            document.getElementById('register-error')?.classList.add('hidden');
         });
 
         // Logout
         document.getElementById('btn-logout')?.addEventListener('click', () => {
             this.logout();
         });
+
+        // Prevent credentials or stale auth screens from leaking across browser/trackpad back-forward navigation (bfcache)
+        if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+            window.addEventListener('pagehide', () => {
+                this.resetAuthModalView();
+                if (this.hasSession()) {
+                    document.getElementById('auth-overlay')?.classList?.add('hidden');
+                }
+            });
+            window.addEventListener('pageshow', () => {
+                this.syncSessionView();
+                if (typeof setTimeout === 'function') {
+                    setTimeout(() => this.clearSensitiveInputs(), 0);
+                }
+            });
+            window.addEventListener('storage', (e) => {
+                if (!e || e.key === 'wave_access_token' || e.key === 'wave_session_active' || e.key === 'wave_user' || e.key === null) {
+                    this.syncSessionView();
+                }
+            });
+        }
     },
 
     async login() {
@@ -109,6 +226,11 @@ const Auth = {
                 this.saveSession(data);
                 this.showApp();
                 this.updateUI();
+                if (typeof window !== 'undefined' && (window.location?.hash === '' || window.location?.hash === '#') && typeof history !== 'undefined' && typeof history.replaceState === 'function') {
+                    try {
+                        history.replaceState(null, '', '#home');
+                    } catch (e) {}
+                }
                 if (typeof resetRecentlyPlayedCache === 'function') {
                     resetRecentlyPlayedCache();
                 }
@@ -122,11 +244,20 @@ const Auth = {
                 showToast(`Welcome back, ${data.user.display_name || data.user.username}!`, 'success');
 
                 // Refresh library & home
+                try {
+                    localStorage.removeItem('wave_liked_tracks');
+                    localStorage.removeItem('wave_extract_history');
+                } catch (e) {}
                 if (typeof Library !== 'undefined') {
                     Library.loadPlaylistsNav(true);
-                    if (AppState.currentPage === 'library') {
+                    if (AppState.currentPage === 'playlists') {
+                        Library.renderPlaylistsPage(true);
+                    } else if (AppState.currentPage === 'library') {
                         Library.renderTabContent();
                     }
+                }
+                if (typeof Extract !== 'undefined' && typeof Extract.loadHistory === 'function') {
+                    Extract.loadHistory(true);
                 }
                 if (typeof loadHomeRecentlyPlayed === 'function') {
                     await loadHomeRecentlyPlayed(true);
@@ -176,6 +307,11 @@ const Auth = {
                 this.saveSession(data);
                 this.showApp();
                 this.updateUI();
+                if (typeof window !== 'undefined' && (window.location?.hash === '' || window.location?.hash === '#') && typeof history !== 'undefined' && typeof history.replaceState === 'function') {
+                    try {
+                        history.replaceState(null, '', '#home');
+                    } catch (e) {}
+                }
                 if (typeof resetRecentlyPlayedCache === 'function') {
                     resetRecentlyPlayedCache();
                 }
@@ -188,11 +324,20 @@ const Auth = {
                 }
                 showToast(`Welcome to Wave, ${data.user.display_name || data.user.username}!`, 'success');
 
+                try {
+                    localStorage.removeItem('wave_liked_tracks');
+                    localStorage.removeItem('wave_extract_history');
+                } catch (e) {}
                 if (typeof Library !== 'undefined') {
                     Library.loadPlaylistsNav(true);
-                    if (AppState.currentPage === 'library') {
+                    if (AppState.currentPage === 'playlists') {
+                        Library.renderPlaylistsPage(true);
+                    } else if (AppState.currentPage === 'library') {
                         Library.renderTabContent();
                     }
+                }
+                if (typeof Extract !== 'undefined' && typeof Extract.loadHistory === 'function') {
+                    Extract.loadHistory(true);
                 }
                 if (typeof loadHomeRecentlyPlayed === 'function') {
                     await loadHomeRecentlyPlayed(true);
@@ -221,9 +366,20 @@ const Auth = {
     },
 
     saveSession(data) {
-        localStorage.setItem('wave_access_token', data.access_token);
-        localStorage.setItem('wave_refresh_token', data.refresh_token);
-        localStorage.setItem('wave_user', JSON.stringify(data.user));
+        const useCookieAuth = Boolean(data.cookie_auth === true && !this._isNativePlatform());
+        if (useCookieAuth) {
+            // Keep token only in memory; HttpOnly cookies handle persistent browser auth
+            this._accessToken = data.access_token || null;
+            localStorage.removeItem('wave_access_token');
+            localStorage.removeItem('wave_refresh_token');
+            localStorage.setItem('wave_session_active', '1');
+        } else {
+            this._accessToken = data.access_token || null;
+            localStorage.setItem('wave_access_token', data.access_token);
+            localStorage.setItem('wave_refresh_token', data.refresh_token);
+            localStorage.removeItem('wave_session_active');
+        }
+        localStorage.setItem('wave_user', JSON.stringify(this._sanitizeUserForStorage(data.user)));
 
         AppState.user = data.user;
         AppState.isAuthenticated = true;
@@ -234,18 +390,22 @@ const Auth = {
         if (typeof PairManager !== 'undefined' && typeof PairManager.onAuthChanged === 'function') {
             PairManager.onAuthChanged(true);
         }
+        if (typeof CastManager !== 'undefined' && typeof CastManager.onAuthChanged === 'function') {
+            CastManager.onAuthChanged(true);
+        }
     },
 
     _refreshPromise: null,
 
     hasSession() {
-        return Boolean(AppState.isAuthenticated && localStorage.getItem('wave_access_token'));
+        return Boolean(AppState.isAuthenticated && this._hasStoredSessionMarker());
     },
 
     async refreshToken() {
         const refreshToken = localStorage.getItem('wave_refresh_token');
-        if (!refreshToken) {
-            if (AppState.isAuthenticated || localStorage.getItem('wave_access_token')) {
+        const hasCookieSession = localStorage.getItem('wave_session_active') === '1';
+        if (!refreshToken && !hasCookieSession) {
+            if (AppState.isAuthenticated || this._hasStoredSessionMarker()) {
                 this.logout();
             }
             return false;
@@ -257,10 +417,12 @@ const Auth = {
 
         this._refreshPromise = (async () => {
             try {
+                const creds = API.baseUrl ? 'include' : 'same-origin';
                 const response = await fetch(`${API.baseUrl || ''}/api/auth/refresh`, {
                     method: 'POST',
+                    credentials: creds,
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ refresh_token: refreshToken }),
+                    body: JSON.stringify(refreshToken ? { refresh_token: refreshToken } : {}),
                 });
 
                 if (response.ok) {
@@ -284,24 +446,59 @@ const Auth = {
 
     logout() {
         const refreshToken = localStorage.getItem('wave_refresh_token');
+        const hasCookieSession = localStorage.getItem('wave_session_active') === '1';
         const wasAuthenticated = Boolean(
-            AppState.isAuthenticated || refreshToken || localStorage.getItem('wave_access_token')
+            AppState.isAuthenticated || refreshToken || this._hasStoredSessionMarker()
         );
-        if (refreshToken) {
+        if (refreshToken || hasCookieSession || this._accessToken) {
+            const headers = (typeof API !== 'undefined' && typeof API.getHeaders === 'function')
+                ? API.getHeaders()
+                : { 'Content-Type': 'application/json' };
+            const creds = (typeof API !== 'undefined' && API.baseUrl) ? 'include' : 'same-origin';
             fetch(`${API.baseUrl || ''}/api/auth/logout`, {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ refresh_token: refreshToken }),
+                credentials: creds,
+                headers,
+                body: JSON.stringify(refreshToken ? { refresh_token: refreshToken } : {}),
             }).catch(() => {});
         }
 
+        this._accessToken = null;
         localStorage.removeItem('wave_access_token');
         localStorage.removeItem('wave_refresh_token');
+        localStorage.removeItem('wave_session_active');
         localStorage.removeItem('wave_user');
+        localStorage.removeItem('wave_liked_tracks');
+        localStorage.removeItem('wave_extract_history');
+        if (typeof sessionStorage !== 'undefined') {
+            try {
+                sessionStorage.removeItem('wave_last_search_query');
+                sessionStorage.removeItem('wave_last_search_results');
+                sessionStorage.removeItem('wave_active_page');
+                sessionStorage.removeItem('wave_pending_pair_scan');
+            } catch (e) {}
+        }
 
         AppState.user = null;
         AppState.isAuthenticated = false;
         this._hasSyncedHistory = false;
+
+        const nameEl = document.getElementById('user-display-name');
+        if (nameEl) nameEl.textContent = 'Guest';
+        const topAvatarCircleEl = document.querySelector('#top-user-avatar .user-avatar-circle');
+        if (topAvatarCircleEl && typeof document !== 'undefined' && typeof document.createElement === 'function') {
+            const initialSpan = document.createElement('span');
+            initialSpan.id = 'top-user-initial';
+            initialSpan.textContent = 'W';
+            topAvatarCircleEl.replaceChildren(initialSpan);
+        }
+
+        if (typeof Providers !== 'undefined') {
+            Providers.servers = [];
+            Providers.streamToken = '';
+            if (typeof Providers.closeModal === 'function') Providers.closeModal();
+            if (typeof Providers.renderProvidersList === 'function') Providers.renderProvidersList();
+        }
 
         if (typeof resetRecentlyPlayedCache === 'function') {
             resetRecentlyPlayedCache();
@@ -323,6 +520,33 @@ const Auth = {
             Library.likedTracks = [];
             Library.historyTracks = [];
             Library._playlistsCacheTime = 0;
+            Library.lastImportedPlaylist = null;
+            if (typeof Library.closeImportPlaylistDrawer === 'function') {
+                Library.closeImportPlaylistDrawer();
+            }
+            if (typeof Library.closePlaylistAddDrawer === 'function') {
+                Library.closePlaylistAddDrawer();
+            }
+            if (typeof Library.closePlaylistMoreMenu === 'function') {
+                Library.closePlaylistMoreMenu();
+            }
+            if (typeof Library.renderPlaylistsGrid === 'function') {
+                Library.renderPlaylistsGrid(document.getElementById('playlists-page-content'));
+            }
+        }
+        if (typeof Extract !== 'undefined') {
+            Extract._historyRequestSeq += 1;
+            Extract._isLoadingHistory = false;
+            Extract._historyCache = [];
+            Extract.currentExtractedTrack = null;
+            const extractResult = document.getElementById('extract-result');
+            if (extractResult) {
+                extractResult.innerHTML = '';
+                extractResult.classList.add('hidden');
+            }
+            if (typeof Extract._renderHistoryList === 'function') {
+                Extract._renderHistoryList([]);
+            }
         }
 
         document.getElementById('profile-dropdown')?.classList.add('hidden');
@@ -334,6 +558,9 @@ const Auth = {
         }
         if (typeof PairManager !== 'undefined' && typeof PairManager.onAuthChanged === 'function') {
             PairManager.onAuthChanged(false);
+        }
+        if (typeof CastManager !== 'undefined' && typeof CastManager.onAuthChanged === 'function') {
+            CastManager.onAuthChanged(false);
         }
         if (typeof Player !== 'undefined' && typeof Player.resetSessionState === 'function') {
             Player.resetSessionState();
@@ -349,10 +576,12 @@ const Auth = {
     },
 
     showAuthModal() {
+        this.resetAuthModalView();
         document.getElementById('auth-overlay')?.classList.remove('hidden');
     },
 
     showApp() {
+        this.resetAuthModalView();
         document.getElementById('auth-overlay')?.classList.add('hidden');
     },
 

@@ -315,7 +315,10 @@ const Lyrics = {
             AppState.user.settings.lyrics_font = this.selectedFontId;
             AppState.user.settings.lyrics_favorite_fonts = [...this.favoriteFontIds];
             try {
-                localStorage.setItem('wave_user', JSON.stringify(AppState.user));
+                const safeUser = (typeof Auth !== 'undefined' && typeof Auth._sanitizeUserForStorage === 'function')
+                    ? Auth._sanitizeUserForStorage(AppState.user)
+                    : AppState.user;
+                localStorage.setItem('wave_user', JSON.stringify(safeUser));
             } catch (e) {}
 
             try {
@@ -323,7 +326,10 @@ const Lyrics = {
                 if (updatedUser && AppState?.user?.id && String(AppState.user.id) === targetUserId) {
                     AppState.user = updatedUser;
                     try {
-                        localStorage.setItem('wave_user', JSON.stringify(updatedUser));
+                        const safeUpdated = (typeof Auth !== 'undefined' && typeof Auth._sanitizeUserForStorage === 'function')
+                            ? Auth._sanitizeUserForStorage(updatedUser)
+                            : updatedUser;
+                        localStorage.setItem('wave_user', JSON.stringify(safeUpdated));
                     } catch (e) {}
                 }
             } catch (e) {

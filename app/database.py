@@ -86,6 +86,7 @@ class Database:
 
             # Revoked tokens (for logout / token rotation)
             ("revoked_tokens", "token", {"unique": True}),
+            ("revoked_tokens", "jti", {"sparse": True}),
             ("revoked_tokens", "revoked_at", {"expireAfterSeconds": 86400 * 30}),
 
             # TTL Caches: automatic pruning of expired entries
