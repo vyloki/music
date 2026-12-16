@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="en" xmlns="http://www.w3.org/1999/xhtml">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta http-equiv="X-UA-Compatible" content="IE=edge" />
+  <meta name="color-scheme" content="light dark" />
+  <meta name="supported-color-schemes" content="light dark" />
+  <title>{{ subject }}</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      supported-color-schemes: light dark;
+    }
+    body, table, td, a {
+      -webkit-text-size-adjust: 100%;
+      -ms-text-size-adjust: 100%;
+    }
+    table, td {
+      mso-table-lspace: 0pt;
+      mso-table-rspace: 0pt;
+    }
+    body {
+      margin: 0 !important;
+      padding: 0 !important;
+      width: 100% !important;
+      background-color: #fff9fc;
+      font-family: 'Plus Jakarta Sans', 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+      color: #1e0026;
+    }
+    @media only screen and (max-width: 600px) {
+      .wave-outer-pad {
+        padding: 20px 12px !important;
+      }
+      .wave-card-pad {
+        padding: 28px 22px 26px 22px !important;
+      }
+      .wave-otp-digits {
+        font-size: 30px !important;
+        letter-spacing: 8px !important;
+      }
+      .wave-h1 {
+        font-size: 21px !important;
+      }
+    }
+    @media (prefers-color-scheme: dark) {
+      body, .wave-bg {
+        background-color: #09060c !important;
+        background-image: radial-gradient(circle at 14% 12%, rgba(255, 46, 147, 0.16) 0%, transparent 45%), radial-gradient(circle at 86% 18%, rgba(139, 92, 246, 0.14) 0%, transparent 48%), linear-gradient(180deg, #09060c 0%, #130b1a 100%) !important;
+      }
+      .wave-card {
+        background-color: #170e22 !important;
+        border-color: rgba(255, 160, 215, 0.22) !important;
+        box-shadow: 0 20px 48px rgba(0, 0, 0, 0.55) !important;
+      }
+      .wave-h1, .wave-strong {
+        color: #ffffff !important;
+      }
+      .wave-text {
+        color: #d7c5e2 !important;
+      }
+      .wave-muted {
+        color: #9e86b0 !important;
+      }
+      .wave-otp-box {
+        background-color: #221333 !important;
+        background-image: linear-gradient(135deg, #241336 0%, #1b0f29 100%) !important;
+        border-color: rgba(255, 46, 147, 0.42) !important;
+      }
+      .wave-otp-digits {
+        color: #ff69b4 !important;
+      }
+      .wave-notice-box {
+        background-color: #1d112b !important;
+        border-color: rgba(255, 160, 215, 0.16) !important;
+      }
+      .wave-divider {
+        border-top-color: rgba(255, 160, 215, 0.16) !important;
+      }
+    }
+  </style>
+</head>
+<body style="margin: 0; padding: 0; background-color: #fff9fc;">
+  <!-- Inbox preheader snippet -->
+  <div style="display: none; font-size: 1px; line-height: 1px; max-height: 0px; max-width: 0px; opacity: 0; overflow: hidden; mso-hide: all;">
+    {{ preheader }}&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;
+  </div>
+
+  <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" class="wave-bg" style="background-color: #fff9fc; background-image: radial-gradient(circle at 12% 10%, rgba(255, 182, 217, 0.34) 0%, transparent 42%), radial-gradient(circle at 88% 16%, rgba(186, 230, 253, 0.32) 0%, transparent 45%), radial-gradient(circle at 76% 85%, rgba(233, 213, 255, 0.30) 0%, transparent 46%), linear-gradient(180deg, #fff9fc 0%, #fff3f8 100%);">
+    <tr>
+      <td align="center" class="wave-outer-pad" style="padding: 40px 18px;">
+        <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="max-width: 540px;">
+          <!-- Main Frosted Card -->
+          <tr>
+            <td class="wave-card" style="background-color: #ffffff; border: 1px solid #f5d0e3; border-radius: 28px; overflow: hidden; box-shadow: 0 18px 44px rgba(92, 18, 62, 0.10);">
+              <!-- Signature Slice Pink Accent Bar -->
+              <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%">
+                <tr>
+                  <td height="5" style="height: 5px; line-height: 5px; font-size: 0; background-color: #ff2e93; background-image: linear-gradient(90deg, #e11d89 0%, #ff2e93 55%, #ff69b4 100%);">&nbsp;</td>
+                </tr>
+              </table>
+
+              <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%">
+                <tr>
+                  <td class="wave-card-pad" style="padding: 36px 36px 32px 36px;">
+                    <!-- Brand Header -->
+                    <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="margin-bottom: 28px;">
+                      <tr>
+                        <td align="left" valign="middle">
+                          <table role="presentation" cellpadding="0" cellspacing="0" border="0">
+                            <tr>
+                              <td valign="middle" style="padding-right: 12px;">
+                                <div style="width: 38px; height: 38px; border-radius: 9999px; background-color: #ff2e93; background-image: linear-gradient(135deg, #e11d89 0%, #ff2e93 60%, #ff69b4 100%); color: #ffffff; font-size: 19px; font-weight: 800; line-height: 38px; text-align: center; font-family: 'Plus Jakarta Sans', 'Inter', Arial, sans-serif; box-shadow: 0 6px 16px rgba(225, 29, 137, 0.28);">
+                                  w
+                                </div>
+                              </td>
+                              <td valign="middle">
+                                <div style="font-size: 22px; font-weight: 800; letter-spacing: -0.03em; color: #e11d89; line-height: 1.1;">
+                                  wave
+                                </div>
+                                <div class="wave-muted" style="font-size: 11px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: #8c6d99; margin-top: 2px;">
+                                  Your personal music experience
+                                </div>
+                              </td>
+                            </tr>
+                          </table>
+                        </td>
+                      </tr>
+                    </table>
+
+                    {% block content %}{% endblock %}
+
+                    <!-- Footer -->
+                    <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="margin-top: 28px;">
+                      <tr>
+                        <td class="wave-divider" style="border-top: 1px solid #f5d8e7; padding-top: 20px;">
+                          <p class="wave-muted" style="margin: 0 0 6px 0; font-size: 12px; line-height: 1.6; color: #8c6d99;">
+                            Sent to <span class="wave-strong" style="color: #5c4368; font-weight: 600;">{{ recipient_email }}</span> by Wave Security.
+                          </p>
+                          <p class="wave-muted" style="margin: 0; font-size: 11px; line-height: 1.5; color: #9e84ab;">
+                            This is an automated message — please do not reply directly to this email.
+                          </p>
+                        </td>
+                      </tr>
+                    </table>
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+
+          <!-- Sub-card Copyright Line -->
+          <tr>
+            <td align="center" style="padding: 18px 12px 0 12px;">
+              <p class="wave-muted" style="margin: 0; font-size: 11px; color: #8c6d99; letter-spacing: 0.02em;">
+                &copy; {{ current_year }} Wave Music &bull; Lossless &amp; Synchronized Audio
+              </p>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>

@@ -405,7 +405,7 @@ Player.ensureYTBridge = () => {};
         self.assertNotIn("openArtistPage", track_info_block)
         self.assertNotIn("#player-artist", track_info_block)
 
-        update_ui_block = player_js.split("updateTrackUI(track) {")[1].split("if (this.elements.artImg")[0]
+        update_ui_block = player_js.split("updateTrackUI(track) {")[1].split("this._syncArtElementSrc(this.elements.artImg")[0]
         self.assertNotIn("searchForCategory", update_ui_block)
 
 

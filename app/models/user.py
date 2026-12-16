@@ -35,6 +35,34 @@ class UserRegister(BaseModel):
         max_length=50,
         description="Display name shown in the app"
     )
+    otp_code: Optional[str] = Field(
+        default=None,
+        pattern=r"^\d{6}$",
+        description="6-digit email confirmation code"
+    )
+
+
+class RegisterOtpVerifyRequest(BaseModel):
+    """Schema for verifying registration email OTP."""
+    email: EmailStr = Field(..., description="Registered email address")
+    otp_code: str = Field(..., pattern=r"^\d{6}$", description="6-digit OTP code")
+
+
+class ForgotPasswordRequest(BaseModel):
+    """Schema for requesting a password reset OTP."""
+    email: EmailStr = Field(..., description="Account email address")
+
+
+class ResetPasswordRequest(BaseModel):
+    """Schema for confirming a password reset with OTP."""
+    email: EmailStr = Field(..., description="Account email address")
+    otp_code: str = Field(..., pattern=r"^\d{6}$", description="6-digit reset OTP code")
+    new_password: str = Field(
+        ...,
+        min_length=6,
+        max_length=128,
+        description="New password (6-128 chars)"
+    )
 
 
 class UserLogin(BaseModel):
@@ -150,5 +178,14 @@ class RefreshTokenRequest(BaseModel):
 
 class MessageResponse(BaseModel):
     """Generic message response."""
+    message: str
+    success: bool = True
+
+
+class RegisterOtpResponse(BaseModel):
+    """Response returned when registration requires email OTP confirmation."""
+    otp_required: bool = True
+    email: str
+    expires_in_seconds: int
     message: str
     success: bool = True

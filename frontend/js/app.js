@@ -191,6 +191,20 @@ const API = {
     post(url, body, options = {}) { return this.request('POST', url, body, 0, options); },
     put(url, body, options = {}) { return this.request('PUT', url, body, 0, options); },
     delete(url, options = {}) { return this.request('DELETE', url, null, 0, options); },
+    trackEvent(event, detail = '', meta = null) {
+        try {
+            if (typeof fetch !== 'function' || !event) return;
+            const payload = { event: String(event).slice(0, 64), detail: String(detail || '').slice(0, 160) };
+            if (meta && typeof meta === 'object') payload.meta = meta;
+            fetch(`${this.baseUrl}/api/telemetry/event`, {
+                method: 'POST',
+                credentials: this.baseUrl ? 'include' : 'same-origin',
+                headers: this.getHeaders(),
+                body: JSON.stringify(payload),
+                keepalive: true,
+            }).catch(() => {});
+        } catch (e) {}
+    },
 };
 
 
@@ -583,13 +597,17 @@ async function openArtistPage(artistName, language = 'All', updateHash = true) {
 
                 // Bind Play All & Shuffle
                 document.getElementById('btn-play-artist-all').onclick = () => {
-                    Player.setQueue(data.tracks, 0);
+                    Player.setQueue(data.tracks, 0, {
+                    radioLanguageLock: (data.selected_language && data.selected_language !== 'All') ? data.selected_language : '',
+                });
                     Player.play(data.tracks[0]);
                 };
 
                 document.getElementById('btn-shuffle-artist').onclick = () => {
                     const randIdx = Math.floor(Math.random() * data.tracks.length);
-                    Player.setQueue(data.tracks, randIdx);
+                    Player.setQueue(data.tracks, randIdx, {
+                    radioLanguageLock: (data.selected_language && data.selected_language !== 'All') ? data.selected_language : '',
+                });
                     Player.shuffleEnabled = true;
                     Player.play(data.tracks[randIdx]);
                 };
@@ -681,17 +699,18 @@ function renderArtistTracks(tracks) {
             ${tracks.map((track, index) => {
                 const meta = typeof getTrackMetadata === 'function' ? getTrackMetadata(track) : { title: track.track_name || track.title, movie: '', language: '', artist: track.artist, subtitle: track.artist };
                 const sub = meta.movie ? (meta.language ? `${meta.movie} • ${meta.language}` : meta.movie) : (meta.language ? `${meta.artist} • ${meta.language}` : meta.artist);
-                return `
+                    const safeThumb = escapeHtml(getProfessionalTrackArtwork(track));
+                    return `
                 <div class="track-row"
                      role="button"
                      tabindex="0"
                      data-video-id="${track.video_id}"
                      onclick="playTrackFromArtist(${index})"
                      onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();playTrackFromArtist(${index});}">
-                    <div class="track-row-art">
-                        <img src="${escapeHtml(track.thumbnail || track.album_art || '')}"
+                    <div class="track-row-art${safeThumb ? '' : ' no-art'}">
+                        <img src="${safeThumb}"
                              alt="" loading="lazy" referrerpolicy="no-referrer"
-                             onerror="if(!this.dataset.fb && '${escapeHtml(track.video_id || '')}'.length===11){this.dataset.fb='1';this.src='https://i.ytimg.com/vi/${escapeHtml(track.video_id || '')}/hqdefault.jpg';}else{this.style.display='none';this.parentElement?.classList.add('no-art');}">
+                             onerror="this.style.display='none';this.parentElement?.classList.add('no-art');">
                     </div>
                     <div class="track-row-info">
                         <div class="track-row-title">${escapeHtml(meta.title)}</div>
@@ -719,7 +738,10 @@ function renderArtistTracks(tracks) {
 
 function playTrackFromArtist(index) {
     if (AppState.currentArtist?.tracks) {
-        Player.setQueue(AppState.currentArtist.tracks, index);
+        const lang = AppState.currentArtist?.selected_language;
+        Player.setQueue(AppState.currentArtist.tracks, index, {
+            radioLanguageLock: (lang && lang !== 'All') ? lang : '',
+        });
         Player.play(AppState.currentArtist.tracks[index]);
     }
 }
@@ -1023,13 +1045,14 @@ function addRecentlyPlayedOptimistic(track) {
     if (!track || !track.video_id) return;
     const scope = getRecentlyPlayedUserScope();
     const meta = typeof getTrackMetadata === 'function' ? getTrackMetadata(track) : null;
+    const cleanArt = getProfessionalTrackArtwork(track);
     const trackObj = {
         video_id: track.video_id,
         title: (meta?.title) || track.track_name || track.title || '',
         track_name: (meta?.title) || track.track_name || track.title || '',
         artist: (meta?.artist) || (/^unknown(\s+artist)?$/i.test(String(track.artist || '').trim()) ? '' : (track.artist || '')),
-        thumbnail: track.thumbnail || track.album_art || '',
-        album_art: track.thumbnail || track.album_art || '',
+        thumbnail: cleanArt,
+        album_art: cleanArt,
         duration: parseInt(track.duration, 10) || 0,
         movie: (meta?.movie) || track.movie || '',
         language: (meta?.language) || track.language || '',
@@ -1109,19 +1132,22 @@ async function loadHomeRecentlyPlayed(forceRefresh = false) {
                     return;
                 }
                 if (data && Array.isArray(data.history)) {
-                    tracks = data.history.map(h => ({
-                        video_id: h.video_id,
-                        title: h.title,
-                        track_name: h.title,
-                        artist: h.artist,
-                        thumbnail: h.thumbnail,
-                        album_art: h.thumbnail,
-                        duration: h.duration || 0,
-                        movie: h.movie || '',
-                        language: h.language || '',
-                        subtitle: h.subtitle || '',
-                        played_at: h.played_at || '',
-                    }));
+                    tracks = data.history.map(h => {
+                        const cleanArt = getProfessionalTrackArtwork(h);
+                        return {
+                            video_id: h.video_id,
+                            title: h.title,
+                            track_name: h.title,
+                            artist: h.artist,
+                            thumbnail: cleanArt,
+                            album_art: cleanArt,
+                            duration: h.duration || 0,
+                            movie: h.movie || '',
+                            language: h.language || '',
+                            subtitle: h.subtitle || '',
+                            played_at: h.played_at || '',
+                        };
+                    });
                     writeStoredRecentlyPlayed(tracks, scope);
                 }
             } catch (e) {
@@ -1416,10 +1442,20 @@ function getTrackMetadata(track) {
     }
 
     const uploader = fallbackArtist;
-    const query = AppState.lastSearchQuery || '';
+    const trackId = track.video_id || track.id || '';
+    const isFromActiveSearch = Boolean(
+        track &&
+        !track.isAutoPlaySuggested &&
+        !track.played_at &&
+        trackId &&
+        Array.isArray(AppState.searchResults) &&
+        AppState.searchResults.some(r => r && (r.video_id === trackId || r.id === trackId))
+    );
+    const query = isFromActiveSearch ? (AppState.lastSearchQuery || '') : '';
 
     // Detect language
     const combined = `${rawTitle} ${uploader} ${query}`.toLowerCase();
+    const ownCombined = `${rawTitle} ${uploader}`.toLowerCase();
     const langMap = {
         telugu: 'Telugu', tamil: 'Tamil', hindi: 'Hindi',
         malayalam: 'Malayalam', kannada: 'Kannada', punjabi: 'Punjabi',
@@ -1437,18 +1473,20 @@ function getTrackMetadata(track) {
         }
         if (!language) {
             const uplLower = uploader.toLowerCase();
-            if (/think music telugu|aditya music|mango music|lahari|saregama telugu|zee music telugu|madhura|t-series telugu/i.test(uplLower)) {
+            if (/think music telugu|aditya music|mango music|lahari|saregama telugu|zee music telugu|madhura|t-series telugu|devi sri prasad|thaman s|bheems ceciroleo|ram miriyala|rahul sipligunj|anurag kulkarni|kasarla shyam|ramajogayya sastry|anantha sriram/i.test(ownCombined)) {
                 language = 'Telugu';
-            } else if (/think music india|think music tamil|sun pictures|divo|u1 records|sony music south|saregama tamil|behindwoods|sony music tamil|zee music tamil|tips tamil/i.test(uplLower)) {
+            } else if (/think music india|think music tamil|sun pictures|divo|u1 records|sony music south|saregama tamil|behindwoods|sony music tamil|zee music tamil|tips tamil|yugabharathi|madhan karky|sai abhyankkar/i.test(ownCombined)) {
                 language = 'Tamil';
-            } else if (/t-series|zee music|yrf|sony music india|tips official|eros now|saregama music/i.test(uplLower)) {
+            } else if (/t-series|zee music|yrf|sony music india|tips official|eros now|saregama music|pritam|mithoon|sachin-jigar|vishal-shekhar|tanishk bagchi|jubin nautiyal|darshan raval|atif aslam|aditya rikhari|vishal mishra|anuv jain/i.test(ownCombined)) {
                 language = 'Hindi';
-            } else if (/muzik247|123musix|goodwill|saregama malayalam/i.test(uplLower)) {
+            } else if (/muzik247|123musix|goodwill|saregama malayalam|sushin shyam|dabzee/i.test(ownCombined)) {
                 language = 'Malayalam';
             } else if (/anand audio|jhankar|a2 music/i.test(uplLower)) {
                 language = 'Kannada';
-            } else if (/speed records|apna punjab|geet mp3/i.test(uplLower)) {
+            } else if (/speed records|apna punjab|geet mp3|diljit dosanjh|ap dhillon|karan aujla|guru randhawa/i.test(ownCombined)) {
                 language = 'Punjabi';
+            } else if (/\b(?:ed sheeran|taylor swift|charlie puth|dua lipa|the weeknd|bruno mars|justin bieber|billie eilish|shawn mendes|maroon 5|coldplay|imagine dragons|post malone|adele|drake|eminem|rihanna|katy perry|selena gomez|one direction|camila cabello|alan walker|avicii|david guetta|marshmello|ariana grande|harry styles|olivia rodrigo|sabrina carpenter|sam smith|lewis capaldi|onerepublic|the chainsmokers|miley cyrus|khalid|doja cat|vevo|atlantic records|republic records|columbia records|warner records)\b/i.test(ownCombined)) {
+                language = 'English';
             }
         }
     }
@@ -1578,6 +1616,54 @@ function getTrackMetadata(track) {
     };
 }
 
+function isYouTubeThumbnailUrl(url) {
+    if (!url || typeof url !== 'string') return false;
+    return /(?:^https?:)?\/\/(?:[^/]*\.)?(?:ytimg\.com|img\.youtube\.com|youtube\.com\/vi\/|youtu\.be)\b/i.test(url.trim());
+}
+
+function getProfessionalTrackArtwork(track) {
+    if (!track) return '';
+    if (track.isLocal) {
+        return track.artworkUrl || track.thumbnail || track.album_art || '';
+    }
+    const raw = String(track.thumbnail || track.album_art || '').trim();
+    if (raw && !isYouTubeThumbnailUrl(raw)) {
+        return raw;
+    }
+    const trackId = String(track.video_id || track.id || '').trim();
+    if (typeof Player !== 'undefined' && Player._lockedArtworkByTrack instanceof Map && trackId && Player._lockedArtworkByTrack.has(trackId)) {
+        const locked = Player._lockedArtworkByTrack.get(trackId);
+        if (locked && !isYouTubeThumbnailUrl(locked)) return locked;
+    }
+    if (typeof Player !== 'undefined' && Player._artworkCache instanceof Map && trackId && Player._artworkCache.has(trackId)) {
+        const cached = Player._artworkCache.get(trackId);
+        if (cached && !isYouTubeThumbnailUrl(cached)) return cached;
+    }
+    const meta = typeof getTrackMetadata === 'function' ? getTrackMetadata(track) : null;
+    const cleanTitle = (meta?.title || track.track_name || track.title || '').trim();
+    if (!cleanTitle || /^(?:playing\.{0,3}|liked\s+(?:song|audio)|unknown(?:\s+(?:song|track))?|song)$/i.test(cleanTitle)) {
+        return '';
+    }
+    const rawArtist = /^unknown(\s+artist)?$/i.test(String(track.artist || '').trim()) ? '' : (track.artist || '');
+    const artist = (meta?.artist || rawArtist).trim();
+    const movie = (meta?.movie || track.movie || '').trim();
+    const subtitle = (meta?.subtitle || track.subtitle || '').trim();
+    const apiBase = (typeof API !== 'undefined' && API.baseUrl) ? API.baseUrl : '';
+    const qs = [
+        ['title', cleanTitle],
+        ['artist', artist],
+        ['movie', movie],
+        ['subtitle', subtitle],
+        ['video_id', /^[a-zA-Z0-9_-]{11}$/.test(trackId) ? trackId : ''],
+    ]
+        .filter(([, v]) => Boolean(v))
+        .map(([k, v]) => `${k}=${encodeURIComponent(v)}`)
+        .join('&');
+    return `${apiBase}/api/search/artwork/image?${qs}`;
+}
+window.isYouTubeThumbnailUrl = isYouTubeThumbnailUrl;
+window.getProfessionalTrackArtwork = getProfessionalTrackArtwork;
+
 // Render a single song row
 function renderSongRow(track, globalIndex) {
     const meta = getTrackMetadata(track);
@@ -1601,11 +1687,11 @@ function renderSongRow(track, globalIndex) {
     `);
 
     const safeVid = escapeHtml(track.video_id || '');
-    const safeThumb = escapeHtml(track.thumbnail || track.album_art || (safeVid.length === 11 ? `https://i.ytimg.com/vi/${safeVid}/hqdefault.jpg` : ''));
+    const safeThumb = escapeHtml(getProfessionalTrackArtwork(track));
     return `
         <div class="track-row" role="button" tabindex="0" data-video-id="${safeVid}" data-search-index="${globalIndex}" onclick="playTrackFromResults(${globalIndex})" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();playTrackFromResults(${globalIndex});}">
             <div class="track-row-art${safeThumb ? '' : ' no-art'}">
-                <img src="${safeThumb}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="if(!this.dataset.fb && '${safeVid}'.length===11){this.dataset.fb='1';this.src='https://i.ytimg.com/vi/${safeVid}/hqdefault.jpg';}else{this.style.display='none';this.parentElement?.classList.add('no-art');}">
+                <img src="${safeThumb}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.style.display='none';this.parentElement?.classList.add('no-art');">
             </div>
             <div class="track-row-info">
                 <div class="track-row-title">${name}</div>
@@ -1644,7 +1730,7 @@ function renderPlaylistCard(track, globalIndex) {
     return `
         <div class="playlist-result-card">
             <div class="playlist-result-thumb">
-                <img src="${escapeHtml(track.thumbnail || '')}" alt="" loading="lazy" onerror="this.style.display='none';this.parentElement?.classList.add('no-art');">
+                <img src="${escapeHtml(getProfessionalTrackArtwork(track))}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.style.display='none';this.parentElement?.classList.add('no-art');">
                 <div class="playlist-result-overlay">
                     <span class="playlist-badge"><i data-lucide="list-music"></i> ${dur}</span>
                 </div>
@@ -1766,7 +1852,7 @@ function groupAlbums(songs, query) {
                 normMovie: normMovie,
                 language: lang,
                 isFallback: extracted.isFallback,
-                thumbnail: t.thumbnail || '',
+                thumbnail: getProfessionalTrackArtwork(t),
                 songs: [],
                 totalDuration: 0,
                 bestSearchIndex: typeof t._searchIndex === 'number' ? t._searchIndex : idx,
@@ -1777,9 +1863,9 @@ function groupAlbums(songs, query) {
         if (searchIdx < album.bestSearchIndex) {
             album.bestSearchIndex = searchIdx;
         }
-        // Prefer square YTMusic album artwork over 4:3 i.ytimg thumbnails
-        const thumb = t.thumbnail || t.album_art || '';
-        const isSquare = (u) => /yt3\.googleusercontent\.com|lh3\.googleusercontent\.com/i.test(u || '');
+        // Prefer official catalog or square album artwork (never YouTube thumbnails)
+        const thumb = getProfessionalTrackArtwork(t);
+        const isSquare = (u) => /mzstatic\.com|dzcdn\.net|yt3\.googleusercontent\.com|lh3\.googleusercontent\.com/i.test(u || '');
         if ((!album.thumbnail && thumb) || (!isSquare(album.thumbnail) && isSquare(thumb))) {
             album.thumbnail = thumb;
         }
@@ -1876,7 +1962,21 @@ function renderAlbumCards(albums) {
         const safeName = escapeHtml(album.albumName);
         const songCount = album.songs.length;
         const dur = formatDuration(album.totalDuration);
-        const tracklist = album.songs.map((t, si) => renderSongRow(t, t._searchIndex)).join('');
+        const tracklist = album.songs.map((t, si) => {
+            return renderSongRow(t, t._searchIndex)
+                .replace(
+                    `onclick="playTrackFromResults(${t._searchIndex})"`,
+                    `onclick="event.stopPropagation(); playAlbum(${ai}, ${si})"`
+                )
+                .replace(
+                    `playTrackFromResults(${t._searchIndex});`,
+                    `playAlbum(${ai}, ${si});`
+                )
+                .replace(
+                    `data-search-index="${t._searchIndex}"`,
+                    `data-search-index="${t._searchIndex}" data-album-index="${ai}" data-album-song-index="${si}"`
+                );
+        }).join('');
         return `
             <div class="album-card" id="album-card-${ai}">
                 <div class="album-card-header" onclick="toggleAlbum(${ai})">
@@ -1919,15 +2019,21 @@ function toggleAlbum(ai) {
     card?.classList.toggle('album-card-open', !isOpen);
 }
 
-function playAlbum(ai) {
+function playAlbum(ai, startIndex = 0) {
     const album = _currentAlbums[ai];
     if (!album || !album.songs.length) return;
+    const idx = Math.max(0, Math.min(startIndex, album.songs.length - 1));
     if (typeof Player !== 'undefined') {
-        Player.setQueue(album.songs, 0);
-        Player.play(album.songs[0]);
-        showToast(`Playing ${album.albumName}`, 'success');
+        Player.setQueue(album.songs, idx, {
+            radioLanguageLock: album.language || '',
+        });
+        Player.play(album.songs[idx]);
+        if (startIndex === 0) {
+            showToast(`Playing ${album.albumName}`, 'success');
+        }
     }
 }
+window.playTrackFromAlbum = playAlbum;
 
 
 function renderSearchResults(results, filter) {
@@ -2295,28 +2401,42 @@ function renderTrackCards(tracks, containerId) {
     }
 
     AppState.knownTracks = AppState.knownTracks || {};
+    AppState.sectionTracks = AppState.sectionTracks || {};
+    const SHELF_LANGUAGE_MAP = {
+        'telugu-scroll': 'Telugu',
+        'hindi-scroll': 'Hindi',
+        'english-scroll': 'English',
+    };
+    const shelfLanguage = SHELF_LANGUAGE_MAP[containerId] || '';
+    const safeContainerId = escapeHtml(containerId);
 
+    const normalizedShelfTracks = [];
     container.innerHTML = validTracks.map((track, i) => {
         const trackId = track.id || track.video_id;
         const name = escapeHtml(track.title || track.track_name || 'Song');
         const rawSub = [track.subtitle, track.artist, track.movie].find(v => v && !/^unknown(\s+artist)?$/i.test(String(v).trim())) || '';
         const sub = escapeHtml(rawSub);
-        const art = track.thumbnail || track.album_art || (trackId && !trackId.startsWith('ext_') ? `https://i.ytimg.com/vi/${trackId}/hqdefault.jpg` : '');
+        const art = getProfessionalTrackArtwork(track);
 
-        // Normalize in-memory track object so Player always has video_id and thumbnail
+        // Normalize in-memory track object so Player always has video_id and official artwork
         track.video_id = track.video_id || trackId;
         track.id = trackId;
         track.title = track.title || name;
         track.subtitle = track.subtitle || sub;
-        track.thumbnail = track.thumbnail || art;
+        track.thumbnail = art;
+        track.album_art = art;
+        if (shelfLanguage && !track.language) {
+            track.language = shelfLanguage;
+        }
 
         AppState.knownTracks[trackId] = track;
+        normalizedShelfTracks.push(track);
 
         return `
-            <div class="track-card" role="button" tabindex="0" onclick="playSingleTrack('${trackId}')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();playSingleTrack('${trackId}');}" title="${name}">
-                <div class="track-card-art">
-                    <img src="${art}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="if(!this.dataset.fb && /^[a-zA-Z0-9_-]{11}$/.test('${trackId}')){this.dataset.fb='1';this.src='https://i.ytimg.com/vi/${trackId}/hqdefault.jpg';if(AppState.knownTracks&&AppState.knownTracks['${trackId}']){AppState.knownTracks['${trackId}'].thumbnail=this.src;}}else{this.style.display='none';}">
-                    <div class="track-card-play" role="button" tabindex="0" aria-label="Play ${name}" onclick="event.stopPropagation(); playSingleTrack('${trackId}')" title="Play ${name}">
+            <div class="track-card" role="button" tabindex="0" onclick="playSingleTrack('${trackId}', null, '${safeContainerId}')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();playSingleTrack('${trackId}', null, '${safeContainerId}');}" title="${name}">
+                <div class="track-card-art${art ? '' : ' no-art'}">
+                    <img src="${escapeHtml(art)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.style.display='none';this.parentElement?.classList.add('no-art');">
+                    <div class="track-card-play" role="button" tabindex="0" aria-label="Play ${name}" onclick="event.stopPropagation(); playSingleTrack('${trackId}', null, '${safeContainerId}')" title="Play ${name}">
                         <i data-lucide="play"></i>
                     </div>
                 </div>
@@ -2328,6 +2448,7 @@ function renderTrackCards(tracks, containerId) {
         `;
     }).join('');
 
+    AppState.sectionTracks[containerId] = normalizedShelfTracks;
     safeCreateIcons({ nodes: [container] });
 }
 
@@ -2336,24 +2457,55 @@ function renderTrackCards(tracks, containerId) {
 // Playback Helpers from UI
 // ============================================
 
-function playSingleTrack(videoId, trackData = null) {
-    const feedTracks = AppState.homeFeed ? [
-        ...(AppState.homeFeed.trending || []),
-        ...(AppState.homeFeed.for_you || []),
-        ...(AppState.homeFeed.mood_mix || []),
-        ...(AppState.homeFeed.telugu || []),
-        ...(AppState.homeFeed.hindi || []),
-        ...(AppState.homeFeed.english || []),
-        ...(AppState.homeFeed.lofi || []),
-    ] : [];
+function playSingleTrack(videoId, trackData = null, sourceContext = null) {
+    const HOME_SHELF_KEYS = {
+        'for-you-scroll': 'for_you',
+        'trending-scroll': 'trending',
+        'telugu-scroll': 'telugu',
+        'hindi-scroll': 'hindi',
+        'english-scroll': 'english',
+        'lofi-scroll': 'lofi',
+    };
+    const SHELF_LANG_LOCK = {
+        'telugu-scroll': 'Telugu',
+        'hindi-scroll': 'Hindi',
+        'english-scroll': 'English',
+    };
 
-    const allKnown = [
-        ...(AppState.searchResults || []),
-        ...(AppState.currentArtist?.tracks || []),
-        ...(AppState.recentlyPlayed || []),
-        ...feedTracks,
-    ];
-    let track = trackData || AppState.knownTracks?.[videoId] || allKnown.find(t => (t.video_id === videoId || t.id === videoId));
+    const resolveShelfTracks = (ctx) => {
+        if (!ctx) return null;
+        if (Array.isArray(AppState.sectionTracks?.[ctx]) && AppState.sectionTracks[ctx].length > 0) {
+            return AppState.sectionTracks[ctx];
+        }
+        const feedKey = HOME_SHELF_KEYS[ctx];
+        if (feedKey && Array.isArray(AppState.homeFeed?.[feedKey]) && AppState.homeFeed[feedKey].length > 0) {
+            return AppState.homeFeed[feedKey];
+        }
+        return null;
+    };
+
+    // Determine exact shelf context without ever concatenating different language shelves together
+    let effectiveCtx = sourceContext;
+    if (!effectiveCtx && !trackData && AppState.homeFeed) {
+        for (const [ctxId, feedKey] of Object.entries(HOME_SHELF_KEYS)) {
+            const arr = AppState.homeFeed[feedKey] || [];
+            if (arr.some(t => t && (t.video_id === videoId || t.id === videoId))) {
+                effectiveCtx = ctxId;
+                break;
+            }
+        }
+    }
+
+    const shelfPool = (effectiveCtx && effectiveCtx !== 'recent-scroll' && effectiveCtx !== 'history')
+        ? resolveShelfTracks(effectiveCtx)
+        : null;
+
+    let track = trackData ||
+        (shelfPool || []).find(t => t && (t.video_id === videoId || t.id === videoId)) ||
+        AppState.knownTracks?.[videoId] ||
+        (AppState.recentlyPlayed || []).find(t => t && (t.video_id === videoId || t.id === videoId)) ||
+        (AppState.searchResults || []).find(t => t && (t.video_id === videoId || t.id === videoId));
+
     if (!track) {
         track = {
             video_id: videoId,
@@ -2361,39 +2513,64 @@ function playSingleTrack(videoId, trackData = null) {
             title: 'Playing...',
             artist: '',
             duration: 0,
-            thumbnail: `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
+            thumbnail: '',
+            album_art: '',
         };
     } else {
+        track = { ...track };
         track.video_id = track.video_id || track.id || videoId;
         track.id = track.id || track.video_id;
-        track.thumbnail = track.thumbnail || `https://i.ytimg.com/vi/${track.video_id}/hqdefault.jpg`;
+        const cleanArt = getProfessionalTrackArtwork(track);
+        track.thumbnail = cleanArt;
+        track.album_art = cleanArt;
+    }
+
+    const radioLanguageLock = SHELF_LANG_LOCK[effectiveCtx] || '';
+    if (radioLanguageLock && !track.language) {
+        track.language = radioLanguageLock;
     }
 
     const player = window.Player || (typeof Player !== 'undefined' ? Player : null);
     if (!player) {
         console.warn('Player engine initializing...');
-        setTimeout(() => playSingleTrack(videoId, trackData), 150);
+        setTimeout(() => playSingleTrack(videoId, trackData, sourceContext), 150);
         return;
     }
 
     let queueList = [track];
     let queueIdx = 0;
-    if (allKnown.length > 1) {
-        const seen = new Set();
+
+    // For Home carousels (e.g. Telugu Hits), queue ONLY songs from that exact carousel;
+    // for Recently Played / History, start fresh [track] so Smart Radio queues similar-vibe songs.
+    if (Array.isArray(shelfPool) && shelfPool.length > 0 && effectiveCtx !== 'recent-scroll' && effectiveCtx !== 'history') {
+        const seenIds = new Set();
+        const seenTitleKeys = new Set();
         const unique = [];
-        for (const t of allKnown) {
-            if (t && t.video_id && !seen.has(t.video_id)) {
-                seen.add(t.video_id);
-                unique.push(t);
+        for (const t of shelfPool) {
+            const vid = t && (t.video_id || t.id);
+            if (!vid || seenIds.has(vid)) continue;
+            if (radioLanguageLock) {
+                const tMeta = typeof getTrackMetadata === 'function' ? getTrackMetadata(t) : null;
+                const tLang = (t.language || tMeta?.language || '').trim().toLowerCase();
+                if (tLang && tLang !== radioLanguageLock.toLowerCase()) continue;
             }
+            const titleKey = (typeof player._normalizeSongIdentity === 'function')
+                ? player._normalizeSongIdentity(t)
+                : String(t.title || t.track_name || '').toLowerCase().trim();
+            if (titleKey && seenTitleKeys.has(titleKey) && vid !== videoId) continue;
+
+            seenIds.add(vid);
+            if (titleKey) seenTitleKeys.add(titleKey);
+            unique.push(radioLanguageLock && !t.language ? { ...t, language: radioLanguageLock } : { ...t });
         }
-        const foundIdx = unique.findIndex(t => t.video_id === videoId);
+        const foundIdx = unique.findIndex(t => (t.video_id || t.id) === videoId);
         if (foundIdx !== -1) {
             queueList = unique;
             queueIdx = foundIdx;
         }
     }
-    player.setQueue(queueList, queueIdx);
+
+    player.setQueue(queueList, queueIdx, { radioLanguageLock });
     player.play(track);
 }
 
@@ -2425,22 +2602,19 @@ function playTrackFromResults(index) {
         return;
     }
 
-    const clickedType = classifyTrack(track);
-    let queueTracks = AppState.searchResults || [];
-    let targetIndex = idx;
-    // If playing a song, queue only individual songs (exclude 30+ min playlists or movies)
-    if (clickedType === 'song') {
-        const songTracks = queueTracks.filter(t => classifyTrack(t) === 'song');
-        if (songTracks.length > 0) {
-            const newIdx = songTracks.findIndex(t => t.video_id === track.video_id);
-            if (newIdx !== -1) {
-                queueTracks = songTracks;
-                targetIndex = newIdx;
-            }
-        }
-    }
-    player.setQueue(queueTracks, targetIndex);
-    player.play(track);
+    // Playing a searched song starts with ONLY that track in queue so Smart Radio
+    // fills Up Next with similar-vibe songs instead of duplicate versions below it in search results.
+    const meta = typeof getTrackMetadata === 'function' ? getTrackMetadata(track) : null;
+    const preparedTrack = {
+        ...track,
+        video_id: track.video_id || track.id,
+        id: track.id || track.video_id,
+        language: track.language || meta?.language || '',
+        movie: track.movie || meta?.movie || '',
+        artist: track.artist || meta?.artist || '',
+    };
+    player.setQueue([preparedTrack], 0, { radioLanguageLock: '' });
+    player.play(preparedTrack);
 }
 window.playTrackFromResults = playTrackFromResults;
 
@@ -2762,6 +2936,12 @@ document.addEventListener('DOMContentLoaded', () => {
             if (e.target.closest('.track-row-actions') || e.target.closest('button')) return;
             const row = e.target.closest('.track-row');
             if (!row) return;
+            const albumIdxStr = row.dataset.albumIndex;
+            const albumSongIdxStr = row.dataset.albumSongIndex;
+            if (albumIdxStr !== undefined && albumSongIdxStr !== undefined) {
+                playAlbum(parseInt(albumIdxStr, 10), parseInt(albumSongIdxStr, 10));
+                return;
+            }
             const idxStr = row.dataset.searchIndex;
             const vid = row.dataset.videoId;
             if (idxStr !== undefined) {
@@ -3003,7 +3183,11 @@ function applyWaveTheme(theme) {
 
 function toggleWaveTheme() {
     const current = document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light';
-    applyWaveTheme(current === 'dark' ? 'light' : 'dark');
+    const next = current === 'dark' ? 'light' : 'dark';
+    applyWaveTheme(next);
+    if (typeof API !== 'undefined' && typeof API.trackEvent === 'function') {
+        API.trackEvent('theme_change', next);
+    }
 }
 
 function initSpotifyUI() {

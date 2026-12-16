@@ -89,10 +89,22 @@ async def search_musicbrainz(
 
 
 async def enrich_track(track: dict) -> dict:
-    """Enrich a track with album art and metadata."""
-    if not track.get("album_art"):
-        # Default high-res thumbnail as album art
-        track["album_art"] = track.get("thumbnail") or f"https://i.ytimg.com/vi/{track.get('video_id', '')}/hqdefault.jpg"
+    """Enrich a track with official album art and metadata (never YouTube thumbnails)."""
+    from app.services.artwork_service import get_official_artwork, sanitize_artwork_url
+
+    clean_thumb = sanitize_artwork_url(track.get("thumbnail"))
+    clean_art = sanitize_artwork_url(track.get("album_art"))
+    resolved = clean_art or clean_thumb
+    if not resolved:
+        resolved = await get_official_artwork(
+            title=track.get("track_name") or track.get("title") or "",
+            artist=track.get("artist") or "",
+            movie=track.get("movie") or "",
+            subtitle=track.get("subtitle") or "",
+            video_id=track.get("video_id") or track.get("id") or "",
+        ) or ""
+    track["thumbnail"] = resolved
+    track["album_art"] = resolved
     return track
 
 
@@ -101,14 +113,41 @@ async def search_with_metadata(
     max_results: int = 20,
     filter_mode: str = "song",
 ) -> List[dict]:
-    """Search YouTube and ensure every track has clean artwork and metadata."""
+    """Search YouTube and ensure every track has clean official artwork and metadata."""
     from app.services.youtube_service import search_youtube
+    from app.services.artwork_service import get_official_artwork, sanitize_artwork_url
 
     # Get YouTube results immediately with official and duration filtering
     tracks = await search_youtube(query, max_results, filter_mode=filter_mode)
 
-    for track in tracks:
-        if not track.get("album_art"):
-            track["album_art"] = track.get("thumbnail") or f"https://i.ytimg.com/vi/{track.get('video_id', '')}/hqdefault.jpg"
+    missing_indices: list[int] = []
+    for idx, track in enumerate(tracks):
+        clean_art = sanitize_artwork_url(track.get("album_art")) or sanitize_artwork_url(track.get("thumbnail"))
+        track["thumbnail"] = clean_art
+        track["album_art"] = clean_art
+        if not clean_art and len(missing_indices) < 8:
+            missing_indices.append(idx)
+
+    if missing_indices:
+        async def _fill(idx: int) -> None:
+            t = tracks[idx]
+            art = await get_official_artwork(
+                title=t.get("track_name") or t.get("title") or "",
+                artist=t.get("artist") or "",
+                movie=t.get("movie") or "",
+                subtitle=t.get("subtitle") or "",
+                video_id=t.get("video_id") or t.get("id") or "",
+            )
+            if art:
+                t["thumbnail"] = art
+                t["album_art"] = art
+
+        try:
+            await asyncio.wait_for(
+                asyncio.gather(*[_fill(i) for i in missing_indices], return_exceptions=True),
+                timeout=3.0,
+            )
+        except asyncio.TimeoutError:
+            pass
 
     return tracks

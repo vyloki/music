@@ -10,7 +10,9 @@ const PairManager = {
     wsConnected: false,
     _reconnectTimer: null,
     _pingTimer: null,
+    _calibrationTimers: [],
     _senderSyncTimer: null,
+    _receiverSyncTimer: null,
     _qrScanTimer: null,
     _qrStream: null,
 
@@ -24,7 +26,14 @@ const PairManager = {
 
     _pendingScanCode: null,
     _applyingSync: false,
+    _syncApplyToken: 0,
     _lastSyncedTrackId: null,
+    _prewarmedNextPairTrackId: null,
+    _syncTarget: null,
+    _lastUnbufferedSeekAt: 0,
+    _serverPerfOffsetMs: null,
+    _rttMs: null,
+    _clockSamples: [],
     _swapRequestPending: false,
     _initialized: false,
 
@@ -266,6 +275,21 @@ const PairManager = {
             if (typeof Player !== 'undefined' && typeof Player.unlockAudioFromUserGesture === 'function') {
                 Player.unlockAudioFromUserGesture();
             }
+            if (
+                typeof Player !== 'undefined' &&
+                this._syncTarget &&
+                this._syncTarget.isPlaying &&
+                !this._syncTarget.isBuffering &&
+                Player.activeEngine === 'audio' &&
+                Player.audio &&
+                Player.audio.paused &&
+                !Player.isPlaying
+            ) {
+                this._setLocalPlayingState(true);
+                this._reconcileReceiverDrift(true);
+                this._startReceiverSyncLoop();
+                return;
+            }
             this.sendReceiverCommand('toggle_play');
         });
         document.getElementById('btn-pair-rx-prev')?.addEventListener('click', () => {
@@ -365,8 +389,11 @@ const PairManager = {
             card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
             setTimeout(() => card.classList.remove('highlight'), 1400);
         }
-        if (input && window.innerWidth > 768) {
-            setTimeout(() => input.focus(), 60);
+        if (input) {
+            input.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+            if (window.innerWidth > 768) {
+                setTimeout(() => input.focus(), 60);
+            }
         }
     },
 
@@ -576,14 +603,102 @@ const PairManager = {
     // Real-Time Playback Sync (Sender <-> Receiver)
     // =========================================================================
 
-    notifySenderStateChange(track, isPlaying, positionSeconds) {
+    _seedServerClockFallback(serverTimeSec) {
+        if (this._serverPerfOffsetMs === null && typeof serverTimeSec === 'number' && Number.isFinite(serverTimeSec)) {
+            this._serverPerfOffsetMs = (serverTimeSec * 1000) - performance.now();
+        }
+    },
+
+    _sendClockPing() {
+        if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+        try {
+            this.ws.send(JSON.stringify({
+                type: 'ping',
+                client_ts: Date.now() / 1000,
+                client_perf: performance.now(),
+            }));
+        } catch (e) {}
+    },
+
+    _handleClockPong(msg) {
+        if (!msg || typeof msg.server_time !== 'number' || typeof msg.client_perf !== 'number') return;
+        const nowPerf = performance.now();
+        const rtt = Math.max(0, nowPerf - msg.client_perf);
+        // Ignore outlier spikes > 2500ms if we already have tighter samples
+        if (rtt > 2500 && this._clockSamples.length > 0) return;
+
+        const serverAtRecvMs = (msg.server_time * 1000) + (rtt / 2);
+        const offsetMs = serverAtRecvMs - nowPerf;
+        this._clockSamples.push({ rtt, offsetMs, ts: nowPerf });
+        if (this._clockSamples.length > 6) {
+            this._clockSamples.shift();
+        }
+        // Choose the minimum-RTT sample (least asymmetric queueing jitter)
+        let best = this._clockSamples[0];
+        for (const s of this._clockSamples) {
+            if (s.rtt < best.rtt) best = s;
+        }
+        this._serverPerfOffsetMs = best.offsetMs;
+        this._rttMs = best.rtt;
+    },
+
+    _getServerNowSeconds() {
+        if (this._serverPerfOffsetMs !== null) {
+            return (performance.now() + this._serverPerfOffsetMs) / 1000;
+        }
+        return Date.now() / 1000;
+    },
+
+    _isLocalPlayerBuffering() {
+        if (typeof Player === 'undefined') return false;
+        if (Player.activeEngine === 'yt') {
+            if (typeof YTBridge === 'undefined' || !YTBridge.isReady || !YTBridge.player?.getPlayerState) {
+                return true;
+            }
+            try {
+                const st = YTBridge.player.getPlayerState();
+                return st === -1 || st === 3 || st === 5;
+            } catch (e) {
+                return true;
+            }
+        }
+        if (Player.activeEngine === 'audio') {
+            return Boolean(
+                Player.isLoading ||
+                Player._currentLoadingId ||
+                (Player.audio && Player.audio.seeking && Player.audio.readyState < 3) ||
+                (Player.audio && Player.audio.readyState < 2 && !Player.audio.paused)
+            );
+        }
+        return Boolean(Player.isLoading);
+    },
+
+    _getSenderNextTrack() {
+        if (typeof Player === 'undefined' || typeof Player._getUpcomingQueueIndex !== 'function') return null;
+        const nextIdx = Player._getUpcomingQueueIndex(false);
+        return nextIdx >= 0 ? Player.queue[nextIdx] : null;
+    },
+
+    notifySenderStateChange(track, isPlaying, positionSeconds, options = {}) {
         if (!this.isSender() || this._applyingSync) return;
         const cleanTrack = this._leanSyncTrack(track);
+        const isBuffering = options.isBuffering !== undefined
+            ? Boolean(options.isBuffering)
+            : (Boolean(isPlaying) && this._isLocalPlayerBuffering());
+        const effectivePlaying = isBuffering ? false : Boolean(isPlaying);
+        const nextTrack = options.nextTrack !== undefined ? options.nextTrack : this._getSenderNextTrack();
+        const cleanNext = this._leanSyncTrack(nextTrack);
+
         const payload = {
             track: cleanTrack,
-            is_playing: Boolean(isPlaying),
+            is_playing: effectivePlaying,
+            is_buffering: isBuffering,
             position: Math.max(0, Number(positionSeconds) || 0),
+            sent_at: this._getServerNowSeconds(),
         };
+        if (cleanNext) {
+            payload.next_track = cleanNext;
+        }
 
         if (this.ws && this.wsConnected && this.ws.readyState === WebSocket.OPEN) {
             try {
@@ -626,17 +741,27 @@ const PairManager = {
 
     _applySessionObject(session) {
         if (!session) return;
+        this._seedServerClockFallback(session.server_time);
         const prevRole = this.activeSession?.role || null;
+        const prevSessionId = this.activeSession?.session_id || null;
+        if (prevSessionId !== session.session_id || prevRole !== session.role) {
+            this._syncTarget = null;
+            this._lastUnbufferedSeekAt = 0;
+            this._prewarmedNextPairTrackId = null;
+        }
         this.activeSession = session;
         this._swapRequestPending = Boolean(session.pending_swap_from && session.pending_swap_from === session.receiver_id);
 
         if (session.role === 'sender') {
+            this._stopReceiverSyncLoop();
+            this._resetReceiverPlaybackRate();
             this._startSenderHeartbeat();
             if (prevRole !== 'sender' && typeof Player !== 'undefined' && Player.currentTrack) {
                 this.notifySenderStateChange(
                     Player.currentTrack,
                     Player.isPlaying,
-                    this._getLocalPlayerTime()
+                    this._getLocalPlayerTime(),
+                    { isBuffering: Player.isPlaying && this._isLocalPlayerBuffering() }
                 );
             }
             if (session.pending_swap_from) {
@@ -655,6 +780,9 @@ const PairManager = {
         if (Player.activeEngine === 'yt' && typeof YTBridge !== 'undefined' && YTBridge.player?.getCurrentTime) {
             try { return Number(YTBridge.player.getCurrentTime()) || 0; } catch (e) { return 0; }
         }
+        if (Player.activeEngine === 'native' && Player._nativeState) {
+            return Number(Player._nativeState.currentTime) || 0;
+        }
         if (Player.audio && !isNaN(Player.audio.currentTime)) {
             return Number(Player.audio.currentTime) || 0;
         }
@@ -665,14 +793,16 @@ const PairManager = {
         this._stopSenderHeartbeat();
         this._senderSyncTimer = setInterval(() => {
             if (!this.isSender() || typeof Player === 'undefined' || !Player.currentTrack) return;
-            if (Player.isPlaying) {
+            const buffering = this._isLocalPlayerBuffering();
+            if (Player.isPlaying || buffering) {
                 this.notifySenderStateChange(
                     Player.currentTrack,
-                    true,
-                    this._getLocalPlayerTime()
+                    Player.isPlaying && !buffering,
+                    this._getLocalPlayerTime(),
+                    { isBuffering: buffering }
                 );
             }
-        }, 4000);
+        }, 1500);
     },
 
     _stopSenderHeartbeat() {
@@ -682,46 +812,277 @@ const PairManager = {
         }
     },
 
+    _getExpectedTargetPosition() {
+        const target = this._syncTarget;
+        if (!target) return 0;
+        let pos = Math.max(0, Number(target.basePosition) || 0);
+        if (target.isPlaying && !target.isBuffering) {
+            const elapsed = Math.max(0, this._getServerNowSeconds() - target.anchorServerTime);
+            pos += elapsed;
+        }
+        const dur = Number(target.track?.duration) || 0;
+        if (dur > 0) {
+            pos = Math.min(pos, dur);
+        }
+        return Math.max(0, pos);
+    },
+
+    _isTimeBuffered(audio, seconds) {
+        if (!audio || !audio.buffered || audio.buffered.length === 0) return false;
+        try {
+            for (let i = 0; i < audio.buffered.length; i++) {
+                const start = audio.buffered.start(i);
+                const end = audio.buffered.end(i);
+                if (seconds >= start && (seconds + 0.2) <= end) {
+                    return true;
+                }
+            }
+        } catch (e) {}
+        return false;
+    },
+
+    _setReceiverPlaybackRate(rate) {
+        if (typeof Player === 'undefined' || !Player.audio) return;
+        const clamped = Math.max(0.85, Math.min(1.2, Number(rate) || 1.0));
+        try {
+            if ('preservesPitch' in Player.audio) {
+                Player.audio.preservesPitch = true;
+            }
+            if (Math.abs((Player.audio.playbackRate || 1.0) - clamped) > 0.005) {
+                Player.audio.playbackRate = clamped;
+            }
+        } catch (e) {}
+    },
+
+    _resetReceiverPlaybackRate() {
+        if (typeof Player === 'undefined') return;
+        try {
+            if (Player.audio && Player.audio.playbackRate !== 1.0) {
+                Player.audio.playbackRate = 1.0;
+            }
+            if (Player._standbyAudio && Player._standbyAudio.playbackRate !== 1.0) {
+                Player._standbyAudio.playbackRate = 1.0;
+            }
+        } catch (e) {}
+    },
+
+    _startReceiverSyncLoop() {
+        if (this._receiverSyncTimer) return;
+        this._receiverSyncTimer = setInterval(() => {
+            if (!this.isReceiver() || !this._syncTarget) {
+                this._stopReceiverSyncLoop();
+                this._resetReceiverPlaybackRate();
+                return;
+            }
+            if (!this._syncTarget.isPlaying || this._syncTarget.isBuffering) {
+                this._resetReceiverPlaybackRate();
+                return;
+            }
+            this._reconcileReceiverDrift(false);
+        }, 150);
+    },
+
+    _stopReceiverSyncLoop() {
+        if (this._receiverSyncTimer) {
+            clearInterval(this._receiverSyncTimer);
+            this._receiverSyncTimer = null;
+        }
+    },
+
+    onReceiverAudioPlaybackEvent() {
+        if (!this.isReceiver() || !this._syncTarget) return;
+        if (this._syncTarget.isPlaying && !this._syncTarget.isBuffering) {
+            this._reconcileReceiverDrift(true);
+            this._startReceiverSyncLoop();
+        } else {
+            this._resetReceiverPlaybackRate();
+        }
+    },
+
+    _reconcileReceiverDrift(allowBufferedSnap = false) {
+        if (!this.isReceiver() || !this._syncTarget || typeof Player === 'undefined') return;
+        const target = this._syncTarget;
+        if (!target.trackId || !target.isPlaying || target.isBuffering) {
+            this._resetReceiverPlaybackRate();
+            return;
+        }
+        const currentId = Player.currentTrack?.video_id || Player.currentTrack?.id;
+        if (currentId !== target.trackId) return;
+
+        const expected = this._getExpectedTargetPosition();
+
+        if (Player.activeEngine === 'audio') {
+            const audio = Player.audio;
+            if (!audio || audio.paused || audio.seeking || audio.readyState < 2) {
+                return;
+            }
+            const local = Number(audio.currentTime) || 0;
+            const drift = expected - local; // > 0 means Receiver is behind Sender
+            const absDrift = Math.abs(drift);
+
+            // Within 50ms -> locked in exact sync
+            if (absDrift <= 0.05) {
+                this._setReceiverPlaybackRate(1.0);
+                return;
+            }
+
+            // If target position is already buffered in memory, snap instantaneously (0ms fetch delay)
+            const snapThreshold = allowBufferedSnap ? 0.15 : 0.35;
+            if (absDrift > snapThreshold && this._isTimeBuffered(audio, expected)) {
+                try {
+                    audio.currentTime = expected;
+                } catch (e) {}
+                this._setReceiverPlaybackRate(1.0);
+                return;
+            }
+
+            // If far off (> 1.5s) and unbuffered, execute one compensated hard seek with cooldown
+            if (absDrift > 1.5) {
+                const nowMs = performance.now();
+                if (nowMs - this._lastUnbufferedSeekAt > 2000) {
+                    this._lastUnbufferedSeekAt = nowMs;
+                    const dur = Number(target.track?.duration) || (Number.isFinite(audio.duration) ? audio.duration : 0);
+                    const lead = Math.min(0.45, Math.max(0.15, (this._rttMs || 120) / 1000 + 0.15));
+                    const nextPos = drift > 0 ? expected + lead : expected;
+                    try {
+                        audio.currentTime = dur > 0 ? Math.min(dur - 0.1, Math.max(0, nextPos)) : Math.max(0, nextPos);
+                    } catch (e) {}
+                    this._setReceiverPlaybackRate(1.0);
+                    return;
+                }
+            }
+
+            // Smooth pitch-preserved playbackRate PLL catch-up (zero audio glitches / zero re-buffering)
+            const rate = drift > 0
+                ? Math.min(1.18, 1.0 + Math.max(0.03, drift * 0.28))
+                : Math.max(0.85, 1.0 + Math.min(-0.03, drift * 0.28));
+            this._setReceiverPlaybackRate(rate);
+            return;
+        }
+
+        // YTBridge / Native fallback engines
+        const local = this._getLocalPlayerTime();
+        const absDrift = Math.abs(expected - local);
+        if (absDrift > 0.45) {
+            const nowMs = performance.now();
+            if (nowMs - this._lastUnbufferedSeekAt > 2200 && typeof Player.seekToSeconds === 'function') {
+                this._lastUnbufferedSeekAt = nowMs;
+                Player.seekToSeconds(expected + 0.15);
+            }
+        }
+    },
+
     async _applyReceiverSyncState(session) {
         if (!session || session.role !== 'receiver') return;
+        this._seedServerClockFallback(session.server_time);
+
+        const incomingSeq = Number(session.sync_seq || 0);
+        if (
+            this._syncTarget &&
+            this._syncTarget.sessionId === session.session_id &&
+            this._syncTarget.syncSeq > 0 &&
+            incomingSeq > 0 &&
+            incomingSeq < this._syncTarget.syncSeq
+        ) {
+            return;
+        }
+
         this.activeSession = session;
         this._updateReceiverOverlayTrack(session);
 
         const track = session.current_track;
-        if (!track || !track.video_id || typeof Player === 'undefined') return;
+        const nextTrack = session.next_track;
+        if (nextTrack && nextTrack.video_id && nextTrack.video_id !== this._prewarmedNextPairTrackId && typeof Player !== 'undefined') {
+            this._prewarmedNextPairTrackId = nextTrack.video_id;
+            if (typeof Player.prebufferTrack === 'function') {
+                Player.prebufferTrack(nextTrack);
+            } else if (typeof Player.prewarmStreams === 'function') {
+                Player.prewarmStreams([nextTrack]);
+            }
+        }
 
-        const targetPos = Math.max(0, Number(session.position) || 0);
-        const shouldPlay = Boolean(session.is_playing);
+        if (!track || !track.video_id || typeof Player === 'undefined') {
+            this._syncTarget = null;
+            this._stopReceiverSyncLoop();
+            this._resetReceiverPlaybackRate();
+            return;
+        }
+
+        const shouldPlay = Boolean(session.is_playing) && !Boolean(session.is_buffering);
+        this._syncTarget = {
+            sessionId: session.session_id,
+            syncSeq: incomingSeq,
+            trackId: track.video_id,
+            track,
+            isPlaying: Boolean(session.is_playing),
+            isBuffering: Boolean(session.is_buffering),
+            basePosition: Math.max(0, Number(session.position) || 0),
+            anchorServerTime: Number(session.server_time) || this._getServerNowSeconds(),
+        };
+
+        const targetPos = this._getExpectedTargetPosition();
         const currentId = Player.currentTrack?.video_id || Player.currentTrack?.id;
+        const needsTrackLoad = currentId !== track.video_id || (
+            Player.activeEngine === 'audio' && Player.audio && !Player.audio.getAttribute('src')
+        );
 
         this._applyingSync = true;
         try {
-            if (currentId !== track.video_id) {
+            if (needsTrackLoad) {
+                const applyToken = ++this._syncApplyToken;
                 this._lastSyncedTrackId = track.video_id;
-                await Player.play({ ...track }, { fromPairSync: true });
-                if (targetPos > 1.5 && typeof Player.seekToSeconds === 'function') {
-                    setTimeout(() => {
-                        if (this.isReceiver() && Player.currentTrack?.video_id === track.video_id) {
-                            Player.seekToSeconds(targetPos);
-                        }
-                    }, 350);
-                }
-                if (!shouldPlay) {
-                    setTimeout(() => {
-                        if (this.isReceiver() && Player.isPlaying) {
-                            this._setLocalPlayingState(false);
-                        }
-                    }, 400);
+                this._stopReceiverSyncLoop();
+                this._resetReceiverPlaybackRate();
+
+                await Player.play(
+                    { ...track },
+                    { fromPairSync: true, startTime: targetPos, autoPlay: shouldPlay }
+                );
+
+                if (!this.isReceiver() || this._syncApplyToken !== applyToken) return;
+                const latest = this._syncTarget;
+                if (!latest || latest.trackId !== track.video_id) return;
+
+                const latestShouldPlay = Boolean(latest.isPlaying) && !Boolean(latest.isBuffering);
+                if (latestShouldPlay) {
+                    const localPaused = Player.activeEngine === 'audio'
+                        ? Boolean(Player.audio?.paused)
+                        : !Player.isPlaying;
+                    if (localPaused) {
+                        this._setLocalPlayingState(true);
+                    }
+                    this._reconcileReceiverDrift(true);
+                    this._startReceiverSyncLoop();
+                } else {
+                    if (Player.isPlaying || (Player.activeEngine === 'audio' && Player.audio && !Player.audio.paused)) {
+                        this._setLocalPlayingState(false);
+                    }
                 }
             } else {
-                const localPos = this._getLocalPlayerTime();
-                if (Math.abs(localPos - targetPos) > 2.0 && typeof Player.seekToSeconds === 'function') {
-                    Player.seekToSeconds(targetPos);
-                }
-                if (shouldPlay && !Player.isPlaying) {
+                const localPaused = Player.activeEngine === 'audio'
+                    ? Boolean(Player.audio?.paused)
+                    : !Player.isPlaying;
+
+                if (shouldPlay && localPaused) {
+                    const livePos = this._getExpectedTargetPosition();
+                    if (Math.abs(this._getLocalPlayerTime() - livePos) > 0.15 && typeof Player.seekToSeconds === 'function') {
+                        Player.seekToSeconds(livePos);
+                    }
                     this._setLocalPlayingState(true);
-                } else if (!shouldPlay && Player.isPlaying) {
-                    this._setLocalPlayingState(false);
+                    this._startReceiverSyncLoop();
+                } else if (!shouldPlay) {
+                    this._stopReceiverSyncLoop();
+                    this._resetReceiverPlaybackRate();
+                    if (!localPaused) {
+                        this._setLocalPlayingState(false);
+                    }
+                    if (Math.abs(this._getLocalPlayerTime() - targetPos) > 0.12 && typeof Player.seekToSeconds === 'function') {
+                        Player.seekToSeconds(targetPos);
+                    }
+                    Player.setLoadingState?.(Boolean(session.is_buffering));
+                } else {
+                    this._reconcileReceiverDrift(false);
+                    this._startReceiverSyncLoop();
                 }
             }
         } finally {
@@ -743,15 +1104,29 @@ const PairManager = {
             }
             return;
         }
+        if (Player.activeEngine === 'native' && typeof Player._hasNativePlayer === 'function' && Player._hasNativePlayer()) {
+            if (shouldPlay) {
+                window.WaveNativePlayer.resume();
+                Player.isPlaying = true;
+                Player.onPlayState(true);
+            } else {
+                window.WaveNativePlayer.pause();
+                Player.isPlaying = false;
+                Player.onPlayState(false);
+            }
+            return;
+        }
         if (Player.audio) {
             if (shouldPlay) {
                 if (Player.audio.paused) {
                     Player.audio.play().then(() => {
                         Player.isPlaying = true;
                         Player.onPlayState(true);
+                        this.onReceiverAudioPlaybackEvent();
                     }).catch(() => {});
                 }
             } else if (!Player.audio.paused) {
+                this._resetReceiverPlaybackRate();
                 Player.audio.pause();
                 Player.isPlaying = false;
                 Player.onPlayState(false);
@@ -777,9 +1152,15 @@ const PairManager = {
     _teardownSessionLocal(notifyByPartner = false) {
         const hadSession = Boolean(this.activeSession);
         this.activeSession = null;
+        this._syncTarget = null;
+        this._syncApplyToken += 1;
+        this._lastUnbufferedSeekAt = 0;
+        this._prewarmedNextPairTrackId = null;
         this._swapRequestPending = false;
         this._lastSyncedTrackId = null;
         this._stopSenderHeartbeat();
+        this._stopReceiverSyncLoop();
+        this._resetReceiverPlaybackRate();
         this.closeSwapModal();
         this._renderSessionUI();
 
@@ -1111,10 +1492,16 @@ const PairManager = {
                 : (track.artist || partnerName);
             artistEl.textContent = sub;
         }
-        const artUrl = track.thumbnail || track.album_art || (track.video_id ? `https://i.ytimg.com/vi/${track.video_id}/hqdefault.jpg` : '');
+        const artUrl = typeof getProfessionalTrackArtwork === 'function'
+            ? getProfessionalTrackArtwork(track)
+            : ((typeof Player !== 'undefined' && typeof Player._getProfessionalArtUrl === 'function')
+                ? Player._getProfessionalArtUrl(track)
+                : (track.thumbnail || track.album_art || ''));
         if (artImg && artPh) {
             if (artUrl) {
-                artImg.src = artUrl;
+                if (artImg.getAttribute('src') !== artUrl) {
+                    artImg.src = artUrl;
+                }
                 artImg.classList.remove('hidden');
                 artPh.classList.add('hidden');
                 artImg.onerror = () => {
@@ -1126,7 +1513,7 @@ const PairManager = {
                 artPh.classList.remove('hidden');
             }
         }
-        this.updateReceiverPlayButton(Boolean(session.is_playing));
+        this.updateReceiverPlayButton(Boolean(session.is_playing) && !Boolean(session.is_buffering));
     },
 
     updateReceiverProgress(current, duration) {
@@ -1333,6 +1720,8 @@ const PairManager = {
     disconnectWebSocket() {
         this._stopPing();
         this._stopSenderHeartbeat();
+        this._stopReceiverSyncLoop();
+        this._resetReceiverPlaybackRate();
         if (this._reconnectTimer) {
             clearTimeout(this._reconnectTimer);
             this._reconnectTimer = null;
@@ -1342,15 +1731,19 @@ const PairManager = {
             this.ws = null;
         }
         this.wsConnected = false;
+        this._clockSamples = [];
+        this._serverPerfOffsetMs = null;
+        this._rttMs = null;
     },
 
     _startPing() {
         this._stopPing();
+        this._sendClockPing();
+        this._calibrationTimers.push(setTimeout(() => this._sendClockPing(), 250));
+        this._calibrationTimers.push(setTimeout(() => this._sendClockPing(), 650));
         this._pingTimer = setInterval(() => {
-            if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-                try { this.ws.send(JSON.stringify({ type: 'ping' })); } catch (e) {}
-            }
-        }, 25000);
+            this._sendClockPing();
+        }, 20000);
     },
 
     _stopPing() {
@@ -1358,12 +1751,22 @@ const PairManager = {
             clearInterval(this._pingTimer);
             this._pingTimer = null;
         }
+        if (this._calibrationTimers.length > 0) {
+            for (const tid of this._calibrationTimers) {
+                clearTimeout(tid);
+            }
+            this._calibrationTimers = [];
+        }
     },
 
     _handleWsMessage(msg) {
         if (!msg || !msg.type) return;
 
         switch (msg.type) {
+            case 'pong':
+                this._handleClockPong(msg);
+                break;
+
             case 'pair_ws_ready':
                 if (Array.isArray(msg.invites)) {
                     this.pairModeInvites = msg.invites;

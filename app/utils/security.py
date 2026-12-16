@@ -30,6 +30,7 @@ logger = logging.getLogger(__name__)
 
 ACCESS_COOKIE_NAME = "wave_access_cookie"
 REFRESH_COOKIE_NAME = "wave_refresh_cookie"
+ADMIN_ACCESS_COOKIE_NAME = "wave_ops_cookie"
 
 
 # --- Sliding-Window Rate Limiter ---
@@ -193,6 +194,50 @@ def create_refresh_token(
         settings.jwt_secret_key,
         algorithm=settings.jwt_algorithm
     )
+
+
+def create_admin_access_token(
+    admin_username: str,
+    expires_delta: Optional[timedelta] = None,
+) -> str:
+    """Create a domain-separated JWT access token strictly for the single backend ops admin."""
+    expire = datetime.now(timezone.utc) + (
+        expires_delta
+        or timedelta(minutes=settings.admin_session_expire_minutes)
+    )
+    payload = {
+        "sub": "ops_admin",
+        "username": admin_username,
+        "role": "ops_admin",
+        "type": "admin_access",
+        "aud": "wave_ops",
+        "jti": uuid.uuid4().hex,
+        "exp": expire,
+        "iat": datetime.now(timezone.utc),
+    }
+    return jwt.encode(
+        payload,
+        settings.jwt_secret_key,
+        algorithm=settings.jwt_algorithm,
+    )
+
+
+def decode_admin_token(token: str) -> dict:
+    """Decode and validate an ops-admin JWT token."""
+    try:
+        return jwt.decode(
+            token,
+            settings.jwt_secret_key,
+            algorithms=[settings.jwt_algorithm],
+            audience="wave_ops",
+        )
+    except JWTError as e:
+        logger.warning(f"Admin JWT decode error: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or expired admin session",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
 
 
 def decode_token(token: str) -> dict:
@@ -371,7 +416,110 @@ async def get_current_user(
 
     # Convert ObjectId to string for serialization
     user["_id"] = str(user["_id"])
+    if request is not None:
+        try:
+            request.state.telemetry_user_id = user["_id"]
+            request.state.telemetry_username = user.get("username")
+        except Exception:
+            pass
     return user
+
+
+def _extract_admin_access_token(
+    request: Optional[Request],
+    credentials: Optional[HTTPAuthorizationCredentials],
+) -> Optional[str]:
+    if credentials is not None and credentials.credentials:
+        return credentials.credentials
+    if request is not None:
+        cookie_tok = request.cookies.get(ADMIN_ACCESS_COOKIE_NAME)
+        if cookie_tok:
+            return cookie_tok.strip()
+    return None
+
+
+async def get_current_admin(
+    request: Request = None,
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(security_scheme),
+    db=Depends(get_db),
+) -> dict:
+    """
+    Strictly authenticate the single configured backend ops admin.
+    Rejects regular user tokens, unconfigured admin environments, and revoked tokens.
+    """
+    configured_user = (settings.admin_username or "").strip()
+    configured_hash = (settings.admin_password_hash or "").strip()
+    if not configured_user or not configured_hash:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Admin monitoring credentials are not configured",
+        )
+
+    token = _extract_admin_access_token(request, credentials)
+    if not token:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Admin authentication required",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    payload = decode_admin_token(token)
+    if (
+        payload.get("type") != "admin_access"
+        or payload.get("role") != "ops_admin"
+        or payload.get("sub") != "ops_admin"
+        or payload.get("username") != configured_user
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Admin access denied",
+        )
+
+    if await is_token_revoked(payload, token, db=db):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Admin session has been revoked",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    return {
+        "username": configured_user,
+        "role": "ops_admin",
+        "jti": payload.get("jti"),
+    }
+
+
+def extract_telemetry_identity(request: Optional[Request]) -> tuple[Optional[str], Optional[str]]:
+    """
+    Best-effort lightweight user attribution for telemetry middleware without database queries.
+    Returns (user_id, username) or (None, None).
+    """
+    if request is None:
+        return None, None
+    try:
+        uid = getattr(request.state, "telemetry_user_id", None)
+        uname = getattr(request.state, "telemetry_username", None)
+        if uid:
+            return str(uid), uname
+        token = None
+        auth_header = request.headers.get("authorization")
+        if auth_header and auth_header.lower().startswith("bearer "):
+            token = auth_header[7:].strip()
+        if not token:
+            token = request.cookies.get(ACCESS_COOKIE_NAME)
+        if not token:
+            return None, None
+        payload = jwt.decode(
+            token,
+            settings.jwt_secret_key,
+            algorithms=[settings.jwt_algorithm],
+            options={"verify_exp": False},
+        )
+        if payload.get("type") == "access" and payload.get("sub"):
+            return str(payload.get("sub")), payload.get("username")
+    except Exception:
+        pass
+    return None, None
 
 
 async def get_optional_user(

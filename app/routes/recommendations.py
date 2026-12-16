@@ -65,13 +65,15 @@ async def radio(
     title: str = Query("", description="Track title"),
     artist: str = Query("", description="Artist name"),
     movie: str = Query("", description="Movie name"),
-    language: str = Query("Telugu", description="Language of current song"),
+    language: str = Query("", description="Language of current song (auto-detected if omitted)"),
+    exclude_ids: str = Query("", description="Comma-separated video IDs already in queue or played"),
+    exclude_titles: str = Query("", description="Pipe-separated song titles already in queue or played"),
     limit: int = Query(12, ge=1, le=30, description="Number of candidate tracks"),
     user=Depends(get_optional_user),
 ):
     """
     Get a continuous, scored stream of similar songs for infinite auto-play.
-    Combines YouTube similarity, artist hits, transition graph, and language constraints.
+    Combines YouTube Music radio cluster, peer-artist hits, transition graph, and strict language consistency.
     """
     user_id = str(user["_id"]) if user and "_id" in user else None
     current_track = {
@@ -80,12 +82,21 @@ async def radio(
         "title": title,
         "artist": artist,
         "movie": movie,
-        "language": language or "Telugu",
+        "language": language,
     }
-    tracks = await get_song_radio(current_track, user_id=user_id, limit=limit)
+    excl_ids = [x.strip() for x in exclude_ids.split(",") if x.strip()] if exclude_ids else []
+    excl_titles = [x.strip() for x in exclude_titles.split("||") if x.strip()] if exclude_titles else []
+    tracks = await get_song_radio(
+        current_track,
+        user_id=user_id,
+        limit=limit,
+        exclude_ids=excl_ids,
+        exclude_titles=excl_titles,
+    )
+    resolved_lang = language or (tracks[0].get("language") if tracks else "") or ""
     return {
         "video_id": video_id,
-        "language": language,
+        "language": resolved_lang,
         "tracks": tracks,
         "total": len(tracks),
     }

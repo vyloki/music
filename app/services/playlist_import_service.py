@@ -115,8 +115,6 @@ def _pick_best_thumbnail(thumbs: Any, fallback_vid: str = "") -> str:
         u = str(thumbs["url"]).strip()
         if u.startswith(("http://", "https://")):
             return u
-    if fallback_vid and _YOUTUBE_ID_RE.match(fallback_vid):
-        return f"https://i.ytimg.com/vi/{fallback_vid}/hqdefault.jpg"
     return ""
 
 
@@ -160,7 +158,7 @@ def _fetch_ytmusic_playlist_sync(list_id: str) -> Tuple[str, str, List[dict]]:
                     "title": clean_spotify_title(raw_t),
                     "artist": t_artists,
                     "duration": dur,
-                    "thumbnail": cover_url or f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg",
+                    "thumbnail": cover_url or "",
                 })
             return title, cover_url, tracks
 
@@ -183,7 +181,7 @@ def _fetch_ytmusic_playlist_sync(list_id: str) -> Tuple[str, str, List[dict]]:
                 "title": normalized.get("title") or "Song",
                 "artist": normalized.get("artist") or "",
                 "duration": int(normalized.get("duration") or 0),
-                "thumbnail": normalized.get("thumbnail") or f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg",
+                "thumbnail": normalized.get("thumbnail") or "",
             })
         return title, cover_url, tracks
     except Exception as exc:
@@ -564,7 +562,10 @@ def _resolve_track_to_youtube_sync(seed: dict) -> Optional[dict]:
         key=lambda c: _score_yt_candidate(c, title, artist, target_dur),
     )
 
-    thumb = best.get("thumbnail") or fallback_thumb or f"https://i.ytimg.com/vi/{best['video_id']}/hqdefault.jpg"
+    raw_fb = fallback_thumb or ""
+    if "ytimg.com" in raw_fb.lower() or "img.youtube.com" in raw_fb.lower():
+        raw_fb = ""
+    thumb = best.get("thumbnail") or raw_fb
     return {
         "video_id": best["video_id"],
         "title": title,

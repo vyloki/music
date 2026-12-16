@@ -1,0 +1,50 @@
+{% extends "base_email.html" %}
+
+{% block content %}
+<div style="font-size: 11px; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase; color: #e11d89; margin-bottom: 10px;">
+  Account Confirmation
+</div>
+
+<h1 class="wave-h1" style="margin: 0 0 14px 0; font-size: 24px; font-weight: 700; letter-spacing: -0.02em; line-height: 1.25; color: #1e0026;">
+  Confirm your email address
+</h1>
+
+<p class="wave-text" style="margin: 0 0 12px 0; font-size: 15px; line-height: 1.65; color: #5c4368;">
+  Hi <strong class="wave-strong" style="color: #1e0026;">{{ recipient_name }}</strong>,
+</p>
+
+<p class="wave-text" style="margin: 0 0 24px 0; font-size: 15px; line-height: 1.65; color: #5c4368;">
+  Welcome to Wave. Enter the verification code below to confirm your email address and activate your account.
+</p>
+
+<!-- Frosted Rose OTP Box -->
+<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="margin-bottom: 24px;">
+  <tr>
+    <td class="wave-otp-box" align="center" style="background-color: #fff3f8; background-image: linear-gradient(135deg, #fff3f8 0%, #ffebf4 100%); border: 1.5px solid #f9b8d9; border-radius: 20px; padding: 24px 20px;">
+      <div class="wave-muted" style="font-size: 11px; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase; color: #8c6d99; margin-bottom: 10px;">
+        Verification Code
+      </div>
+      <div class="wave-otp-digits" style="font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, Monaco, Consolas, monospace; font-size: 36px; font-weight: 800; letter-spacing: 10px; line-height: 1.2; color: #e11d89; padding-left: 10px;">
+        {{ otp_code }}
+      </div>
+      <div class="wave-text" style="font-size: 12px; font-weight: 500; color: #5c4368; margin-top: 12px;">
+        Valid for {{ expires_minutes }} minutes &bull; Single-use code
+      </div>
+    </td>
+  </tr>
+</table>
+
+<!-- Security Notice -->
+<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%">
+  <tr>
+    <td class="wave-notice-box" style="background-color: #fff9fc; border: 1px solid #f3dce9; border-radius: 16px; padding: 16px 18px;">
+      <p class="wave-text" style="margin: 0 0 6px 0; font-size: 13px; font-weight: 600; color: #1e0026;">
+        Keep this code private
+      </p>
+      <p class="wave-muted" style="margin: 0; font-size: 13px; line-height: 1.6; color: #5c4368;">
+        Wave will never ask you to share this code outside the sign-up screen. If you didn&rsquo;t create a Wave account, you can safely ignore this email.
+      </p>
+    </td>
+  </tr>
+</table>
+{% endblock %}

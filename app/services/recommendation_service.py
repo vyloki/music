@@ -8,13 +8,19 @@ Features:
 4. Language-Consistent & Personalized Home Feed.
 """
 
-from typing import List, Dict, Optional, Any
+from typing import List, Dict, Optional, Any, Iterable
 from datetime import datetime, timezone, timedelta
 from app.database import database
 from app.services.youtube_service import (
     search_youtube,
     get_related_videos,
+    get_radio_cluster,
+    get_artist_top_songs,
     detect_language,
+    normalize_song_identity,
+    is_same_song_or_version,
+    _is_non_original_version,
+    _artists_overlap,
     is_official_music_source,
     is_unofficial_source,
     is_compilation_or_junk,
@@ -64,9 +70,20 @@ _CATEGORY_NON_SCRIPT_RANGES = {
 _NON_TELUGU_ARTIST_OR_ALBUM_MARKERS = re.compile(
     r"\b(aditya\s+rikhari|aditya\s+narayan|aditya\s+roy|aditya['’]s\s+song|"
     r"foreversongs|best\s+of\s+aditya|bollywood|bhojpuri|haryanvi|punjabi|"
-    r"apna\s+punjab|speed\s+records|zee\s+music\s+company|yrf|think\s+indie)\b",
+    r"apna\s+punjab|speed\s+records|zee\s+music\s+company|yrf|think\s+indie|"
+    r"saindhavi|dhibu\s+ninan\s+thomas|mayakkam\s+enna|polladhavan|"
+    r"ok\s+jaanu|jawan\s*-\s*hindi)\b",
     re.IGNORECASE,
 )
+
+_REGIONAL_INDIAN_LANGUAGES = {
+    "telugu", "tamil", "hindi", "malayalam", "kannada", "punjabi",
+    "bengali", "marathi", "gujarati", "bhojpuri",
+}
+
+_ENGLISH_ROCK_ARTISTS = ("coldplay", "imagine dragons", "onerepublic", "linkin park", "the 1975", "maroon 5")
+_ENGLISH_RNB_HIPHOP_ARTISTS = ("drake", "post malone", "eminem", "the weeknd", "khalid", "sza", "kendrick lamar", "doja cat", "travis scott")
+_ENGLISH_EDM_ARTISTS = ("alan walker", "avicii", "marshmello", "david guetta", "calvin harris", "the chainsmokers", "martin garrix", "kygo")
 
 
 def _matches_category_language(track: Any, category: str) -> bool:
@@ -176,79 +193,294 @@ def get_time_of_day_context(hour: Optional[int] = None) -> dict:
 # 2. MULTI-VECTOR HYBRID SONG RADIO ALGORITHM
 # =====================================================================
 
+def _primary_artist_key(artist_str: str) -> str:
+    """Normalize the primary artist name for artist-separation diversity."""
+    if not artist_str:
+        return ""
+    first = re.split(r"[,&|/]+|\bfeat\.?\b|\bft\.?\b", str(artist_str), maxsplit=1, flags=re.IGNORECASE)[0]
+    return re.sub(r"\s+", " ", first).strip().lower()
+
+
+def _infer_vibe_query(language: str, artist: str, movie: str, track_name: str) -> str:
+    """Build a genre/vibe-aware discovery query tailored to the seed song's language & style."""
+    lang = (language or "").strip()
+    if not lang:
+        return ""
+    lang_low = lang.lower()
+    artist_low = (artist or "").lower()
+    title_low = (track_name or "").lower()
+
+    if lang_low == "english":
+        if any(a in artist_low for a in _ENGLISH_EDM_ARTISTS):
+            return "english edm dance pop hit songs"
+        if any(a in artist_low for a in _ENGLISH_RNB_HIPHOP_ARTISTS):
+            return "english r&b pop hip hop hit songs"
+        if any(a in artist_low for a in _ENGLISH_ROCK_ARTISTS):
+            return "english pop rock indie hit songs"
+        if "acoustic" in title_low or "lofi" in title_low or "chill" in title_low:
+            return "english chill acoustic pop songs"
+        return "english pop hit songs"
+    if lang_low == "telugu":
+        if any(k in title_low for k in ("mass", "dj", "item", "party", "kurchi", "oo antava")):
+            return "telugu mass party hit songs"
+        return "telugu melody hit songs"
+    if lang_low == "hindi":
+        return "bollywood hindi romantic hit songs"
+    if lang_low == "tamil":
+        return "tamil melody hit songs"
+    if lang_low == "punjabi":
+        return "punjabi pop hit songs"
+    return f"{lang_low} hit songs"
+
+
+async def _resolve_seed_language(current_track: dict, db) -> str:
+    """Resolve the seed track's true language without ever defaulting Western tracks to Telugu."""
+    explicit = str(current_track.get("language") or "").strip()
+    if explicit:
+        return explicit
+
+    title = str(current_track.get("track_name") or current_track.get("title") or "")
+    artist = str(current_track.get("artist") or current_track.get("channel") or "")
+    movie = str(current_track.get("movie") or current_track.get("album") or "")
+    subtitle = str(current_track.get("subtitle") or "")
+
+    detected = detect_language(f"{title} {movie} {subtitle}", artist, query="")
+    if detected:
+        return detected
+
+    video_id = str(current_track.get("video_id") or "").strip()
+    if db is not None and video_id:
+        try:
+            cached_song = await db.song_cache.find_one(
+                {"_id": video_id},
+                {"language": 1, "title": 1, "artist": 1, "movie": 1, "album": 1},
+            )
+            if cached_song:
+                if cached_song.get("language"):
+                    return str(cached_song["language"]).strip()
+                c_det = detect_language(
+                    f"{cached_song.get('title', '')} {cached_song.get('movie', '')} {cached_song.get('album', '')}",
+                    cached_song.get("artist", ""),
+                    query="",
+                )
+                if c_det:
+                    return c_det
+        except Exception:
+            pass
+
+    return ""
+
+
+def _select_diverse_tracks(
+    scored_candidates: List[tuple[float, dict]],
+    limit: int,
+    seed_artist: str = "",
+) -> List[dict]:
+    """
+    Industry-level MMR-style diversity re-ranker:
+      - Enforces canonical song-identity uniqueness (no duplicate songs/remixes/versions).
+      - Caps each primary artist to at most 2 tracks per batch (unless pool is small).
+      - Avoids placing the exact same primary artist or movie back-to-back.
+      - Prefers a complementary peer artist for position #0 so the very next track feels fresh.
+    """
+    seed_primary = _primary_artist_key(seed_artist)
+    pool = list(scored_candidates)
+    selected: List[dict] = []
+    selected_identities: List[str] = []
+    artist_counts: Dict[str, int] = {}
+    movie_counts: Dict[str, int] = {}
+
+    def _pick_pass(enforce_caps: bool) -> None:
+        nonlocal pool
+        while len(selected) < limit and pool:
+            best_idx = -1
+            best_eff_score = -1e9
+            prev_artist = _primary_artist_key(selected[-1].get("artist", "")) if selected else ""
+            prev_movie = (selected[-1].get("movie") or selected[-1].get("album") or "").strip().lower() if selected else ""
+
+            for idx, (base_s, cand) in enumerate(pool):
+                c_title = cand.get("title") or cand.get("track_name") or ""
+                c_artist = cand.get("artist") or cand.get("channel") or ""
+                if any(is_same_song_or_version(c_title, st, c_artist) for st in selected_identities):
+                    continue
+
+                p_art = _primary_artist_key(c_artist)
+                c_mov = (cand.get("movie") or cand.get("album") or "").strip().lower()
+                if c_mov == c_title.strip().lower():
+                    c_mov = ""
+
+                if enforce_caps:
+                    if p_art and artist_counts.get(p_art, 0) >= 2:
+                        continue
+                    if c_mov and movie_counts.get(c_mov, 0) >= 2:
+                        continue
+
+                eff = base_s
+                if len(selected) == 0 and seed_primary and p_art == seed_primary:
+                    eff -= 45.0  # Prefer a complementary peer artist for the immediate next track
+                if p_art and prev_artist and p_art == prev_artist:
+                    eff -= 60.0  # Separate identical artists
+                elif p_art and artist_counts.get(p_art, 0) >= 1:
+                    eff -= 20.0
+                if c_mov and prev_movie and c_mov == prev_movie:
+                    eff -= 30.0
+
+                if eff > best_eff_score:
+                    best_eff_score = eff
+                    best_idx = idx
+
+            if best_idx == -1:
+                break
+
+            _, chosen = pool.pop(best_idx)
+            c_title = chosen.get("title") or chosen.get("track_name") or ""
+            c_artist = chosen.get("artist") or chosen.get("channel") or ""
+            p_art = _primary_artist_key(c_artist)
+            c_mov = (chosen.get("movie") or chosen.get("album") or "").strip().lower()
+
+            selected.append(chosen)
+            selected_identities.append(c_title)
+            if p_art:
+                artist_counts[p_art] = artist_counts.get(p_art, 0) + 1
+            if c_mov and c_mov != c_title.strip().lower():
+                movie_counts[c_mov] = movie_counts.get(c_mov, 0) + 1
+
+    _pick_pass(enforce_caps=True)
+    if len(selected) < limit and pool:
+        _pick_pass(enforce_caps=False)
+
+    return selected[:limit]
+
+
+def _filter_radio_pool(
+    pool: List[dict],
+    seed_video_id: str,
+    seed_title: str,
+    seed_artist: str,
+    target_lang: str,
+    exclude_ids: set[str],
+    excluded_titles: List[str],
+    limit: int,
+) -> List[dict]:
+    """Filter a cached or freshly scored pool against session exclusions, same-song rules, and language lock."""
+    allow_non_orig = _is_non_original_version(seed_title)
+    target_low = (target_lang or "").strip().lower()
+    scored_pairs: List[tuple[float, dict]] = []
+
+    for idx, raw_t in enumerate(pool):
+        if not isinstance(raw_t, dict):
+            continue
+        vid = raw_t.get("video_id")
+        if not vid or vid == seed_video_id or vid in exclude_ids:
+            continue
+        c_title = raw_t.get("title") or raw_t.get("track_name") or ""
+        c_artist = raw_t.get("artist") or raw_t.get("channel") or ""
+        c_album = raw_t.get("album") or raw_t.get("movie") or ""
+        if not allow_non_orig and _is_non_original_version(c_title, c_album):
+            continue
+        if seed_title and is_same_song_or_version(c_title, seed_title, c_artist, seed_artist):
+            continue
+        if any(is_same_song_or_version(c_title, ex_t, c_artist) for ex_t in excluded_titles):
+            continue
+        if target_low:
+            if not _matches_category_language(raw_t, target_low):
+                continue
+            c_lang = detect_language(f"{c_title} {c_album}", c_artist, query="").lower()
+            if c_lang and c_lang != target_low:
+                continue
+        score = float(raw_t.get("_radio_score", max(100.0 - idx * 2.0, 10.0)))
+        cleaned = {k: v for k, v in raw_t.items() if k != "_radio_score"}
+        scored_pairs.append((score, cleaned))
+
+    return _select_diverse_tracks(scored_pairs, limit=limit, seed_artist=seed_artist)
+
+
 async def get_song_radio(
     current_track: dict,
     user_id: Optional[str] = None,
-    limit: int = 15
+    limit: int = 15,
+    exclude_ids: Optional[Iterable[str]] = None,
+    exclude_titles: Optional[Iterable[str]] = None,
 ) -> List[dict]:
     """
-    Generate an intelligent, continuous radio playlist based on the currently playing track.
+    Generate an industry-grade, continuous radio playlist based on the currently playing track.
     Combines:
-      1. YouTube Related Graph (audio continuity).
-      2. Artist Cluster (same/complementary artist hits).
-      3. Album / Movie Soundtrack Cluster.
-      4. Collaborative Transition Markov Graph.
-      5. User Favorite Affinity (injected for familiarity).
-    Ranks tracks using a multi-factor scoring algorithm with strict language consistency.
+      1. YTMusic Watch Radio + 'You might also like' + 'Similar artists' top songs.
+      2. Peer / Complementary Artist Hits (for Spotify-like discovery & separation).
+      3. Language-Locked Vibe / Genre / Movie Soundtrack Clusters.
+      4. Collaborative Transition Markov Graph + User Affinity.
+    Enforces strict song-identity deduplication, strict language consistency, and MMR diversity.
     """
-    video_id = current_track.get("video_id", "")
-    track_name = current_track.get("track_name") or current_track.get("title", "")
-    artist = current_track.get("artist", "")
-    movie = current_track.get("movie", "")
-    language = current_track.get("language") or "Telugu"
+    video_id = str(current_track.get("video_id") or "").strip()
+    track_name = str(current_track.get("track_name") or current_track.get("title") or "").strip()
+    artist = str(current_track.get("artist") or "").strip()
+    movie = str(current_track.get("movie") or "").strip()
 
     db = database.db
-    cache_key = f"radio:{video_id}:{language.lower()}:{limit}"
+    resolved_lang = await _resolve_seed_language(current_track, db)
+    target_lang = resolved_lang.lower()
 
-    # Check cache first (valid for 2 hours)
-    if db is not None:
+    excl_id_set = {str(x).strip() for x in (exclude_ids or []) if x and str(x).strip()}
+    excl_title_list = [str(x).strip() for x in (exclude_titles or []) if x and str(x).strip()]
+
+    # Check v2 cache (stores up to 30 scored candidates; filtered dynamically per session)
+    cache_key = f"radio_v2:{video_id}:{target_lang or 'auto'}"
+    if db is not None and video_id:
         try:
             cached = await db.recommendation_cache.find_one({
                 "_id": cache_key,
                 "cached_at": {"$gt": datetime.now(timezone.utc) - timedelta(hours=2)}
             })
-            if cached and cached.get("tracks") and len(cached["tracks"]) >= 5:
-                return cached["tracks"]
+            if cached and cached.get("tracks") and len(cached["tracks"]) >= 6:
+                eff_lang = target_lang or str(cached.get("language") or "").lower()
+                filtered_cached = _filter_radio_pool(
+                    cached["tracks"],
+                    seed_video_id=video_id,
+                    seed_title=track_name,
+                    seed_artist=artist,
+                    target_lang=eff_lang,
+                    exclude_ids=excl_id_set,
+                    excluded_titles=excl_title_list,
+                    limit=limit,
+                )
+                if len(filtered_cached) >= min(limit, 5):
+                    return filtered_cached
         except Exception:
             pass
 
     # Clean artist name to remove record labels
     clean_artist = artist if artist.lower() not in [
-        "think music", "aditya music", "t-series", "sony music", "saregama", "lahari music"
+        "think music", "aditya music", "t-series", "sony music", "saregama", "lahari music", "wave music"
     ] else ""
 
-    # === FAN OUT MULTI-SOURCE SEARCHES IN PARALLEL ===
-    tasks = []
+    async def _safe_cluster():
+        if not video_id:
+            return {"watch_tracks": [], "you_might_like": [], "similar_artists": []}
+        try:
+            return await asyncio.wait_for(get_radio_cluster(video_id, max_results=25), timeout=4.5)
+        except Exception as e:
+            logger.debug(f"Radio cluster timeout/error for {video_id}: {e}")
+            return {"watch_tracks": [], "you_might_like": [], "similar_artists": []}
 
-    # 1. YouTube related videos (strictly filtered for authentic single songs)
-    if video_id:
-        tasks.append(get_related_videos(video_id, max_results=12))
-    else:
-        tasks.append(asyncio.sleep(0, result=[]))
+    async def _safe_yt_search(q: str, max_res: int) -> List[dict]:
+        if not q:
+            return []
+        try:
+            return await asyncio.wait_for(
+                search_youtube(q, max_results=max_res, filter_mode="song", expand_albums=False),
+                timeout=4.5,
+            )
+        except Exception as e:
+            logger.debug(f"Radio search timeout/error for '{q}': {e}")
+            return []
 
-    # 2. Artist hit songs cluster (official audio)
-    if clean_artist:
-        artist_q = f"{clean_artist} {language} hit songs official audio"
-        tasks.append(search_youtube(artist_q, max_results=8, filter_mode="song"))
-    else:
-        tasks.append(asyncio.sleep(0, result=[]))
-
-    # 3. Movie soundtrack / Same vibe cluster (official audio)
-    if movie and movie.lower() != track_name.lower():
-        movie_q = f"{movie} {language} songs official audio"
-        tasks.append(search_youtube(movie_q, max_results=6, filter_mode="song"))
-    else:
-        genre_q = f"{language} latest hit melody songs official audio"
-        tasks.append(search_youtube(genre_q, max_results=6, filter_mode="song"))
-
-    # 4. Collaborative Transition Graph lookups
-    async def _get_graph_candidates():
+    async def _get_graph_candidates() -> List[dict]:
         if db is None or not video_id:
             return []
         try:
             node = await db.recommendation_graph.find_one({"track_id": video_id})
             if node and node.get("edges"):
-                edges = sorted(node["edges"], key=lambda x: x.get("weight", 0), reverse=True)[:5]
+                edges = sorted(node["edges"], key=lambda x: x.get("weight", 0), reverse=True)[:8]
                 target_ids = [e["target"] for e in edges]
                 tracks = []
                 cursor = db.song_cache.find({"_id": {"$in": target_ids}})
@@ -263,32 +495,146 @@ async def get_song_radio(
             pass
         return []
 
-    tasks.append(_get_graph_candidates())
+    async def _get_user_affinity_candidates() -> List[dict]:
+        if db is None or not user_id:
+            return []
+        try:
+            from bson import ObjectId
+            if not ObjectId.is_valid(user_id):
+                return []
+            u_oid = ObjectId(user_id)
+            liked_cursor = db.liked_songs.find({"user_id": u_oid}).sort("liked_at", -1).limit(15)
+            liked_docs = await liked_cursor.to_list(length=15)
+            out: List[dict] = []
+            for doc in liked_docs:
+                vid = doc.get("video_id")
+                if not vid or vid == video_id:
+                    continue
+                t_obj = {
+                    "video_id": vid,
+                    "title": doc.get("title") or "",
+                    "track_name": doc.get("title") or "",
+                    "artist": doc.get("artist") or "",
+                    "movie": doc.get("movie") or "",
+                    "language": doc.get("language") or "",
+                    "subtitle": doc.get("subtitle") or "",
+                    "duration": doc.get("duration") or 0,
+                    "thumbnail": "" if ("ytimg.com" in (doc.get("thumbnail") or "").lower() or "img.youtube.com" in (doc.get("thumbnail") or "").lower()) else (doc.get("thumbnail") or ""),
+                    "is_official": True,
+                }
+                if is_valid_single_song(t_obj):
+                    out.append(t_obj)
+            return out
+        except Exception:
+            return []
 
-    # Execute all candidate generators concurrently
+    artist_q = f"{clean_artist} {resolved_lang} hit songs".strip() if clean_artist else ""
+    movie_q = f"{movie} {resolved_lang} songs".strip() if (movie and movie.lower() != track_name.lower()) else ""
+    vibe_q = _infer_vibe_query(resolved_lang, clean_artist, movie, track_name)
+
+    # === FAN OUT PRIMARY CANDIDATE GENERATORS IN PARALLEL ===
+    tasks = [
+        _safe_cluster(),
+        _safe_yt_search(artist_q, 8),
+        _safe_yt_search(movie_q, 6),
+        _safe_yt_search(vibe_q, 12),
+        get_trending_tracks(target_lang, 12) if target_lang in CATEGORY_TARGET_LANGUAGE else asyncio.sleep(0, result=[]),
+        _get_graph_candidates(),
+        _get_user_affinity_candidates(),
+    ]
     results = await asyncio.gather(*tasks, return_exceptions=True)
 
-    related_tracks = results[0] if isinstance(results[0], list) else []
-    artist_tracks = results[1] if isinstance(results[1], list) else []
-    vibe_tracks = results[2] if isinstance(results[2], list) else []
-    graph_tracks = results[3] if isinstance(results[3], list) else []
+    cluster = results[0] if isinstance(results[0], dict) else {"watch_tracks": [], "you_might_like": [], "similar_artists": []}
+    watch_tracks = cluster.get("watch_tracks") or []
+    you_might_like = cluster.get("you_might_like") or []
+    similar_artists = cluster.get("similar_artists") or []
 
-    # === SCORE & RANK CANDIDATES ===
+    artist_tracks = results[1] if isinstance(results[1], list) else []
+    movie_tracks = results[2] if isinstance(results[2], list) else []
+    vibe_tracks = results[3] if isinstance(results[3], list) else []
+    trending_shelf = results[4] if isinstance(results[4], list) else []
+    graph_tracks = results[5] if isinstance(results[5], list) else []
+    affinity_tracks = results[6] if isinstance(results[6], list) else []
+
+    # If seed language was completely unknown, infer consensus language from watch/you_might_like tracks
+    if not target_lang:
+        lang_votes: Dict[str, int] = {}
+        for sample in (you_might_like + watch_tracks)[:10]:
+            s_title = sample.get("title") or ""
+            s_art = sample.get("artist") or ""
+            s_alb = sample.get("album") or sample.get("movie") or ""
+            d_lang = detect_language(f"{s_title} {s_alb}", s_art, query="")
+            if d_lang:
+                lang_votes[d_lang.lower()] = lang_votes.get(d_lang.lower(), 0) + 1
+        if lang_votes:
+            top_l, top_cnt = max(lang_votes.items(), key=lambda x: x[1])
+            if top_cnt >= 2:
+                target_lang = top_l
+                resolved_lang = top_l.capitalize()
+
+    # Fetch top songs from top 2 complementary similar artists (if available) for Spotify-like variety
+    peer_artist_tracks: List[dict] = []
+    if similar_artists:
+        peer_tasks = []
+        for sa in similar_artists:
+            sa_name = sa.get("name") or ""
+            sa_bid = sa.get("browse_id") or ""
+            if not sa_bid or (clean_artist and _artists_overlap(clean_artist, sa_name)):
+                continue
+            peer_tasks.append(asyncio.wait_for(get_artist_top_songs(sa_bid, max_results=5), timeout=2.5))
+            if len(peer_tasks) >= 2:
+                break
+        if peer_tasks:
+            peer_res = await asyncio.gather(*peer_tasks, return_exceptions=True)
+            for pr in peer_res:
+                if isinstance(pr, list):
+                    peer_artist_tracks.extend(pr)
+
+    # Normalize lean trending shelf tracks (they have id, title, subtitle)
+    normalized_trending: List[dict] = []
+    for lt in trending_shelf:
+        if not isinstance(lt, dict):
+            continue
+        vid = lt.get("video_id") or lt.get("id")
+        if not vid:
+            continue
+        sub = str(lt.get("subtitle") or "")
+        sub_parts = [p.strip() for p in sub.split("•")] if "•" in sub else [sub]
+        normalized_trending.append({
+            "video_id": vid,
+            "title": lt.get("title") or "",
+            "track_name": lt.get("title") or "",
+            "movie": sub_parts[0] if len(sub_parts) > 1 else "",
+            "language": resolved_lang or (sub_parts[1] if len(sub_parts) > 1 else ""),
+            "artist": sub_parts[0] if len(sub_parts) == 1 else "",
+            "subtitle": sub,
+            "thumbnail": "" if ("ytimg.com" in (lt.get("thumbnail") or "").lower() or "img.youtube.com" in (lt.get("thumbnail") or "").lower()) else (lt.get("thumbnail") or ""),
+            "is_official": True,
+            "is_art_track": True,
+        })
+
+    # === SCORE & FILTER CANDIDATES ===
     candidates: Dict[str, dict] = {}
     scores: Dict[str, float] = {}
+    lang_confirmed: Dict[str, bool] = {}
 
-    target_lang = language.lower()
+    allow_non_orig_seed = _is_non_original_version(track_name)
+    is_regional_indian = target_lang in _REGIONAL_INDIAN_LANGUAGES
 
-    def _process_track(t: dict, base_score: float, reason: str):
+    def _process_track(
+        t: dict,
+        base_score: float,
+        reason: str,
+        language_corroborated: bool = False,
+        rank_bonus: float = 0.0,
+    ) -> None:
         if not t or not isinstance(t, dict):
             return
-        vid = t.get("video_id")
+        vid = t.get("video_id") or t.get("id")
         if not vid or vid == video_id:
-            return  # Don't recommend the currently playing track
+            return
 
-        # Strict Single-Song Guardrails:
-        # 1. Ignore compilations / jukeboxes (> 360s / 6 mins) or < 45s clips
-        duration = t.get("duration", 0)
+        duration = int(t.get("duration") or 0)
         if duration > MAX_SONG_DURATION or (0 < duration < MIN_SONG_DURATION):
             return
         if t.get("track_type") == "playlist":
@@ -296,87 +642,133 @@ async def get_song_radio(
 
         title = t.get("title") or t.get("track_name") or ""
         uploader = t.get("artist") or t.get("uploader") or t.get("channel") or ""
+        album = t.get("album") or t.get("movie") or ""
 
-        # 2. Reject compilation titles, full movies, and fan-edited audio
         if is_compilation_or_junk(title, duration):
             return
-
-        # 3. Reject unofficial fan-made channels (editz, status, slowed, fanclub, etc.)
         if is_unofficial_source(uploader):
             return
+        if not allow_non_orig_seed and _is_non_original_version(title, album):
+            return
+        if track_name and is_same_song_or_version(title, track_name, uploader, artist):
+            return
 
+        # Strict Language Consistency Gate
+        own_lang = detect_language(f"{title} {album}", uploader, query="").lower()
+        sub_lang = detect_language(str(t.get("subtitle") or ""), "", query="").lower()
+        explicit_t_lang = str(t.get("language") or "").strip().lower()
+        cand_lang = own_lang or sub_lang or explicit_t_lang
+
+        if target_lang:
+            if not _matches_category_language(t, target_lang):
+                return
+            if cand_lang and cand_lang != target_lang:
+                return
+
+        is_confirmed = False
+        if not target_lang:
+            is_confirmed = True
+        elif cand_lang == target_lang:
+            is_confirmed = True
+        elif language_corroborated:
+            is_confirmed = True
+        elif target_lang == "english" and not _CATEGORY_NON_SCRIPT_RANGES["english"].search(f"{title} {uploader} {album}"):
+            is_confirmed = True
+
+        # Check corroboration / upgrade existing candidate
         if vid not in candidates:
-            candidates[vid] = t
-            candidates[vid]["vibe_reason"] = reason
-            scores[vid] = base_score
+            entry = dict(t)
+            entry["video_id"] = vid
+            entry["vibe_reason"] = reason
+            if target_lang and not entry.get("language") and is_confirmed:
+                entry["language"] = resolved_lang
+            candidates[vid] = entry
+            scores[vid] = base_score + rank_bonus
+            lang_confirmed[vid] = is_confirmed
         else:
-            scores[vid] += base_score  # Boost if returned by multiple sources
+            scores[vid] += base_score * 0.65 + 15.0  # Consensus boost across signals
+            if is_confirmed:
+                lang_confirmed[vid] = True
+                if target_lang and not candidates[vid].get("language"):
+                    candidates[vid]["language"] = resolved_lang
+            return  # Don't double-count static metadata bonuses
 
-        # Boost verified official music channels and celebrity artists heavily
+        if t.get("is_art_track") or t.get("source") in ("ytmusic", "ytmusic_watch", "ytmusic_you_might_like", "ytmusic_similar_artist"):
+            scores[vid] += 25.0
         if is_official_music_source(uploader, title) or t.get("is_official"):
-            scores[vid] += 50.0
-
-        # Ideal song duration bonus (+15.0) for standard 2-5 min songs
+            scores[vid] += 30.0
         if MIN_SONG_DURATION <= duration <= IDEAL_SONG_DURATION_MAX:
             scores[vid] += 15.0
 
-        # Language affinity scoring
-        track_lang = (t.get("language") or "").lower()
-        title_sub = (t.get("title", "") + " " + t.get("subtitle", "")).lower()
+        if target_lang:
+            if cand_lang == target_lang:
+                scores[vid] += 55.0
+            elif is_confirmed:
+                scores[vid] += 30.0
+            elif is_regional_indian:
+                scores[vid] -= 35.0  # Uncorroborated cross-lingual candidate
 
-        if track_lang == target_lang or target_lang in title_sub:
-            scores[vid] += 30.0
-        elif track_lang and track_lang != target_lang:
-            scores[vid] -= 25.0  # Penalize mismatched language
+        if clean_artist and _artists_overlap(clean_artist, uploader):
+            scores[vid] += 8.0
+        if movie and movie.lower() != track_name.lower() and movie.lower() in f"{album} {title}".lower():
+            scores[vid] += 12.0
 
-        # Artist affinity scoring
-        if clean_artist and clean_artist.lower() in (t.get("artist", "") + " " + t.get("title", "")).lower():
-            scores[vid] += 20.0
+    for idx, t in enumerate(you_might_like):
+        _process_track(t, 52.0, "You Might Also Like", language_corroborated=False, rank_bonus=max(0.0, 12.0 - idx * 0.8))
 
-        # Movie / Album affinity scoring
-        if movie and movie.lower() in (t.get("movie", "") + " " + t.get("title", "")).lower():
-            scores[vid] += 20.0
+    for idx, t in enumerate(watch_tracks):
+        _process_track(t, 42.0, "Similar Vibe", language_corroborated=False, rank_bonus=max(0.0, 10.0 - idx * 0.5))
 
-    for t in related_tracks:
-        _process_track(t, 25.0, "Similar Vibe")
-
-    for t in artist_tracks:
-        _process_track(t, 25.0, f"More by {clean_artist or 'Artist'}")
-
-    for t in vibe_tracks:
-        _process_track(t, 18.0, "Trending in " + language)
+    for idx, t in enumerate(peer_artist_tracks):
+        _process_track(t, 38.0, "Similar Artist", language_corroborated=(target_lang == "english"), rank_bonus=max(0.0, 6.0 - idx * 0.5))
 
     for t in graph_tracks:
-        _process_track(t, 35.0, "Listeners Also Played")
+        _process_track(t, 38.0, "Listeners Also Played", language_corroborated=False)
 
-    # Sort candidates by score descending
-    sorted_vids = sorted(scores.keys(), key=lambda k: scores[k], reverse=True)
-    ranked_tracks = [candidates[vid] for vid in sorted_vids[:limit]]
+    for idx, t in enumerate(vibe_tracks):
+        _process_track(t, 30.0, f"{resolved_lang or 'Top'} Vibe Mix", language_corroborated=True, rank_bonus=max(0.0, 6.0 - idx * 0.4))
 
-    # If too few candidates found, fallback to official single-song search in target language
-    if len(ranked_tracks) < 6:
-        fallback_query = f"{language} top hit songs official audio"
-        extras = await search_youtube(fallback_query, max_results=8, filter_mode="song")
-        seen_ids = set(t["video_id"] for t in ranked_tracks)
-        seen_ids.add(video_id)
-        for e in extras:
-            if e.get("video_id") and e["video_id"] not in seen_ids and is_valid_single_song(e):
-                seen_ids.add(e["video_id"])
-                e["vibe_reason"] = f"Top {language} Hit"
-                ranked_tracks.append(e)
+    for idx, t in enumerate(normalized_trending):
+        _process_track(t, 28.0, f"Trending in {resolved_lang or 'Music'}", language_corroborated=True, rank_bonus=max(0.0, 6.0 - idx * 0.4))
 
-    final_list = ranked_tracks[:limit]
+    for t in artist_tracks:
+        _process_track(t, 26.0, f"More by {clean_artist or 'Artist'}", language_corroborated=bool(resolved_lang))
 
-    # Cache the result in MongoDB
-    if db is not None and final_list:
+    for t in movie_tracks:
+        _process_track(t, 24.0, f"From {movie}", language_corroborated=bool(resolved_lang))
+
+    for t in affinity_tracks:
+        _process_track(t, 20.0, "From Your Likes", language_corroborated=False)
+
+    # For regional Indian radio, keep only language-confirmed candidates whenever >= 6 confirmed tracks exist
+    confirmed_vids = [vid for vid, ok in lang_confirmed.items() if ok]
+    if is_regional_indian and len(confirmed_vids) >= min(limit, 6):
+        eligible_vids = confirmed_vids
+    else:
+        eligible_vids = list(scores.keys())
+
+    pool_pairs = sorted(
+        [(scores[vid], candidates[vid]) for vid in eligible_vids],
+        key=lambda x: x[0],
+        reverse=True,
+    )
+
+    # Save enriched candidate pool (up to 30 tracks) to MongoDB cache before dynamic exclusion
+    cached_pool: List[dict] = []
+    for sc, trk in pool_pairs[:30]:
+        entry = dict(trk)
+        entry["_radio_score"] = round(sc, 2)
+        cached_pool.append(entry)
+
+    if db is not None and video_id and cached_pool:
         try:
             await db.recommendation_cache.update_one(
                 {"_id": cache_key},
                 {
                     "$set": {
                         "video_id": video_id,
-                        "language": language,
-                        "tracks": final_list,
+                        "language": resolved_lang,
+                        "tracks": cached_pool,
                         "cached_at": datetime.now(timezone.utc),
                     }
                 },
@@ -385,7 +777,16 @@ async def get_song_radio(
         except Exception:
             pass
 
-    return final_list
+    return _filter_radio_pool(
+        cached_pool,
+        seed_video_id=video_id,
+        seed_title=track_name,
+        seed_artist=artist,
+        target_lang=target_lang,
+        exclude_ids=excl_id_set,
+        excluded_titles=excl_title_list,
+        limit=limit,
+    )
 
 
 CORE_FEED_SECTIONS = ("trending", "telugu", "hindi", "english", "lofi")

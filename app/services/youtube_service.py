@@ -518,6 +518,57 @@ def get_stream_opts(codec: str = "auto") -> dict:
     return opts
 
 
+_TELUGU_EXCLUSIVE_ARTISTS = [
+    "devi sri prasad", "thaman s", "s. thaman", "mickey j meyer", "mickey j. meyer",
+    "bheems ceciroleo", "bheems cecirolio", "chaitan bharadwaj", "ram miriyala",
+    "rahul sipligunj", "anurag kulkarni", "anurag kulakarni", "kaala bhairava",
+    "kasarla shyam", "ramajogayya sastry", "anantha sriram", "anantha sreeram",
+    "bhaskarabhatla", "sirivennela", "chandrabose", "chandra bose", "veturi",
+    "krishna kanth", "kalyan chakravarthy", "kittu vissapragada", "vivek sagar",
+    "vijai bulganin", "mangli", "geetha arts", "mythri movie makers",
+    "sri venkateswara creations", "vyjayanthi movies", "vyjayanthi network",
+]
+_TAMIL_EXCLUSIVE_ARTISTS = [
+    "yugabharathi", "arun raja kamraj", "madhan karky", "na. muthukumar",
+    "vairamuthu", "dhibu ninan thomas", "sai abhyankkar", "think indie",
+    "lyca productions", "red giant movies",
+]
+_HINDI_EXCLUSIVE_ARTISTS = [
+    "pritam", "mithoon", "sachin-jigar", "sachin jigar", "vishal-shekhar",
+    "vishal shekhar", "tanishk bagchi", "amaal mallik", "atif aslam",
+    "jubin nautiyal", "darshan raval", "aditya rikhari", "vishal mishra",
+    "sachet-parampara", "irshad kamil", "amitabh bhattacharya", "ankit tiwari",
+    "tulsi kumar", "stebin ben", "anuv jain", "prateek kuhad", "dharma productions",
+]
+_PUNJABI_EXCLUSIVE_ARTISTS = [
+    "diljit dosanjh", "ap dhillon", "karan aujla", "sidhu moose wala",
+    "guru randhawa", "harrdy sandhu", "ammy virk",
+]
+_MALAYALAM_EXCLUSIVE_ARTISTS = [
+    "sushin shyam", "dabzee", "rex vijayan", "vineeth sreenivasan", "vinayak sasikumar",
+]
+_ENGLISH_EXCLUSIVE_ARTISTS = [
+    "ed sheeran", "taylor swift", "charlie puth", "dua lipa", "the weeknd",
+    "bruno mars", "justin bieber", "billie eilish", "shawn mendes", "maroon 5",
+    "coldplay", "imagine dragons", "post malone", "adele", "drake", "eminem",
+    "rihanna", "katy perry", "selena gomez", "one direction", "camila cabello",
+    "alan walker", "avicii", "david guetta", "marshmello", "ariana grande",
+    "harry styles", "olivia rodrigo", "sabrina carpenter", "sam smith",
+    "lewis capaldi", "onerepublic", "the chainsmokers", "miley cyrus", "khalid",
+    "doja cat", "kendrick lamar", "travis scott", "calvin harris", "martin garrix",
+    "kygo", "niall horan", "backstreet boys", "linkin park", "sia", "zayn",
+    "vevo", "atlantic records", "republic records", "columbia records",
+    "warner records", "interscope", "def jam", "rca records",
+]
+
+
+def _has_artist_token(text_lower: str, names: List[str]) -> bool:
+    for name in names:
+        if re.search(r"(?<![a-z0-9])" + re.escape(name) + r"(?![a-z0-9])", text_lower):
+            return True
+    return False
+
+
 def detect_language(raw_title: str, uploader: str, query: str = "") -> str:
     """Detect language of a song from title, uploader, or query."""
     combined = f"{raw_title} {uploader} {query}".lower()
@@ -566,6 +617,21 @@ def detect_language(raw_title: str, uploader: str, query: str = "") -> str:
         return "Kannada"
     if any(k in upl_lower for k in ["speed records", "apna punjab", "geet mp3"]):
         return "Punjabi"
+
+    # Unambiguous artist / lyricist / label signatures on track's own metadata (never query)
+    own_lower = title_upl.lower()
+    if _has_artist_token(own_lower, _TELUGU_EXCLUSIVE_ARTISTS):
+        return "Telugu"
+    if _has_artist_token(own_lower, _TAMIL_EXCLUSIVE_ARTISTS):
+        return "Tamil"
+    if _has_artist_token(own_lower, _HINDI_EXCLUSIVE_ARTISTS):
+        return "Hindi"
+    if _has_artist_token(own_lower, _PUNJABI_EXCLUSIVE_ARTISTS):
+        return "Punjabi"
+    if _has_artist_token(own_lower, _MALAYALAM_EXCLUSIVE_ARTISTS):
+        return "Malayalam"
+    if _has_artist_token(own_lower, _ENGLISH_EXCLUSIVE_ARTISTS):
+        return "English"
 
     return ""
 
@@ -813,8 +879,8 @@ def _extract_track_from_entry(entry: dict, query: str = "") -> Optional[dict]:
 
     meta = _parse_track_metadata(raw_title, uploader, query)
 
-    # Canonical high-performance YouTube thumbnail (exact 48 bytes, 0 tracking tokens)
-    thumbnail = f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg"
+    # Do not emit YouTube video frame thumbnails (official catalog artwork is resolved separately)
+    thumbnail = ""
 
     duration = int(entry.get("duration") or 0)
     track_type = _classify_track_type(raw_title, duration)
@@ -883,18 +949,18 @@ def _extract_track_from_ytmusic(item: dict, query: str = "", source: str = "ytmu
 
     duration = int(item.get("duration_seconds") or 0) or _parse_duration_str(item.get("duration") or item.get("length"))
 
-    # Prefer square YouTube Music album artwork (upscaled cleanly to 544x544)
-    thumbs = item.get("thumbnails") or item.get("thumbnail") or []
-    thumb_url = ""
-    if isinstance(thumbs, list) and thumbs:
-        last_t = thumbs[-1]
-        if isinstance(last_t, dict) and last_t.get("url"):
-            thumb_url = re.sub(r"=w\d+-h\d+[^&]*", "=w544-h544-l90-rj", last_t["url"])
-    if not thumb_url:
-        thumb_url = f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg"
-
     video_type = (item.get("videoType") or "").upper()
     is_art_track = (video_type == "MUSIC_VIDEO_TYPE_ATV") or (item.get("resultType") == "song" and video_type != "MUSIC_VIDEO_TYPE_OMV")
+
+    # Prefer square YouTube Music Art Track album artwork only (never YouTube video thumbnails)
+    thumbs = item.get("thumbnails") or item.get("thumbnail") or []
+    thumb_url = ""
+    if is_art_track and isinstance(thumbs, list) and thumbs:
+        last_t = thumbs[-1]
+        if isinstance(last_t, dict) and last_t.get("url"):
+            candidate_url = re.sub(r"=w\d+-h\d+[^&]*", "=w544-h544-l90-rj", last_t["url"])
+            if "ytimg.com" not in candidate_url.lower() and "img.youtube.com" not in candidate_url.lower():
+                thumb_url = candidate_url
     track_type = _classify_track_type(raw_title, duration)
 
     return {
@@ -1038,7 +1104,7 @@ def _search_ytmusic_matching_album_tracks_sync(query: str) -> List[dict]:
             clean_t = clean_spotify_title(t_title)
             subtitle = f"{movie_clean} • {t_lang}" if movie_clean and t_lang else (movie_clean or t_artists)
             vtype = (t_item.get("videoType") or "").upper()
-            thumb = alb_thumb_url or f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg"
+            thumb = alb_thumb_url if (alb_thumb_url and "ytimg.com" not in alb_thumb_url.lower() and "img.youtube.com" not in alb_thumb_url.lower()) else ""
 
             album_tracks.append({
                 "video_id": vid,
@@ -1296,7 +1362,7 @@ async def get_video_info(video_id: str) -> Optional[dict]:
                         "subtitle": cached.get("subtitle", ""),
                         "album": cached.get("album") or cached.get("movie") or "",
                         "duration": int(cached.get("duration") or 0),
-                        "thumbnail": cached.get("thumbnail") or f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg",
+                        "thumbnail": "" if ("ytimg.com" in (cached.get("thumbnail") or "").lower() or "img.youtube.com" in (cached.get("thumbnail") or "").lower()) else (cached.get("thumbnail") or ""),
                         "view_count": cached.get("view_count") or 0,
                         "webpage_url": cached.get("webpage_url") or f"https://www.youtube.com/watch?v={video_id}",
                         "source": cached.get("source") or "youtube",
@@ -1742,6 +1808,107 @@ async def get_related_videos(video_id: str, max_results: int = 10) -> List[dict]
     return await loop.run_in_executor(_ytdlp_executor, _get_related)
 
 
+async def get_radio_cluster(video_id: str, max_results: int = 25) -> dict:
+    """
+    Fetch an industry-grade YTMusic radio cluster for a seed track:
+      - watch_tracks: YouTube Music watch radio continuation
+      - you_might_like: Curated 'You might also like' tracks from get_song_related
+      - similar_artists: Similar artist names and browseIds for peer-artist diversity
+    Explicitly skips 'Other performances' (covers/remixes/live variants of the same song).
+    """
+    def _fetch_cluster() -> dict:
+        watch_tracks: List[dict] = []
+        you_might_like: List[dict] = []
+        similar_artists: List[dict] = []
+        seen_ids = {video_id} if video_id else set()
+
+        yt = _get_ytmusic()
+        if yt is not None and video_id:
+            try:
+                wp = yt.get_watch_playlist(videoId=video_id, limit=max_results + 10) or {}
+                for item in (wp.get("tracks") or []):
+                    t = _extract_track_from_ytmusic(item, source="ytmusic_watch")
+                    if not t or not t.get("video_id") or t["video_id"] in seen_ids:
+                        continue
+                    if not is_valid_single_song(t):
+                        continue
+                    watch_tracks.append(t)
+                    seen_ids.add(t["video_id"])
+                    if len(watch_tracks) >= max_results:
+                        break
+
+                related_bid = wp.get("related")
+                if related_bid and hasattr(yt, "get_song_related"):
+                    try:
+                        shelves = yt.get_song_related(related_bid) or []
+                        for shelf in shelves:
+                            if not isinstance(shelf, dict):
+                                continue
+                            s_title = (shelf.get("title") or "").strip().lower()
+                            contents = shelf.get("contents") or []
+                            if "you might also like" in s_title:
+                                for item in contents:
+                                    t = _extract_track_from_ytmusic(item, source="ytmusic_you_might_like")
+                                    if not t or not t.get("video_id") or t["video_id"] == video_id:
+                                        continue
+                                    if not is_valid_single_song(t):
+                                        continue
+                                    you_might_like.append(t)
+                            elif "similar artists" in s_title:
+                                for item in contents:
+                                    if not isinstance(item, dict):
+                                        continue
+                                    a_name = (item.get("title") or item.get("artist") or "").strip()
+                                    a_bid = (item.get("browseId") or "").strip()
+                                    if a_name:
+                                        similar_artists.append({"name": a_name, "browse_id": a_bid})
+                    except Exception as re_err:
+                        logger.debug(f"YTMusic get_song_related skipped for {video_id}: {re_err}")
+            except Exception as wp_err:
+                logger.debug(f"YTMusic watch playlist skipped for {video_id}: {wp_err}")
+
+        return {
+            "watch_tracks": watch_tracks,
+            "you_might_like": you_might_like,
+            "similar_artists": similar_artists,
+        }
+
+    loop = asyncio.get_running_loop()
+    cluster = await loop.run_in_executor(_ytdlp_executor, _fetch_cluster)
+    if not cluster["watch_tracks"] and not cluster["you_might_like"] and video_id:
+        fallback_rel = await get_related_videos(video_id, max_results=min(max_results, 12))
+        cluster["watch_tracks"] = fallback_rel
+    return cluster
+
+
+async def get_artist_top_songs(browse_id: str, max_results: int = 6) -> List[dict]:
+    """Fetch an artist's top official Art Tracks from YTMusic by browseId."""
+    if not browse_id:
+        return []
+
+    def _fetch() -> List[dict]:
+        yt = _get_ytmusic()
+        if yt is None:
+            return []
+        try:
+            art = yt.get_artist(browse_id) or {}
+            raw_songs = (art.get("songs") or {}).get("results") or []
+            out: List[dict] = []
+            for item in raw_songs[: max_results * 2]:
+                t = _extract_track_from_ytmusic(item, source="ytmusic_similar_artist")
+                if t and t.get("video_id") and is_valid_single_song(t):
+                    out.append(t)
+                    if len(out) >= max_results:
+                        break
+            return out
+        except Exception as e:
+            logger.debug(f"get_artist_top_songs failed for {browse_id}: {e}")
+            return []
+
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(_ytdlp_executor, _fetch)
+
+
 _NON_ORIGINAL_VERSION_RE = re.compile(
     r"\b("
     r"cover|remix|lofi|lo-fi|mashup|karaoke|instrumental|unplugged|live|"
@@ -1782,6 +1949,54 @@ def _normalize_lang_match_text(text: str, strip_languages: bool = True) -> str:
         s = _LANGUAGE_NAMES_RE.sub("", s)
     s = re.sub(r"[^a-z0-9\s]", " ", s.lower())
     return re.sub(r"\s+", " ", s).strip()
+
+
+_VERSION_SUFFIX_RE = re.compile(
+    r"\b("
+    r"remix|acoustic|live|unplugged|instrumental|karaoke|cover|slowed|reverb|lofi|lo-fi|"
+    r"radio\s*edit|extended(?:\s*mix)?|8d|3d|version|deluxe(?:\s*edition)?|remastered|"
+    r"remaster|edit|mix|mashup|reprise|session|demo|clean|explicit|mono|stereo"
+    r")\b",
+    re.IGNORECASE,
+)
+
+
+def normalize_song_identity(title: str, artist: str = "") -> str:
+    """
+    Produce a canonical song-identity key so different uploads, providers, remixes,
+    acoustic/live variants, or 'Artist - Title' formats of the same song collapse identically.
+    """
+    if not title:
+        return ""
+    raw = str(title).strip()
+    if " - " in raw and artist:
+        left, right = raw.split(" - ", 1)
+        if _artists_overlap(left, artist) or left.strip().lower() in artist.lower() or artist.lower() in left.strip().lower():
+            raw = right
+    s = _normalize_lang_match_text(raw, strip_languages=True)
+    s = _VERSION_SUFFIX_RE.sub("", s)
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def is_same_song_or_version(title_a: str, title_b: str, artist_a: str = "", artist_b: str = "") -> bool:
+    """
+    Return True if two tracks represent the same song, an alternate version/remix/cover,
+    or a mashup incorporating the other song's full title.
+    """
+    na = normalize_song_identity(title_a, artist_a)
+    nb = normalize_song_identity(title_b, artist_b)
+    if not na or not nb:
+        return False
+    if na == nb or na.replace(" ", "") == nb.replace(" ", ""):
+        return True
+    if _titles_match(title_a, title_b):
+        return True
+    # Catch mashups / cross-edits like "Shape of You x Mann Mera" or "Shape of You Carnatic Mix"
+    shorter, longer = (na, nb) if len(na) <= len(nb) else (nb, na)
+    if (len(shorter) >= 8 or (len(shorter) >= 6 and " " in shorter)):
+        if re.search(rf"\b{re.escape(shorter)}\b", longer):
+            return True
+    return False
 
 
 def _normalize_movie_name(movie: str) -> str:

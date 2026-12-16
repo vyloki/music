@@ -7,6 +7,15 @@
 const Auth = {
     _eventsBound: false,
     _accessToken: null,
+    _pendingRegisterPayload: null,
+    _pendingResetEmail: '',
+    _otpCooldownTimers: {},
+    _passwordToggleConfig: {
+        'toggle-login-password': 'login-password',
+        'toggle-register-password': 'register-password',
+        'toggle-reset-password': 'reset-new-password',
+        'toggle-provider-secret': 'provider-secret-input',
+    },
 
     _isNativePlatform() {
         return typeof window !== 'undefined' && (
@@ -65,7 +74,14 @@ const Auth = {
 
     clearSensitiveInputs() {
         if (typeof document === 'undefined') return;
-        for (const formId of ['login-form', 'register-form', 'provider-add-form']) {
+        for (const formId of [
+            'login-form',
+            'register-form',
+            'register-otp-form',
+            'forgot-password-form',
+            'reset-password-form',
+            'provider-add-form',
+        ]) {
             const form = document.getElementById(formId);
             if (form && typeof form.reset === 'function') {
                 form.reset();
@@ -77,6 +93,10 @@ const Auth = {
             'register-username',
             'register-email',
             'register-password',
+            'register-otp-code',
+            'forgot-email',
+            'reset-otp-code',
+            'reset-new-password',
             'provider-username-input',
             'provider-secret-input',
         ]) {
@@ -88,20 +108,121 @@ const Auth = {
                 }
             }
         }
-        for (const errId of ['login-error', 'register-error']) {
+        for (const errId of [
+            'login-error',
+            'register-error',
+            'register-otp-error',
+            'forgot-error',
+            'reset-error',
+        ]) {
             const errEl = document.getElementById(errId);
             if (errEl) {
                 errEl.textContent = '';
                 errEl.classList?.add('hidden');
             }
         }
+        this.resetPasswordVisibility();
+    },
+
+    _setPasswordVisibility(btn, visible) {
+        if (typeof document === 'undefined' || !btn) return;
+        const targetId = btn.dataset?.passwordTarget || btn.getAttribute?.('data-password-target') || this._passwordToggleConfig[btn.id];
+        const input = targetId ? document.getElementById(targetId) : null;
+        if (input) {
+            input.type = visible ? 'text' : 'password';
+        }
+        const isProviderSecret = targetId === 'provider-secret-input';
+        const label = isProviderSecret
+            ? (visible ? 'Hide password or token' : 'Show password or token')
+            : (visible ? 'Hide password' : 'Show password');
+        btn.setAttribute?.('aria-pressed', visible ? 'true' : 'false');
+        btn.setAttribute?.('aria-label', label);
+        btn.setAttribute?.('title', label);
+
+        const eyeEl = btn.querySelector?.('.icon-eye');
+        const eyeOffEl = btn.querySelector?.('.icon-eye-off');
+        if (visible) {
+            eyeEl?.classList?.add('hidden');
+            eyeOffEl?.classList?.remove('hidden');
+        } else {
+            eyeEl?.classList?.remove('hidden');
+            eyeOffEl?.classList?.add('hidden');
+        }
+    },
+
+    resetPasswordVisibility(targetIds = null) {
+        if (typeof document === 'undefined') return;
+        const filterSet = Array.isArray(targetIds) ? new Set(targetIds) : null;
+        for (const [toggleId, inputId] of Object.entries(this._passwordToggleConfig)) {
+            if (filterSet && !filterSet.has(inputId)) continue;
+            const btn = document.getElementById(toggleId);
+            if (btn) {
+                this._setPasswordVisibility(btn, false);
+            } else {
+                const input = document.getElementById(inputId);
+                if (input) input.type = 'password';
+            }
+        }
+    },
+
+    _showAuthForm(activeFormId) {
+        if (typeof document === 'undefined') return;
+        for (const formId of [
+            'login-form',
+            'register-form',
+            'register-otp-form',
+            'forgot-password-form',
+            'reset-password-form',
+        ]) {
+            const formEl = document.getElementById(formId);
+            if (!formEl || !formEl.classList) continue;
+            if (formId === activeFormId) {
+                formEl.classList.remove('hidden');
+            } else {
+                formEl.classList.add('hidden');
+            }
+        }
+    },
+
+    _clearPendingAuthState() {
+        this._pendingRegisterPayload = null;
+        this._pendingResetEmail = '';
+        for (const key of Object.keys(this._otpCooldownTimers || {})) {
+            if (typeof clearInterval === 'function') {
+                clearInterval(this._otpCooldownTimers[key]);
+            }
+            delete this._otpCooldownTimers[key];
+        }
+    },
+
+    _startResendCooldown(btnId, seconds = 30) {
+        if (typeof document === 'undefined') return;
+        const btn = document.getElementById(btnId);
+        if (!btn) return;
+        if (this._otpCooldownTimers[btnId] && typeof clearInterval === 'function') {
+            clearInterval(this._otpCooldownTimers[btnId]);
+        }
+        let remaining = seconds;
+        btn.disabled = true;
+        btn.textContent = `Resend code (${remaining}s)`;
+        if (typeof setInterval !== 'function') return;
+        this._otpCooldownTimers[btnId] = setInterval(() => {
+            remaining -= 1;
+            if (remaining <= 0) {
+                clearInterval(this._otpCooldownTimers[btnId]);
+                delete this._otpCooldownTimers[btnId];
+                btn.disabled = false;
+                btn.textContent = 'Resend code';
+            } else {
+                btn.textContent = `Resend code (${remaining}s)`;
+            }
+        }, 1000);
     },
 
     resetAuthModalView() {
         this.clearSensitiveInputs();
-        if (typeof document === 'undefined') return;
-        document.getElementById('register-form')?.classList?.add('hidden');
-        document.getElementById('login-form')?.classList?.remove('hidden');
+        this._clearPendingAuthState();
+        this._showAuthForm('login-form');
     },
 
     syncSessionView() {
@@ -167,20 +288,108 @@ const Auth = {
             this.register();
         });
 
-        // Toggle between login/register (scrub sensitive inputs on every switch)
+        // Register OTP verification form
+        document.getElementById('register-otp-form')?.addEventListener('submit', (e) => {
+            e.preventDefault();
+            this.verifyRegisterOtp();
+        });
+
+        // Forgot password form
+        document.getElementById('forgot-password-form')?.addEventListener('submit', (e) => {
+            e.preventDefault();
+            this.requestPasswordReset();
+        });
+
+        // Reset password form
+        document.getElementById('reset-password-form')?.addEventListener('submit', (e) => {
+            e.preventDefault();
+            this.confirmPasswordReset();
+        });
+
+        // Toggle between login/register/forgot/reset (scrub sensitive inputs on every switch)
         document.getElementById('show-register')?.addEventListener('click', (e) => {
             e.preventDefault();
             this.clearSensitiveInputs();
-            document.getElementById('login-form')?.classList.add('hidden');
-            document.getElementById('register-form')?.classList.remove('hidden');
+            this._clearPendingAuthState();
+            this._showAuthForm('register-form');
         });
 
         document.getElementById('show-login')?.addEventListener('click', (e) => {
             e.preventDefault();
             this.clearSensitiveInputs();
-            document.getElementById('register-form')?.classList.add('hidden');
-            document.getElementById('login-form')?.classList.remove('hidden');
+            this._clearPendingAuthState();
+            this._showAuthForm('login-form');
         });
+
+        document.getElementById('show-forgot-password')?.addEventListener('click', (e) => {
+            e.preventDefault();
+            const loginEmail = document.getElementById('login-email')?.value?.trim() || '';
+            this.clearSensitiveInputs();
+            this._clearPendingAuthState();
+            const forgotEmailInput = document.getElementById('forgot-email');
+            if (forgotEmailInput && loginEmail) {
+                forgotEmailInput.value = loginEmail;
+            }
+            this._showAuthForm('forgot-password-form');
+            forgotEmailInput?.focus?.();
+        });
+
+        document.getElementById('back-to-register')?.addEventListener('click', (e) => {
+            e.preventDefault();
+            const pending = this._pendingRegisterPayload;
+            this.clearSensitiveInputs();
+            this._clearPendingAuthState();
+            if (pending) {
+                const userEl = document.getElementById('register-username');
+                const emailEl = document.getElementById('register-email');
+                if (userEl) userEl.value = pending.username || '';
+                if (emailEl) emailEl.value = pending.email || '';
+            }
+            this._showAuthForm('register-form');
+        });
+
+        document.getElementById('back-to-login-from-forgot')?.addEventListener('click', (e) => {
+            e.preventDefault();
+            this.resetAuthModalView();
+        });
+
+        document.getElementById('back-to-login-from-reset')?.addEventListener('click', (e) => {
+            e.preventDefault();
+            this.resetAuthModalView();
+        });
+
+        document.getElementById('resend-register-otp-btn')?.addEventListener('click', () => {
+            this.resendRegisterOtp();
+        });
+
+        document.getElementById('resend-reset-otp-btn')?.addEventListener('click', () => {
+            this.resendResetOtp();
+        });
+
+        // Password visibility toggles (show/hide)
+        for (const [toggleId, inputId] of Object.entries(this._passwordToggleConfig)) {
+            const toggleBtn = document.getElementById(toggleId);
+            toggleBtn?.addEventListener('click', (e) => {
+                e?.preventDefault?.();
+                const input = document.getElementById(inputId);
+                if (!input) return;
+                const nextVisible = input.type === 'password';
+                this._setPasswordVisibility(toggleBtn, nextVisible);
+                if (typeof input.focus === 'function') {
+                    try {
+                        input.focus({ preventScroll: true });
+                    } catch {
+                        input.focus();
+                    }
+                    if (typeof input.setSelectionRange === 'function' && typeof input.value === 'string') {
+                        const len = input.value.length;
+                        try {
+                            input.setSelectionRange(len, len);
+                        } catch {}
+                    }
+                }
+            });
+        }
 
         // Logout
         document.getElementById('btn-logout')?.addEventListener('click', () => {
@@ -285,6 +494,56 @@ const Auth = {
         }
     },
 
+    async _completeAuthSuccess(data, welcomeMessage) {
+        this.saveSession(data);
+        this.showApp();
+        this.updateUI();
+        if (typeof window !== 'undefined' && (window.location?.hash === '' || window.location?.hash === '#') && typeof history !== 'undefined' && typeof history.replaceState === 'function') {
+            try {
+                history.replaceState(null, '', '#home');
+            } catch (e) {}
+        }
+        if (typeof resetRecentlyPlayedCache === 'function') {
+            resetRecentlyPlayedCache();
+        }
+        if (typeof resetSearchHistoryCache === 'function') {
+            resetSearchHistoryCache();
+        }
+        await this.syncLocalHistoryToCloud(true);
+        if (typeof loadSearchHistory === 'function') {
+            loadSearchHistory(true);
+        }
+        showToast(welcomeMessage, 'success');
+
+        try {
+            localStorage.removeItem('wave_liked_tracks');
+            localStorage.removeItem('wave_extract_history');
+        } catch (e) {}
+        if (typeof Library !== 'undefined') {
+            Library.loadPlaylistsNav(true);
+            if (AppState.currentPage === 'playlists') {
+                Library.renderPlaylistsPage(true);
+            } else if (AppState.currentPage === 'library') {
+                Library.renderTabContent();
+            }
+        }
+        if (typeof Extract !== 'undefined' && typeof Extract.loadHistory === 'function') {
+            Extract.loadHistory(true);
+        }
+        if (typeof loadHomeRecentlyPlayed === 'function') {
+            await loadHomeRecentlyPlayed(true);
+        }
+        if (typeof loadFeaturedArtists === 'function') {
+            loadFeaturedArtists();
+        }
+        if (typeof HeroScenes !== 'undefined' && typeof HeroScenes.applySceneToUI === 'function') {
+            HeroScenes.applySceneToUI(undefined, { allowSceneSwap: true });
+        }
+        if (typeof Player !== 'undefined' && typeof Player.restorePlaybackState === 'function' && !Player.currentTrack) {
+            Player.restorePlaybackState({ autoPlayAllowed: false });
+        }
+    },
+
     async register() {
         const username = document.getElementById('register-username').value.trim();
         const email = document.getElementById('register-email').value.trim();
@@ -293,64 +552,39 @@ const Auth = {
         const btn = document.getElementById('register-btn');
 
         errorEl.classList.add('hidden');
-        btn.textContent = 'Creating account...';
+        btn.textContent = 'Sending verification code...';
         btn.disabled = true;
 
         try {
-            const data = await API.post('/api/auth/register', {
+            const data = await API.post('/api/auth/register/send-otp', {
                 username,
                 email,
                 password,
             });
 
             if (data && data.access_token) {
-                this.saveSession(data);
-                this.showApp();
-                this.updateUI();
-                if (typeof window !== 'undefined' && (window.location?.hash === '' || window.location?.hash === '#') && typeof history !== 'undefined' && typeof history.replaceState === 'function') {
-                    try {
-                        history.replaceState(null, '', '#home');
-                    } catch (e) {}
+                await this._completeAuthSuccess(
+                    data,
+                    `Welcome to Wave, ${data.user.display_name || data.user.username}!`
+                );
+            } else if (data && data.otp_required) {
+                this._pendingRegisterPayload = { username, email, password };
+                const pwdInput = document.getElementById('register-password');
+                if (pwdInput) pwdInput.value = '';
+                this.resetPasswordVisibility(['register-password']);
+                const emailDisp = document.getElementById('register-otp-email-display');
+                if (emailDisp) emailDisp.textContent = data.email || email;
+                const otpInput = document.getElementById('register-otp-code');
+                if (otpInput) otpInput.value = '';
+                const otpErr = document.getElementById('register-otp-error');
+                if (otpErr) {
+                    otpErr.textContent = '';
+                    otpErr.classList.add('hidden');
                 }
-                if (typeof resetRecentlyPlayedCache === 'function') {
-                    resetRecentlyPlayedCache();
-                }
-                if (typeof resetSearchHistoryCache === 'function') {
-                    resetSearchHistoryCache();
-                }
-                await this.syncLocalHistoryToCloud(true);
-                if (typeof loadSearchHistory === 'function') {
-                    loadSearchHistory(true);
-                }
-                showToast(`Welcome to Wave, ${data.user.display_name || data.user.username}!`, 'success');
-
-                try {
-                    localStorage.removeItem('wave_liked_tracks');
-                    localStorage.removeItem('wave_extract_history');
-                } catch (e) {}
-                if (typeof Library !== 'undefined') {
-                    Library.loadPlaylistsNav(true);
-                    if (AppState.currentPage === 'playlists') {
-                        Library.renderPlaylistsPage(true);
-                    } else if (AppState.currentPage === 'library') {
-                        Library.renderTabContent();
-                    }
-                }
-                if (typeof Extract !== 'undefined' && typeof Extract.loadHistory === 'function') {
-                    Extract.loadHistory(true);
-                }
-                if (typeof loadHomeRecentlyPlayed === 'function') {
-                    await loadHomeRecentlyPlayed(true);
-                }
-                if (typeof loadFeaturedArtists === 'function') {
-                    loadFeaturedArtists();
-                }
-                if (typeof HeroScenes !== 'undefined' && typeof HeroScenes.applySceneToUI === 'function') {
-                    HeroScenes.applySceneToUI(undefined, { allowSceneSwap: true });
-                }
-                if (typeof Player !== 'undefined' && typeof Player.restorePlaybackState === 'function' && !Player.currentTrack) {
-                    Player.restorePlaybackState({ autoPlayAllowed: false });
-                }
+                this._showAuthForm('register-otp-form');
+                this._startResendCooldown('resend-register-otp-btn', 30);
+                otpInput?.focus?.();
+                showToast('Verification code sent to your email', 'success');
             }
         } catch (error) {
             let msg = error.message || 'Registration failed';
@@ -362,6 +596,207 @@ const Auth = {
         } finally {
             btn.textContent = 'Create Account';
             btn.disabled = false;
+        }
+    },
+
+    async verifyRegisterOtp() {
+        const otpInput = document.getElementById('register-otp-code');
+        const otpCode = (otpInput?.value || '').trim();
+        const email = this._pendingRegisterPayload?.email || document.getElementById('register-otp-email-display')?.textContent?.trim() || '';
+        const errorEl = document.getElementById('register-otp-error');
+        const btn = document.getElementById('register-otp-btn');
+
+        errorEl?.classList?.add('hidden');
+        if (!/^\d{6}$/.test(otpCode)) {
+            if (errorEl) {
+                errorEl.textContent = 'Please enter the 6-digit verification code.';
+                errorEl.classList.remove('hidden');
+            }
+            return;
+        }
+
+        if (btn) {
+            btn.textContent = 'Verifying...';
+            btn.disabled = true;
+        }
+
+        try {
+            const data = await API.post('/api/auth/register/verify-otp', {
+                email,
+                otp_code: otpCode,
+            });
+            if (data && data.access_token) {
+                await this._completeAuthSuccess(
+                    data,
+                    `Welcome to Wave, ${data.user.display_name || data.user.username}!`
+                );
+            }
+        } catch (error) {
+            let msg = error.message || 'Verification failed';
+            if (msg.includes('Failed to fetch') || msg.includes('NetworkError')) {
+                msg = 'Cannot connect to server. Please verify the Python backend is running.';
+            }
+            if (errorEl) {
+                errorEl.textContent = msg;
+                errorEl.classList.remove('hidden');
+            }
+        } finally {
+            if (btn) {
+                btn.textContent = 'Verify & Create Account';
+                btn.disabled = false;
+            }
+        }
+    },
+
+    async resendRegisterOtp() {
+        const pending = this._pendingRegisterPayload;
+        const errorEl = document.getElementById('register-otp-error');
+        if (!pending) {
+            this._showAuthForm('register-form');
+            return;
+        }
+        errorEl?.classList?.add('hidden');
+        try {
+            await API.post('/api/auth/register/send-otp', pending);
+            this._startResendCooldown('resend-register-otp-btn', 30);
+            showToast('A new verification code was sent to your email', 'success');
+        } catch (error) {
+            if (errorEl) {
+                errorEl.textContent = error.message || 'Unable to resend verification code';
+                errorEl.classList.remove('hidden');
+            }
+        }
+    },
+
+    async requestPasswordReset() {
+        const emailInput = document.getElementById('forgot-email');
+        const email = (emailInput?.value || '').trim();
+        const errorEl = document.getElementById('forgot-error');
+        const btn = document.getElementById('forgot-submit-btn');
+
+        errorEl?.classList?.add('hidden');
+        if (!email) {
+            if (errorEl) {
+                errorEl.textContent = 'Please enter your email address.';
+                errorEl.classList.remove('hidden');
+            }
+            return;
+        }
+
+        if (btn) {
+            btn.textContent = 'Sending code...';
+            btn.disabled = true;
+        }
+
+        try {
+            await API.post('/api/auth/forgot-password', { email });
+            this._pendingResetEmail = email;
+            const disp = document.getElementById('reset-email-display');
+            if (disp) disp.textContent = email;
+            const otpInput = document.getElementById('reset-otp-code');
+            const newPwdInput = document.getElementById('reset-new-password');
+            if (otpInput) otpInput.value = '';
+            if (newPwdInput) newPwdInput.value = '';
+            this.resetPasswordVisibility(['reset-new-password']);
+            const resetErr = document.getElementById('reset-error');
+            if (resetErr) {
+                resetErr.textContent = '';
+                resetErr.classList.add('hidden');
+            }
+            this._showAuthForm('reset-password-form');
+            this._startResendCooldown('resend-reset-otp-btn', 30);
+            otpInput?.focus?.();
+            showToast('If an account exists, a reset code has been sent', 'info');
+        } catch (error) {
+            let msg = error.message || 'Unable to send reset code';
+            if (msg.includes('Failed to fetch') || msg.includes('NetworkError')) {
+                msg = 'Cannot connect to server. Please verify the Python backend is running.';
+            }
+            if (errorEl) {
+                errorEl.textContent = msg;
+                errorEl.classList.remove('hidden');
+            }
+        } finally {
+            if (btn) {
+                btn.textContent = 'Send Reset Code';
+                btn.disabled = false;
+            }
+        }
+    },
+
+    async resendResetOtp() {
+        const email = this._pendingResetEmail || document.getElementById('reset-email-display')?.textContent?.trim() || '';
+        const errorEl = document.getElementById('reset-error');
+        if (!email) {
+            this._showAuthForm('forgot-password-form');
+            return;
+        }
+        errorEl?.classList?.add('hidden');
+        try {
+            await API.post('/api/auth/forgot-password', { email });
+            this._startResendCooldown('resend-reset-otp-btn', 30);
+            showToast('Reset code sent if the account exists', 'info');
+        } catch (error) {
+            if (errorEl) {
+                errorEl.textContent = error.message || 'Unable to resend reset code';
+                errorEl.classList.remove('hidden');
+            }
+        }
+    },
+
+    async confirmPasswordReset() {
+        const email = this._pendingResetEmail || document.getElementById('reset-email-display')?.textContent?.trim() || '';
+        const otpCode = (document.getElementById('reset-otp-code')?.value || '').trim();
+        const newPassword = document.getElementById('reset-new-password')?.value || '';
+        const errorEl = document.getElementById('reset-error');
+        const btn = document.getElementById('reset-submit-btn');
+
+        errorEl?.classList?.add('hidden');
+        if (!/^\d{6}$/.test(otpCode)) {
+            if (errorEl) {
+                errorEl.textContent = 'Please enter the 6-digit reset code.';
+                errorEl.classList.remove('hidden');
+            }
+            return;
+        }
+        if (newPassword.length < 6) {
+            if (errorEl) {
+                errorEl.textContent = 'Password must be at least 6 characters.';
+                errorEl.classList.remove('hidden');
+            }
+            return;
+        }
+
+        if (btn) {
+            btn.textContent = 'Resetting password...';
+            btn.disabled = true;
+        }
+
+        try {
+            await API.post('/api/auth/reset-password', {
+                email,
+                otp_code: otpCode,
+                new_password: newPassword,
+            });
+            this.resetAuthModalView();
+            const loginEmail = document.getElementById('login-email');
+            if (loginEmail && email) loginEmail.value = email;
+            document.getElementById('login-password')?.focus?.();
+            showToast('Password reset successfully. Please sign in.', 'success');
+        } catch (error) {
+            let msg = error.message || 'Password reset failed';
+            if (msg.includes('Failed to fetch') || msg.includes('NetworkError')) {
+                msg = 'Cannot connect to server. Please verify the Python backend is running.';
+            }
+            if (errorEl) {
+                errorEl.textContent = msg;
+                errorEl.classList.remove('hidden');
+            }
+        } finally {
+            if (btn) {
+                btn.textContent = 'Reset Password';
+                btn.disabled = false;
+            }
         }
     },
 

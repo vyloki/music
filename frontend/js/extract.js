@@ -201,13 +201,15 @@ const Extract = {
 
         const isLiked = typeof Library !== 'undefined' ? Library.isLiked(track.video_id) : false;
 
+        const cleanArt = typeof getProfessionalTrackArtwork === 'function' ? getProfessionalTrackArtwork(track) : (track.thumbnail || track.album_art || '');
         resultContainer.innerHTML = `
             <div class="extract-result-card">
-                <div class="extract-result-art">
-                    <img src="${escapeHtml(track.thumbnail || track.album_art || '')}"
+                <div class="extract-result-art${cleanArt ? '' : ' no-art'}">
+                    <img src="${escapeHtml(cleanArt)}"
                          alt="${title}"
                          loading="lazy"
-                         onerror="this.src='https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=500&auto=format&fit=crop&q=60'">
+                         referrerpolicy="no-referrer"
+                         onerror="this.style.display='none';this.parentElement?.classList.add('no-art');">
                 </div>
                 <div class="extract-result-details">
                     <div class="extract-badge-row">
@@ -454,14 +456,14 @@ const Extract = {
 
             const safeTrackJson = JSON.stringify(track).replace(/"/g, '&quot;');
 
-            const safeThumb = escapeHtml(item.thumbnail || '');
+            const safeThumb = escapeHtml(typeof getProfessionalTrackArtwork === 'function' ? getProfessionalTrackArtwork(track) : (item.thumbnail || ''));
             const safeVid = escapeHtml(track.video_id || '');
             const safeItemId = escapeHtml(String(item.id || index));
 
             return `
                 <div class="extract-history-item" role="button" tabindex="0" onclick="Extract.playTrack(Extract.getHistoryTrack(${index}))" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();Extract.playTrack(Extract.getHistoryTrack(${index}));}">
-                    <div class="track-row-art">
-                        <img src="${safeThumb}" alt="" loading="lazy" onerror="this.style.display='none'">
+                    <div class="track-row-art${safeThumb ? '' : ' no-art'}">
+                        <img src="${safeThumb}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.style.display='none';this.parentElement?.classList.add('no-art');">
                     </div>
                     <div class="track-row-info">
                         <div class="track-row-title">

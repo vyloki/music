@@ -89,6 +89,26 @@ class Settings(BaseSettings):
         alias="CORS_ORIGINS"
     )
 
+    # Single-Admin Backend Monitoring & Telemetry
+    admin_username: str = Field(default="", alias="ADMIN_USERNAME")
+    admin_password_hash: str = Field(default="", alias="ADMIN_PASSWORD_HASH")
+    admin_session_expire_minutes: int = Field(default=480, alias="ADMIN_SESSION_EXPIRE_MINUTES")
+    telemetry_enabled: bool = Field(default=True, alias="TELEMETRY_ENABLED")
+
+    # Transactional Email / SMTP (Account Confirmation OTP & Password Reset)
+    email_address: str = Field(default="", alias="EMAIL_ADDRESS")
+    email_password: str = Field(default="", alias="EMAIL_PASSWORD")
+    smtp_host: str = Field(default="smtp.gmail.com", alias="SMTP_HOST")
+    smtp_port: int = Field(default=587, alias="SMTP_PORT")
+    email_from_name: str = Field(default="Wave", alias="EMAIL_FROM_NAME")
+    otp_expire_minutes: int = Field(default=10, alias="OTP_EXPIRE_MINUTES")
+    password_reset_expire_minutes: int = Field(default=15, alias="PASSWORD_RESET_EXPIRE_MINUTES")
+
+    @property
+    def email_configured(self) -> bool:
+        """Return True when both SMTP sender email and password are configured."""
+        return bool((self.email_address or "").strip() and (self.email_password or "").strip())
+
     @property
     def cors_origins_list(self) -> List[str]:
         """Parse comma-separated CORS origins into a list."""

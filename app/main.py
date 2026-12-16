@@ -14,9 +14,12 @@ from app.config import settings
 from app.database import database
 from app.tasks import shutdown_background_tasks, run_background, warm_home_feed_cache
 from app.services.http_client import close_http_clients
+from app.services.telemetry_service import classify_platform, telemetry
 from app.utils.cache import health_cache
+from app.utils.security import extract_telemetry_identity, get_client_ip
 import logging
 import os
+import time
 
 # Configure logging
 log_level = logging.DEBUG if settings.debug else logging.INFO
@@ -69,6 +72,8 @@ async def lifespan(app: FastAPI):
             f"   Please ensure 0.0.0.0/0 is added to MongoDB Atlas Network Access."
         )
 
+    await telemetry.start()
+
     logger.info(
         f"🚀 Wave is ready at "
         f"http://{settings.host}:{settings.port}"
@@ -78,6 +83,10 @@ async def lifespan(app: FastAPI):
 
     # === SHUTDOWN ===
     logger.info("🛑 Shutting down Wave...")
+    try:
+        await telemetry.stop()
+    except Exception as e:
+        logger.debug(f"Telemetry shutdown: {e}")
     try:
         await shutdown_background_tasks(timeout=2.0)
     except Exception as e:
@@ -112,7 +121,7 @@ app.add_middleware(
 )
 
 # --- API Routes ---
-from app.routes import auth, search, stream, playlist, history, lyrics, recommendations, artists, songs, extract, cast, providers, siug, pair
+from app.routes import auth, search, stream, playlist, history, lyrics, recommendations, artists, songs, extract, cast, providers, siug, pair, ops
 app.include_router(auth.router)
 app.include_router(search.router)
 app.include_router(stream.router)
@@ -127,6 +136,8 @@ app.include_router(cast.router)
 app.include_router(providers.router)
 app.include_router(siug.router)
 app.include_router(pair.router)
+app.include_router(ops.router)
+app.include_router(ops.telemetry_router)
 
 # Health check endpoint (supports both GET and HEAD for Render / UptimeRobot / cron monitors)
 @app.api_route("/api/health", methods=["GET", "HEAD"], tags=["System"])
@@ -164,19 +175,59 @@ async def invalid_id_handler(request: Request, exc: InvalidId):
 
 
 # No-cache middleware for static frontend assets, SPA HTML, and private user API endpoints
-_NO_STORE_API_PREFIXES = ("/api/auth/", "/api/pair/", "/api/playlists", "/api/history", "/api/extract/history")
+_NO_STORE_API_PREFIXES = ("/api/auth/", "/api/pair/", "/api/playlists", "/api/history", "/api/extract/history", "/api/ops/")
 
 
 @app.middleware("http")
 async def no_cache_static_middleware(request: Request, call_next):
-    response = await call_next(request)
     path = request.url.path
+    t0 = time.perf_counter()
+    status_code = 500
+    error_detail = None
+    bytes_out = 0
+    response = None
+
+    telemetry.begin_request()
+    try:
+        response = await call_next(request)
+        status_code = response.status_code
+        cl = response.headers.get("content-length")
+        if cl and cl.isdigit():
+            bytes_out = int(cl)
+        elif status_code >= 400:
+            raw_body = getattr(response, "body", None)
+            if isinstance(raw_body, (bytes, bytearray)) and raw_body:
+                error_detail = raw_body[:240].decode("utf-8", errors="ignore")
+    except Exception as exc:
+        error_detail = f"{type(exc).__name__}: {str(exc)[:180]}"
+        raise
+    finally:
+        duration_ms = (time.perf_counter() - t0) * 1000.0
+        telemetry.end_request()
+        uid, uname = extract_telemetry_identity(request)
+        ua = request.headers.get("user-agent", "")
+        telemetry.record_http_request(
+            method=request.method,
+            path=path,
+            status_code=status_code,
+            duration_ms=duration_ms,
+            bytes_out=bytes_out,
+            user_id=uid,
+            username=uname,
+            client_ip=get_client_ip(request),
+            user_agent=ua,
+            platform=classify_platform(ua, path, request.headers),
+            error_detail=error_detail,
+            query_preview=request.url.query,
+        )
+
     is_private_provider_api = path == "/api/providers" or (
         path.startswith("/api/providers/") and not path.startswith("/api/providers/cover/")
     )
     is_static_or_spa = path.startswith("/static/") or path in (
         "/",
         "/tv",
+        "/ops",
         "/index.html",
         "/frontend/index.html",
         "/sw.js",
@@ -190,6 +241,9 @@ async def no_cache_static_middleware(request: Request, call_next):
         response.headers.setdefault("Cache-Control", "no-cache, no-store, must-revalidate, max-age=0")
         response.headers.setdefault("Pragma", "no-cache")
         response.headers.setdefault("Expires", "0")
+    if path == "/ops" or path.startswith("/api/ops/"):
+        response.headers["X-Robots-Tag"] = "noindex, nofollow, noarchive"
+        response.headers["X-Frame-Options"] = "DENY"
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
     response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")

@@ -1,0 +1,1188 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="robots" content="noindex, nofollow, noarchive">
+<title>Wave Ops — Backend Observability &amp; Activity Watcher</title>
+<style>
+  :root {
+    --bg: #090b10;
+    --bg-elev: #111520;
+    --bg-card: #151a27;
+    --bg-hover: #1c2233;
+    --border: rgba(255, 255, 255, 0.08);
+    --border-strong: rgba(255, 255, 255, 0.16);
+    --text: #eef2f9;
+    --text-muted: #94a3b8;
+    --text-dim: #64748b;
+    --accent: #6366f1;
+    --accent-soft: rgba(99, 102, 241, 0.14);
+    --pink: #ec4899;
+    --green: #10b981;
+    --green-soft: rgba(16, 185, 129, 0.14);
+    --amber: #f59e0b;
+    --amber-soft: rgba(245, 158, 11, 0.14);
+    --red: #ef4444;
+    --red-soft: rgba(239, 68, 68, 0.15);
+    --cyan: #06b6d4;
+    --cyan-soft: rgba(6, 182, 212, 0.14);
+    --radius: 12px;
+    --font: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0;
+    background: var(--bg); color: var(--text);
+    font-family: var(--font); font-size: 14px; line-height: 1.45;
+    -webkit-font-smoothing: antialiased;
+  }
+  .hidden { display: none !important; }
+
+  /* Login Gate */
+  .login-shell {
+    min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 24px;
+    background: radial-gradient(circle at 20% 20%, rgba(99,102,241,0.16), transparent 45%),
+                radial-gradient(circle at 80% 80%, rgba(236,72,153,0.12), transparent 45%), var(--bg);
+  }
+  .login-card {
+    width: 100%; max-width: 400px; background: var(--bg-card);
+    border: 1px solid var(--border-strong); border-radius: 16px; padding: 32px;
+    box-shadow: 0 24px 60px rgba(0, 0, 0, 0.5);
+  }
+  .login-brand { display: flex; align-items: center; gap: 10px; margin-bottom: 6px; }
+  .brand-dot {
+    width: 10px; height: 10px; border-radius: 50%; background: var(--accent);
+    box-shadow: 0 0 12px var(--accent);
+  }
+  .login-brand h1 { font-size: 18px; margin: 0; font-weight: 700; letter-spacing: -0.01em; }
+  .login-sub { color: var(--text-muted); font-size: 13px; margin: 0 0 24px; }
+  .field { margin-bottom: 16px; }
+  .field label { display: block; font-size: 12px; font-weight: 600; color: var(--text-muted); margin-bottom: 6px; }
+  .input-wrap { position: relative; display: flex; align-items: center; }
+  .field input {
+    width: 100%; background: var(--bg-elev); color: var(--text);
+    border: 1px solid var(--border-strong); border-radius: 8px;
+    padding: 11px 12px; font-size: 14px; outline: none; transition: border-color 0.15s;
+  }
+  .field input:focus { border-color: var(--accent); }
+  .btn-eye {
+    position: absolute; right: 6px; background: transparent; border: none; color: var(--text-muted);
+    cursor: pointer; padding: 6px 8px; font-size: 12px; font-weight: 600;
+  }
+  .btn-eye:hover { color: var(--text); }
+  .btn-primary {
+    width: 100%; background: var(--accent); color: #fff; border: none; border-radius: 8px;
+    padding: 11px 16px; font-size: 14px; font-weight: 600; cursor: pointer; transition: opacity 0.15s;
+  }
+  .btn-primary:hover { opacity: 0.92; }
+  .btn-primary:disabled { opacity: 0.55; cursor: not-allowed; }
+  .err-box {
+    margin-bottom: 14px; padding: 10px 12px; border-radius: 8px;
+    background: var(--red-soft); border: 1px solid rgba(239,68,68,0.35);
+    color: #fca5a5; font-size: 13px;
+  }
+
+  /* Ops Shell */
+  .ops-shell { display: flex; flex-direction: column; min-height: 100vh; }
+  .topbar {
+    position: sticky; top: 0; z-index: 50;
+    background: rgba(9, 11, 16, 0.88); backdrop-filter: blur(16px);
+    border-bottom: 1px solid var(--border);
+    padding: 12px 24px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px;
+  }
+  .topbar-left { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+  .ops-title { font-weight: 700; font-size: 15px; letter-spacing: -0.01em; display: flex; align-items: center; gap: 8px; }
+  .status-pill {
+    font-size: 11px; font-weight: 700; padding: 3px 9px; border-radius: 999px;
+    letter-spacing: 0.04em; text-transform: uppercase; display: inline-flex; align-items: center; gap: 6px;
+  }
+  .status-HEALTHY { background: var(--green-soft); color: #34d399; border: 1px solid rgba(16,185,129,0.3); }
+  .status-DEGRADED { background: var(--amber-soft); color: #fbbf24; border: 1px solid rgba(245,158,11,0.3); }
+  .status-CRITICAL { background: var(--red-soft); color: #f87171; border: 1px solid rgba(239,68,68,0.3); }
+  .pulse-dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; animation: pulse 2s infinite; }
+  @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+
+  .topbar-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .ctrl-select, .btn-ghost {
+    background: var(--bg-card); color: var(--text); border: 1px solid var(--border-strong);
+    border-radius: 8px; padding: 7px 11px; font-size: 12px; font-weight: 600; cursor: pointer;
+  }
+  .btn-ghost:hover { background: var(--bg-hover); }
+  .btn-danger-ghost { color: #fca5a5; border-color: rgba(239,68,68,0.3); }
+  .btn-danger-ghost:hover { background: var(--red-soft); }
+  .meta-stamp { font-size: 12px; color: var(--text-dim); font-family: var(--mono); }
+
+  /* Tabs */
+  .nav-tabs {
+    display: flex; gap: 6px; padding: 10px 24px; border-bottom: 1px solid var(--border);
+    background: var(--bg-elev); overflow-x: auto;
+  }
+  .tab-btn {
+    background: transparent; color: var(--text-muted); border: 1px solid transparent;
+    border-radius: 8px; padding: 7px 14px; font-size: 13px; font-weight: 600; cursor: pointer; white-space: nowrap;
+  }
+  .tab-btn:hover { color: var(--text); background: rgba(255,255,255,0.04); }
+  .tab-btn.active { background: var(--accent-soft); color: #a5b4fc; border-color: rgba(99,102,241,0.35); }
+  .tab-badge {
+    margin-left: 6px; font-size: 11px; padding: 1px 6px; border-radius: 999px;
+    background: var(--red-soft); color: #f87171;
+  }
+
+  /* Main Container */
+  .main { padding: 20px 24px 48px; max-width: 1520px; width: 100%; margin: 0 auto; }
+  .kpi-grid {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: 14px; margin-bottom: 20px;
+  }
+  .kpi-card {
+    background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius);
+    padding: 16px; display: flex; flex-direction: column; gap: 6px;
+  }
+  .kpi-label { font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text-muted); font-weight: 600; }
+  .kpi-val { font-size: 26px; font-weight: 700; letter-spacing: -0.02em; font-family: var(--mono); }
+  .kpi-sub { font-size: 12px; color: var(--text-muted); display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+
+  .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 16px; margin-bottom: 20px; }
+  .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; margin-bottom: 20px; }
+
+  .panel {
+    background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius);
+    padding: 18px; margin-bottom: 16px;
+  }
+  .panel-header {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    margin-bottom: 14px; flex-wrap: wrap;
+  }
+  .panel-title { font-size: 14px; font-weight: 700; margin: 0; }
+  .panel-sub { font-size: 12px; color: var(--text-muted); }
+
+  /* Alert / Insight Rows */
+  .insight-list { display: flex; flex-direction: column; gap: 10px; }
+  .insight-item {
+    padding: 12px 14px; border-radius: 10px; border: 1px solid var(--border);
+    background: var(--bg-elev); display: flex; flex-direction: column; gap: 4px;
+  }
+  .insight-item.sev-critical { border-left: 3px solid var(--red); background: rgba(239,68,68,0.06); }
+  .insight-item.sev-warning { border-left: 3px solid var(--amber); background: rgba(245,158,11,0.06); }
+  .insight-item.sev-positive { border-left: 3px solid var(--green); background: rgba(16,185,129,0.06); }
+  .insight-item.sev-opportunity { border-left: 3px solid var(--pink); background: rgba(236,72,153,0.06); }
+  .insight-item.sev-info { border-left: 3px solid var(--cyan); }
+  .insight-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .insight-title { font-weight: 600; font-size: 13px; }
+  .insight-meta { font-size: 11px; color: var(--text-muted); font-family: var(--mono); }
+  .insight-desc { font-size: 12px; color: var(--text-muted); }
+  .insight-action { font-size: 12px; color: #c7d2fe; }
+
+  /* Tables */
+  .table-wrap { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+  th { font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-muted); font-weight: 600; }
+  td.wrap-cell { white-space: normal; max-width: 340px; word-break: break-word; }
+  tr:hover td { background: rgba(255,255,255,0.02); }
+  .mono { font-family: var(--mono); }
+
+  /* Badges */
+  .badge {
+    display: inline-block; padding: 2px 7px; border-radius: 6px; font-size: 11px;
+    font-weight: 600; font-family: var(--mono);
+  }
+  .b-ok { background: var(--green-soft); color: #34d399; }
+  .b-warn { background: var(--amber-soft); color: #fbbf24; }
+  .b-err { background: var(--red-soft); color: #f87171; }
+  .b-info { background: var(--cyan-soft); color: #22d3ee; }
+  .b-accent { background: var(--accent-soft); color: #a5b4fc; }
+  .b-muted { background: rgba(255,255,255,0.06); color: var(--text-muted); }
+
+  /* Progress Bars */
+  .bar-track { width: 100%; height: 7px; border-radius: 999px; background: rgba(255,255,255,0.07); overflow: hidden; }
+  .bar-fill { height: 100%; border-radius: 999px; background: linear-gradient(90deg, var(--accent), var(--pink)); }
+  .bar-fill.green { background: var(--green); }
+  .bar-fill.amber { background: var(--amber); }
+  .bar-fill.red { background: var(--red); }
+
+  /* Filter Pills */
+  .pill-row { display: flex; gap: 6px; flex-wrap: wrap; }
+  .pill-btn {
+    background: var(--bg-elev); color: var(--text-muted); border: 1px solid var(--border);
+    border-radius: 999px; padding: 5px 12px; font-size: 12px; font-weight: 600; cursor: pointer;
+  }
+  .pill-btn.active { background: var(--accent-soft); color: #a5b4fc; border-color: rgba(99,102,241,0.4); }
+
+  /* SVG Chart */
+  .chart-box { width: 100%; height: 190px; }
+  .chart-empty {
+    height: 190px; display: flex; align-items: center; justify-content: center;
+    color: var(--text-dim); font-size: 12px; border: 1px dashed var(--border); border-radius: 8px;
+  }
+  .kv-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; }
+  .kv-item { background: var(--bg-elev); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; }
+  .kv-k { font-size: 11px; color: var(--text-muted); }
+  .kv-v { font-size: 16px; font-weight: 700; font-family: var(--mono); margin-top: 2px; }
+
+  @media (max-width: 768px) {
+    .topbar, .nav-tabs, .main { padding-left: 14px; padding-right: 14px; }
+    .grid-2 { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+
+<!-- SINGLE-ADMIN LOGIN GATE -->
+<section id="ops-login-view" class="login-shell">
+  <form id="ops-login-form" class="login-card" autocomplete="off">
+    <div class="login-brand">
+      <span class="brand-dot"></span>
+      <h1>Wave Backend Ops</h1>
+    </div>
+    <p class="login-sub">Restricted single-admin observability &amp; website activity watcher.</p>
+    <div id="ops-login-error" class="err-box hidden"></div>
+    <div class="field">
+      <label for="ops-username">Admin Username</label>
+      <input id="ops-username" type="text" required autocomplete="username" placeholder="Enter admin username">
+    </div>
+    <div class="field">
+      <label for="ops-password">Admin Password</label>
+      <div class="input-wrap">
+        <input id="ops-password" type="password" required autocomplete="current-password" placeholder="Enter admin password">
+        <button id="ops-toggle-pwd" type="button" class="btn-eye" aria-label="Show password">Show</button>
+      </div>
+    </div>
+    <button id="ops-login-btn" type="submit" class="btn-primary">Sign In to Ops Console</button>
+  </form>
+</section>
+
+<!-- AUTHENTICATED OPS COMMAND CENTER -->
+<div id="ops-app-view" class="ops-shell hidden">
+  <header class="topbar">
+    <div class="topbar-left">
+      <div class="ops-title"><span class="brand-dot"></span> Wave Ops Monitor</div>
+      <span id="ops-health-pill" class="status-pill status-HEALTHY"><span class="pulse-dot"></span> <span id="ops-health-text">HEALTHY</span></span>
+      <span id="ops-uptime" class="meta-stamp">uptime: --</span>
+      <span id="ops-last-updated" class="meta-stamp">updated: --</span>
+    </div>
+    <div class="topbar-controls">
+      <select id="ops-window" class="ctrl-select" title="Analytics Time Window">
+        <option value="15m">Last 15m</option>
+        <option value="1h" selected>Last 1h</option>
+        <option value="3h">Last 3h</option>
+        <option value="24h">Last 24h</option>
+        <option value="7d">Last 7d</option>
+      </select>
+      <select id="ops-refresh-rate" class="ctrl-select" title="Auto Refresh Interval">
+        <option value="5000" selected>Live: 5s</option>
+        <option value="15000">Live: 15s</option>
+        <option value="30000">Live: 30s</option>
+        <option value="0">Paused</option>
+      </select>
+      <button id="ops-refresh-btn" class="btn-ghost" type="button">Refresh</button>
+      <button id="ops-export-btn" class="btn-ghost" type="button">Export JSON</button>
+      <button id="ops-logout-btn" class="btn-ghost btn-danger-ghost" type="button">Sign Out</button>
+    </div>
+  </header>
+
+  <nav class="nav-tabs" id="ops-tabs">
+    <button class="tab-btn active" data-tab="overview">Overview &amp; Keypoints</button>
+    <button class="tab-btn" data-tab="activity">Live Activity Watcher</button>
+    <button class="tab-btn" data-tab="users">Users &amp; Retention</button>
+    <button class="tab-btn" data-tab="features">Features &amp; Liking</button>
+    <button class="tab-btn" data-tab="falling">Falling Points <span id="ops-falling-badge" class="tab-badge hidden">0</span></button>
+    <button class="tab-btn" data-tab="system">System, Caches &amp; Audit</button>
+  </nav>
+
+  <main class="main">
+    <!-- TAB 1: OVERVIEW -->
+    <section id="tab-overview" class="tab-pane">
+      <div class="kpi-grid" id="overview-kpis"></div>
+
+      <div class="grid-2">
+        <div class="panel">
+          <div class="panel-header">
+            <h2 class="panel-title">Always Falling Points &amp; Risk Alerts</h2>
+            <span class="panel-sub">Auto-detected failures, SLA breaches, and degradations</span>
+          </div>
+          <div id="overview-falling" class="insight-list"></div>
+        </div>
+        <div class="panel">
+          <div class="panel-header">
+            <h2 class="panel-title">Keypoints to Notice</h2>
+            <span class="panel-sub">Executive product &amp; engineering signals</span>
+          </div>
+          <div id="overview-keypoints" class="insight-list"></div>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="panel">
+          <div class="panel-header">
+            <h2 class="panel-title">Request Traffic &amp; Error Rate (1m buckets)</h2>
+            <span class="panel-sub" id="chart-traffic-legend">Total vs Errors</span>
+          </div>
+          <div id="chart-traffic" class="chart-box"></div>
+        </div>
+        <div class="panel">
+          <div class="panel-header">
+            <h2 class="panel-title">Response Latency p50 / p95 (ms)</h2>
+            <span class="panel-sub">Server-side processing duration</span>
+          </div>
+          <div id="chart-latency" class="chart-box"></div>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="panel">
+          <div class="panel-header">
+            <h2 class="panel-title">Platform &amp; Device Mix</h2>
+            <span class="panel-sub">Where users are connecting from</span>
+          </div>
+          <div id="overview-platforms"></div>
+        </div>
+        <div class="panel">
+          <div class="panel-header">
+            <h2 class="panel-title">Top Active Endpoints</h2>
+            <span class="panel-sub">Volume, p95 latency, and error %</span>
+          </div>
+          <div class="table-wrap" id="overview-routes"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 2: LIVE ACTIVITY WATCHER -->
+    <section id="tab-activity" class="tab-pane hidden">
+      <div class="panel">
+        <div class="panel-header">
+          <div>
+            <h2 class="panel-title">Active Visitors &amp; Sessions Right Now (15m window)</h2>
+            <span class="panel-sub" id="activity-ws-summary">WebSockets: --</span>
+          </div>
+        </div>
+        <div class="table-wrap" id="activity-actors-table"></div>
+      </div>
+
+      <div class="grid-2">
+        <div class="panel">
+          <div class="panel-header">
+            <h2 class="panel-title">Live HTTP Website Activity Stream</h2>
+            <div class="pill-row" id="activity-filters">
+              <button class="pill-btn active" data-filter="all">All</button>
+              <button class="pill-btn" data-filter="errors">Errors</button>
+              <button class="pill-btn" data-filter="slow">Slow</button>
+              <button class="pill-btn" data-filter="streams">Streams</button>
+              <button class="pill-btn" data-filter="search">Search</button>
+              <button class="pill-btn" data-filter="features">Features</button>
+              <button class="pill-btn" data-filter="auth">Auth</button>
+            </div>
+          </div>
+          <div class="table-wrap" id="activity-requests-table"></div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-header">
+            <h2 class="panel-title">Real-Time Product &amp; Security Event Feed</h2>
+            <span class="panel-sub">Feature triggers, fallbacks, errors, admin audits</span>
+          </div>
+          <div id="activity-events-list" class="insight-list"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 3: USERS & RETENTION -->
+    <section id="tab-users" class="tab-pane hidden">
+      <div class="kpi-grid" id="users-kpis"></div>
+      <div class="grid-2">
+        <div class="panel">
+          <div class="panel-header">
+            <h2 class="panel-title">Online Authenticated Users</h2>
+            <span class="panel-sub">Last 15 minutes</span>
+          </div>
+          <div class="table-wrap" id="users-online-table"></div>
+        </div>
+        <div class="panel">
+          <div class="panel-header">
+            <h2 class="panel-title">Language Demand &amp; UI Preferences</h2>
+            <span class="panel-sub">Listening languages, Dark/Light split, Custom Lyrics Fonts</span>
+          </div>
+          <div id="users-preferences-box"></div>
+        </div>
+      </div>
+      <div class="grid-2">
+        <div class="panel">
+          <div class="panel-header">
+            <h2 class="panel-title">Top Active Listeners (Last 7 Days)</h2>
+          </div>
+          <div class="table-wrap" id="users-top-listeners"></div>
+        </div>
+        <div class="panel">
+          <div class="panel-header">
+            <h2 class="panel-title">Recent Registrations</h2>
+          </div>
+          <div class="table-wrap" id="users-recent-signups"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 4: FEATURES & IMPROVEMENT LIKING -->
+    <section id="tab-features" class="tab-pane hidden">
+      <div class="panel">
+        <div class="panel-header">
+          <div>
+            <h2 class="panel-title">Feature Popularity &amp; Improvement Liking Leaderboard</h2>
+            <span class="panel-sub">Composite score from usage volume, unique adoption, repeat-use stickiness, and success rate</span>
+          </div>
+        </div>
+        <div class="table-wrap" id="features-table"></div>
+      </div>
+      <div class="panel">
+        <div class="panel-header">
+          <h2 class="panel-title">Improvement Adoption &amp; Playback Signal Breakdown</h2>
+          <span class="panel-sub">Client &amp; DB engagement telemetry</span>
+        </div>
+        <div id="features-signals" class="kv-grid"></div>
+      </div>
+    </section>
+
+    <!-- TAB 5: FALLING POINTS & ERRORS -->
+    <section id="tab-falling" class="tab-pane hidden">
+      <div class="panel">
+        <div class="panel-header">
+          <h2 class="panel-title">Active Falling Points &amp; Remediation Checklist</h2>
+        </div>
+        <div id="falling-list" class="insight-list"></div>
+      </div>
+      <div class="grid-2">
+        <div class="panel">
+          <div class="panel-header">
+            <h2 class="panel-title">Grouped Error Signatures</h2>
+            <span class="panel-sub">Deduplicated failures ranked by impact</span>
+          </div>
+          <div class="table-wrap" id="falling-signatures"></div>
+        </div>
+        <div class="panel">
+          <div class="panel-header">
+            <h2 class="panel-title">Slow Endpoints (p95 &gt; SLA)</h2>
+          </div>
+          <div class="table-wrap" id="falling-slow-routes"></div>
+        </div>
+      </div>
+      <div class="panel">
+        <div class="panel-header">
+          <h2 class="panel-title">Persisted Error History (MongoDB)</h2>
+          <span class="panel-sub">Survives server restarts (14-day TTL)</span>
+        </div>
+        <div class="table-wrap" id="falling-db-errors"></div>
+      </div>
+    </section>
+
+    <!-- TAB 6: SYSTEM, CACHES & AUDIT -->
+    <section id="tab-system" class="tab-pane hidden">
+      <div class="panel">
+        <div class="panel-header">
+          <h2 class="panel-title">Host, Runtime &amp; Connection Pool Health</h2>
+        </div>
+        <div id="system-infra-grid" class="kv-grid"></div>
+      </div>
+      <div class="grid-2">
+        <div class="panel">
+          <div class="panel-header">
+            <h2 class="panel-title">L1 In-Memory TTLCache Inspector</h2>
+            <button id="ops-clear-all-caches" class="btn-ghost btn-danger-ghost" type="button">Flush All Caches</button>
+          </div>
+          <div class="table-wrap" id="system-caches-table"></div>
+        </div>
+        <div class="panel">
+          <div class="panel-header">
+            <h2 class="panel-title">MongoDB Collection Counts</h2>
+          </div>
+          <div class="table-wrap" id="system-collections-table"></div>
+        </div>
+      </div>
+      <div class="panel">
+        <div class="panel-header">
+          <h2 class="panel-title">Admin Security Audit Log</h2>
+          <span class="panel-sub">Login attempts, cache flushes, and report exports</span>
+        </div>
+        <div class="table-wrap" id="system-audit-table"></div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<script>
+(function() {
+  const state = {
+    authenticated: false,
+    activeTab: 'overview',
+    window: '1h',
+    activityFilter: 'all',
+    refreshMs: 5000,
+    timerId: null,
+  };
+
+  function esc(v) {
+    if (v === null || v === undefined) return '';
+    return String(v)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function fmtDuration(sec) {
+    sec = Number(sec || 0);
+    const d = Math.floor(sec / 86400);
+    const h = Math.floor((sec % 86400) / 3600);
+    const m = Math.floor((sec % 3600) / 60);
+    if (d > 0) return `${d}d ${h}h ${m}m`;
+    if (h > 0) return `${h}h ${m}m`;
+    return `${m}m ${sec % 60}s`;
+  }
+
+  function fmtBytes(b) {
+    b = Number(b || 0);
+    if (b < 1024) return `${b} B`;
+    if (b < 1048576) return `${(b / 1024).toFixed(1)} KB`;
+    if (b < 1073741824) return `${(b / 1048576).toFixed(2)} MB`;
+    return `${(b / 1073741824).toFixed(2)} GB`;
+  }
+
+  function fmtTime(iso) {
+    if (!iso) return '--';
+    try { return new Date(iso).toLocaleTimeString(); } catch { return iso; }
+  }
+
+  async function api(url, opts = {}) {
+    const res = await fetch(url, {
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json', ...(opts.headers || {}) },
+      ...opts,
+    });
+    if (res.status === 401 || res.status === 403) {
+      if (!url.includes('/api/ops/login')) {
+        showLogin();
+      }
+    }
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.detail || `HTTP ${res.status}`);
+    }
+    return data;
+  }
+
+  function showLogin() {
+    state.authenticated = false;
+    stopAutoRefresh();
+    document.getElementById('ops-app-view').classList.add('hidden');
+    document.getElementById('ops-login-view').classList.remove('hidden');
+  }
+
+  function showApp() {
+    state.authenticated = true;
+    document.getElementById('ops-login-view').classList.add('hidden');
+    document.getElementById('ops-app-view').classList.remove('hidden');
+    loadActiveTab();
+    restartAutoRefresh();
+  }
+
+  function stopAutoRefresh() {
+    if (state.timerId) {
+      clearInterval(state.timerId);
+      state.timerId = null;
+    }
+  }
+
+  function restartAutoRefresh() {
+    stopAutoRefresh();
+    if (state.refreshMs > 0 && state.authenticated) {
+      state.timerId = setInterval(() => loadActiveTab(true), state.refreshMs);
+    }
+  }
+
+  function renderSvgLineChart(containerId, series, lines) {
+    const el = document.getElementById(containerId);
+    if (!el) return;
+    if (!series || series.length < 2) {
+      el.innerHTML = '<div class="chart-empty">Waiting for at least 2 time buckets of live traffic...</div>';
+      return;
+    }
+    const w = 620, h = 180, padL = 38, padR = 12, padT = 12, padB = 24;
+    const plotW = w - padL - padR;
+    const plotH = h - padT - padB;
+    let maxVal = 1;
+    for (const pt of series) {
+      for (const ln of lines) {
+        const v = Number(pt[ln.key] || 0);
+        if (v > maxVal) maxVal = v;
+      }
+    }
+    const xAt = (i) => padL + (i / (series.length - 1)) * plotW;
+    const yAt = (v) => padT + plotH - (Math.min(maxVal, Math.max(0, v)) / maxVal) * plotH;
+
+    let grid = '';
+    for (let g = 0; g <= 3; g++) {
+      const val = Math.round((maxVal * (3 - g)) / 3);
+      const y = padT + (plotH * g) / 3;
+      grid += `<line x1="${padL}" y1="${y}" x2="${w - padR}" y2="${y}" stroke="rgba(255,255,255,0.07)" stroke-dasharray="3 3"/>`;
+      grid += `<text x="${padL - 6}" y="${y + 4}" text-anchor="end" fill="#64748b" font-size="10" font-family="monospace">${val}</text>`;
+    }
+
+    let paths = '';
+    for (const ln of lines) {
+      const pts = series.map((pt, i) => `${xAt(i).toFixed(1)},${yAt(Number(pt[ln.key] || 0)).toFixed(1)}`).join(' ');
+      paths += `<polyline fill="none" stroke="${ln.color}" stroke-width="2" points="${pts}" />`;
+    }
+
+    const firstLbl = esc(series[0].ts);
+    const midLbl = esc(series[Math.floor(series.length / 2)].ts);
+    const lastLbl = esc(series[series.length - 1].ts);
+    const xLabels = `
+      <text x="${padL}" y="${h - 4}" fill="#64748b" font-size="10" font-family="monospace">${firstLbl}</text>
+      <text x="${padL + plotW / 2}" y="${h - 4}" text-anchor="middle" fill="#64748b" font-size="10" font-family="monospace">${midLbl}</text>
+      <text x="${w - padR}" y="${h - 4}" text-anchor="end" fill="#64748b" font-size="10" font-family="monospace">${lastLbl}</text>
+    `;
+    el.innerHTML = `<svg viewBox="0 0 ${w} ${h}" width="100%" height="100%" preserveAspectRatio="none">${grid}${paths}${xLabels}</svg>`;
+  }
+
+  function renderOverview(data) {
+    const g = data.golden_signals || {};
+    const inf = data.infrastructure || {};
+
+    const pill = document.getElementById('ops-health-pill');
+    const hText = document.getElementById('ops-health-text');
+    pill.className = `status-pill status-${esc(data.health_status || 'HEALTHY')}`;
+    hText.textContent = data.health_status || 'HEALTHY';
+    document.getElementById('ops-uptime').textContent = `uptime: ${fmtDuration(inf.uptime_seconds)}`;
+    document.getElementById('ops-last-updated').textContent = `updated: ${fmtTime(data.generated_at)}`;
+
+    const fallBadge = document.getElementById('ops-falling-badge');
+    const fCount = (data.falling_points || []).length;
+    fallBadge.textContent = fCount;
+    fallBadge.classList.toggle('hidden', fCount === 0);
+
+    const kpis = [
+      { label: 'Active Users Now (5m)', val: g.active_now ?? 0, sub: `<span>Auth: ${g.active_auth_now ?? 0} · Guest: ${g.active_guest_now ?? 0}</span><span>DAU: ${g.dau_24h ?? 0} / ${g.total_users ?? 0}</span>` },
+      { label: `Throughput (${data.window})`, val: `${g.rpm ?? 0} rpm`, sub: `<span>${g.requests_window ?? 0} reqs</span><span>${g.rps ?? 0} rps · ${inf.inflight_requests ?? 0} inflight</span>` },
+      { label: 'Latency (p50 / p95)', val: `${g.p50_ms ?? 0} / ${g.p95_ms ?? 0} ms`, sub: `<span>p99: ${g.p99_ms ?? 0} ms</span><span>Loop lag: ${inf.event_loop_lag_ms ?? 0} ms</span>` },
+      { label: 'Errors & DB Health', val: `${g.error_rate_5xx_pct ?? 0}% 5xx`, sub: `<span>5xx: ${g.err_5xx ?? 0} · 4xx: ${g.err_4xx ?? 0}</span><span>DB: ${esc(inf.db_status)} (${inf.db_ping_ms ?? 0}ms)</span>` },
+      { label: 'Activity & Top Improvement', val: `${g.plays_24h ?? 0} plays`, sub: `<span>${g.searches_24h ?? 0} searches (24h)</span><span>Liked: ${esc(g.top_liked_feature)}</span>` },
+      { label: 'Runtime & Resources', val: `${inf.rss_mb ?? 0} MB`, sub: `<span>CPU: ${inf.cpu_percent ?? 0}% · RAM: ${inf.system_memory_percent ?? 0}%</span><span>BG tasks: ${inf.active_background_tasks ?? 0}</span>` },
+    ];
+    document.getElementById('overview-kpis').innerHTML = kpis.map(k => `
+      <div class="kpi-card">
+        <div class="kpi-label">${esc(k.label)}</div>
+        <div class="kpi-val">${esc(k.val)}</div>
+        <div class="kpi-sub">${k.sub}</div>
+      </div>
+    `).join('');
+
+    // Falling points
+    const fpEl = document.getElementById('overview-falling');
+    if (!fCount) {
+      fpEl.innerHTML = `<div class="insight-item sev-positive"><div class="insight-title">No falling points detected</div><div class="insight-desc">All endpoints, MongoDB, stream proxy, and runtime checks are currently nominal.</div></div>`;
+    } else {
+      fpEl.innerHTML = data.falling_points.map(f => `
+        <div class="insight-item sev-${esc(f.severity)}">
+          <div class="insight-top">
+            <span class="insight-title">[${esc(f.area)}] ${esc(f.title)}</span>
+            <span class="insight-meta">${esc(f.metric)}</span>
+          </div>
+          <div class="insight-desc">${esc(f.impact)}</div>
+          <div class="insight-action">Action: ${esc(f.action)}</div>
+        </div>
+      `).join('');
+    }
+
+    // Keypoints
+    const kpEl = document.getElementById('overview-keypoints');
+    kpEl.innerHTML = (data.keypoints || []).map(k => `
+      <div class="insight-item sev-${esc(k.type)}">
+        <div class="insight-title">${esc(k.title)}</div>
+        <div class="insight-desc">${esc(k.detail)}</div>
+      </div>
+    `).join('') || '<div class="insight-item"><div class="insight-desc">Gathering keypoints...</div></div>';
+
+    // Charts
+    renderSvgLineChart('chart-traffic', data.time_series, [
+      { key: 'requests', color: '#6366f1' },
+      { key: 'errors', color: '#ef4444' },
+    ]);
+    renderSvgLineChart('chart-latency', data.time_series, [
+      { key: 'p95_ms', color: '#ec4899' },
+      { key: 'p50_ms', color: '#10b981' },
+    ]);
+
+    // Platforms
+    const plats = Object.entries(data.platforms || {}).sort((a, b) => b[1] - a[1]);
+    const totalPlat = plats.reduce((s, [, c]) => s + c, 0) || 1;
+    document.getElementById('overview-platforms').innerHTML = plats.length ? plats.map(([p, c]) => {
+      const pct = ((c / totalPlat) * 100).toFixed(1);
+      return `
+        <div style="margin-bottom:12px;">
+          <div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:4px;">
+            <span class="mono">${esc(p)}</span>
+            <span class="mono">${c} (${pct}%)</span>
+          </div>
+          <div class="bar-track"><div class="bar-fill" style="width:${pct}%"></div></div>
+        </div>`;
+    }).join('') : '<div class="panel-sub">No traffic recorded yet.</div>';
+
+    // Top routes
+    const routes = data.top_routes || [];
+    document.getElementById('overview-routes').innerHTML = `
+      <table>
+        <thead><tr><th>Endpoint</th><th>Hits</th><th>p95</th><th>Err%</th><th>Last</th></tr></thead>
+        <tbody>
+          ${routes.map(r => `
+            <tr>
+              <td class="mono">${esc(r.method)} ${esc(r.route)}</td>
+              <td class="mono">${r.count}</td>
+              <td class="mono">${r.p95_ms}ms</td>
+              <td><span class="badge ${r.err_5xx > 0 ? 'b-err' : (r.error_rate_pct > 5 ? 'b-warn' : 'b-ok')}">${r.error_rate_pct}%</span></td>
+              <td class="mono">${r.last_status}</td>
+            </tr>
+          `).join('') || '<tr><td colspan="5" class="panel-sub">No API hits yet.</td></tr>'}
+        </tbody>
+      </table>`;
+  }
+
+  function renderActivity(data) {
+    const ws = data.ws || {};
+    document.getElementById('activity-ws-summary').textContent =
+      `Pair WS online: ${ws.online_pair_users ?? 0} · Active Pair sessions: ${ws.active_pair_sessions ?? 0} · Cast/TV WS devices: ${ws.active_cast_devices ?? 0}`;
+
+    const actors = data.active_actors || [];
+    document.getElementById('activity-actors-table').innerHTML = `
+      <table>
+        <thead><tr><th>Visitor</th><th>Type</th><th>Platform</th><th>Current Feature</th><th>Last Route</th><th>Reqs</th><th>Errs</th><th>Idle</th></tr></thead>
+        <tbody>
+          ${actors.map(a => `
+            <tr>
+              <td class="mono">${esc(a.label)}</td>
+              <td><span class="badge ${a.is_authenticated ? 'b-accent' : 'b-muted'}">${a.is_authenticated ? 'User' : 'Guest'}</span></td>
+              <td class="mono">${esc(a.platform)}</td>
+              <td>${esc(a.last_feature || '--')}</td>
+              <td class="mono">${esc(a.last_route)}</td>
+              <td class="mono">${a.requests}</td>
+              <td><span class="badge ${a.errors > 0 ? 'b-err' : 'b-ok'}">${a.errors}</span></td>
+              <td class="mono">${a.idle_seconds}s</td>
+            </tr>
+          `).join('') || '<tr><td colspan="8" class="panel-sub">No active visitors in the last 15 minutes.</td></tr>'}
+        </tbody>
+      </table>`;
+
+    const reqs = data.requests || [];
+    document.getElementById('activity-requests-table').innerHTML = `
+      <table>
+        <thead><tr><th>Time</th><th>Req</th><th>Status</th><th>Latency</th><th>Actor</th><th>Platform</th></tr></thead>
+        <tbody>
+          ${reqs.map(r => {
+            const sb = r.status >= 500 ? 'b-err' : (r.status >= 400 ? 'b-warn' : 'b-ok');
+            return `
+              <tr>
+                <td class="mono">${fmtTime(r.ts)}</td>
+                <td class="mono wrap-cell">${esc(r.method)} ${esc(r.path)}${r.query ? '?' + esc(r.query) : ''}${r.error_detail ? `<div style="color:#fca5a5;font-size:11px;">${esc(r.error_detail)}</div>` : ''}</td>
+                <td><span class="badge ${sb}">${r.status}</span></td>
+                <td class="mono">${r.duration_ms}ms${r.is_slow ? ' <span class="badge b-warn">SLOW</span>' : ''}</td>
+                <td class="mono">${esc(r.actor)}</td>
+                <td class="mono">${esc(r.platform)}</td>
+              </tr>`;
+          }).join('') || '<tr><td colspan="6" class="panel-sub">No matching requests yet.</td></tr>'}
+        </tbody>
+      </table>`;
+
+    const evs = data.events || [];
+    document.getElementById('activity-events-list').innerHTML = evs.length ? evs.map(ev => `
+      <div class="insight-item sev-${ev.kind === 'error' ? 'critical' : (ev.kind === 'warn' ? 'warning' : 'info')}">
+        <div class="insight-top">
+          <span class="insight-title">${esc(ev.title)}</span>
+          <span class="insight-meta">${fmtTime(ev.ts)} · ${esc(ev.actor)}</span>
+        </div>
+        <div class="insight-desc">${esc(ev.detail)}</div>
+      </div>
+    `).join('') : '<div class="insight-item"><div class="insight-desc">No events recorded yet.</div></div>';
+  }
+
+  function renderUsers(data) {
+    const s = data.summary || {};
+    const kpis = [
+      { label: 'Total Registered', val: s.total_users ?? 0, sub: `+${s.new_users_24h ?? 0} (24h) · +${s.new_users_7d ?? 0} (7d)` },
+      { label: 'Active Now (15m)', val: (s.online_auth_15m ?? 0) + (s.online_guests_15m ?? 0), sub: `Auth: ${s.online_auth_15m ?? 0} · Guests: ${s.online_guests_15m ?? 0}` },
+      { label: 'DAU / WAU / MAU', val: `${s.dau_24h ?? 0} / ${s.wau_7d ?? 0} / ${s.mau_30d ?? 0}`, sub: `Stickiness (DAU/MAU): ${s.dau_mau_stickiness_pct ?? 0}%` },
+      { label: 'Library Totals', val: `${s.total_playlists ?? 0} playlists`, sub: `${s.total_likes ?? 0} liked · ${s.extractions_24h ?? 0} extracts (24h)` },
+    ];
+    document.getElementById('users-kpis').innerHTML = kpis.map(k => `
+      <div class="kpi-card"><div class="kpi-label">${esc(k.label)}</div><div class="kpi-val">${esc(k.val)}</div><div class="kpi-sub">${esc(k.sub)}</div></div>
+    `).join('');
+
+    const online = data.online_users || [];
+    document.getElementById('users-online-table').innerHTML = `
+      <table>
+        <thead><tr><th>Username</th><th>Platform</th><th>Feature</th><th>Last Route</th><th>Reqs</th><th>Idle</th></tr></thead>
+        <tbody>
+          ${online.map(u => `
+            <tr>
+              <td class="mono">${esc(u.username)}</td>
+              <td class="mono">${esc(u.platform)}</td>
+              <td>${esc(u.last_feature || '--')}</td>
+              <td class="mono">${esc(u.last_route)}</td>
+              <td class="mono">${u.requests}</td>
+              <td class="mono">${u.idle_seconds}s</td>
+            </tr>
+          `).join('') || '<tr><td colspan="6" class="panel-sub">No authenticated users active in last 15m.</td></tr>'}
+        </tbody>
+      </table>`;
+
+    const prefs = data.preferences || {};
+    const ts = prefs.theme_split || {};
+    const fa = prefs.font_adoption || {};
+    const langs = data.language_breakdown || [];
+    document.getElementById('users-preferences-box').innerHTML = `
+      <div class="kv-grid" style="margin-bottom:14px;">
+        <div class="kv-item"><div class="kv-k">Dark Mode Users</div><div class="kv-v">${ts.dark ?? 0}</div></div>
+        <div class="kv-item"><div class="kv-k">Light Mode Users</div><div class="kv-v">${ts.light ?? 0}</div></div>
+        <div class="kv-item"><div class="kv-k">Custom Lyrics Fonts</div><div class="kv-v">${fa.custom_font_users ?? 0}</div></div>
+        <div class="kv-item"><div class="kv-k">Favorited Fonts</div><div class="kv-v">${fa.favorite_font_users ?? 0}</div></div>
+      </div>
+      <div class="panel-sub" style="margin-bottom:8px;">Top Played Languages (7d)</div>
+      ${langs.length ? langs.map(l => `
+        <div style="margin-bottom:8px;">
+          <div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:3px;">
+            <span>${esc(l.language)}</span><span class="mono">${l.plays} (${l.share_pct}%)</span>
+          </div>
+          <div class="bar-track"><div class="bar-fill green" style="width:${l.share_pct}%"></div></div>
+        </div>
+      `).join('') : '<div class="panel-sub">No language history data yet.</div>'}
+    `;
+
+    const topL = data.top_listeners || [];
+    document.getElementById('users-top-listeners').innerHTML = `
+      <table>
+        <thead><tr><th>User</th><th>Plays (7d)</th><th>Liked</th><th>Theme</th><th>Last Play</th></tr></thead>
+        <tbody>
+          ${topL.map(u => `
+            <tr>
+              <td class="mono">${esc(u.username)}</td>
+              <td class="mono">${u.plays_7d}</td>
+              <td class="mono">${u.liked_count}</td>
+              <td>${esc(u.theme)}</td>
+              <td class="mono">${fmtTime(u.last_play)}</td>
+            </tr>
+          `).join('') || '<tr><td colspan="5" class="panel-sub">No listening history yet.</td></tr>'}
+        </tbody>
+      </table>`;
+
+    const signups = data.recent_signups || [];
+    document.getElementById('users-recent-signups').innerHTML = `
+      <table>
+        <thead><tr><th>Username</th><th>Likes</th><th>Pairs</th><th>Theme</th><th>Joined</th></tr></thead>
+        <tbody>
+          ${signups.map(u => `
+            <tr>
+              <td class="mono">${esc(u.username)}</td>
+              <td class="mono">${u.liked_count}</td>
+              <td class="mono">${u.pairs_count}</td>
+              <td>${esc(u.theme)}</td>
+              <td class="mono">${u.created_at ? new Date(u.created_at).toLocaleDateString() : '--'}</td>
+            </tr>
+          `).join('') || '<tr><td colspan="5" class="panel-sub">No users yet.</td></tr>'}
+        </tbody>
+      </table>`;
+  }
+
+  function renderFeatures(data) {
+    const features = data.features || [];
+    document.getElementById('features-table').innerHTML = `
+      <table>
+        <thead><tr><th>Feature / Improvement</th><th>Category</th><th>Type</th><th>Events</th><th>Unique Users</th><th>Repeat Rate</th><th>Success</th><th>Liking Score</th></tr></thead>
+        <tbody>
+          ${features.map(f => `
+            <tr>
+              <td><strong>${esc(f.name)}</strong></td>
+              <td>${esc(f.category)}</td>
+              <td><span class="badge ${f.is_improvement ? 'b-accent' : 'b-muted'}">${f.is_improvement ? 'Improvement' : 'Core'}</span></td>
+              <td class="mono">${f.events}</td>
+              <td class="mono">${f.unique_users}</td>
+              <td class="mono">${f.repeat_rate_pct}%</td>
+              <td><span class="badge ${f.success_rate_pct >= 95 ? 'b-ok' : (f.success_rate_pct >= 85 ? 'b-warn' : 'b-err')}">${f.success_rate_pct}%</span></td>
+              <td style="min-width:140px;">
+                <div style="display:flex;align-items:center;gap:8px;">
+                  <div class="bar-track" style="flex:1;"><div class="bar-fill" style="width:${f.liking_score}%"></div></div>
+                  <span class="mono">${f.liking_score}</span>
+                </div>
+              </td>
+            </tr>
+          `).join('')}
+        </tbody>
+      </table>`;
+
+    const sigs = data.signal_breakdown || {};
+    document.getElementById('features-signals').innerHTML = Object.entries(sigs).map(([k, v]) => `
+      <div class="kv-item">
+        <div class="kv-k">${esc(k.replace(/_/g, ' '))}</div>
+        <div class="kv-v">${esc(v)}</div>
+      </div>
+    `).join('');
+  }
+
+  function renderFalling(data) {
+    const list = data.falling_points || [];
+    document.getElementById('falling-list').innerHTML = list.length ? list.map(f => `
+      <div class="insight-item sev-${esc(f.severity)}">
+        <div class="insight-top">
+          <span class="insight-title">[${esc(f.severity.toUpperCase())} · ${esc(f.area)}] ${esc(f.title)}</span>
+          <span class="insight-meta">${esc(f.metric)}</span>
+        </div>
+        <div class="insight-desc">${esc(f.impact)}</div>
+        <div class="insight-action">Remediation: ${esc(f.action)}</div>
+      </div>
+    `).join('') : '<div class="insight-item sev-positive"><div class="insight-title">Zero active falling points</div><div class="insight-desc">All monitored services and routes are healthy.</div></div>';
+
+    const sigs = data.error_signatures || [];
+    document.getElementById('falling-signatures').innerHTML = `
+      <table>
+        <thead><tr><th>Endpoint</th><th>Status</th><th>Count</th><th>Message</th><th>Last Seen</th></tr></thead>
+        <tbody>
+          ${sigs.map(s => `
+            <tr>
+              <td class="mono">${esc(s.method)} ${esc(s.route)}</td>
+              <td><span class="badge ${s.status >= 500 ? 'b-err' : 'b-warn'}">${s.status}</span></td>
+              <td class="mono">${s.count}</td>
+              <td class="wrap-cell">${esc(s.message)}</td>
+              <td class="mono">${fmtTime(s.last_seen)}</td>
+            </tr>
+          `).join('') || '<tr><td colspan="5" class="panel-sub">No error signatures captured.</td></tr>'}
+        </tbody>
+      </table>`;
+
+    const slow = data.slow_endpoints || [];
+    document.getElementById('falling-slow-routes').innerHTML = `
+      <table>
+        <thead><tr><th>Endpoint</th><th>p95</th><th>SLA</th><th>Max</th><th>Slow Hits</th></tr></thead>
+        <tbody>
+          ${slow.map(r => `
+            <tr>
+              <td class="mono">${esc(r.method)} ${esc(r.route)}</td>
+              <td class="mono"><span class="badge b-warn">${r.p95_ms}ms</span></td>
+              <td class="mono">${r.sla_ms}ms</td>
+              <td class="mono">${r.max_ms}ms</td>
+              <td class="mono">${r.slow_count}/${r.count}</td>
+            </tr>
+          `).join('') || '<tr><td colspan="5" class="panel-sub">All endpoints meeting latency SLAs.</td></tr>'}
+        </tbody>
+      </table>`;
+
+    const dbe = data.recent_db_errors || [];
+    document.getElementById('falling-db-errors').innerHTML = `
+      <table>
+        <thead><tr><th>Time</th><th>Route</th><th>Status</th><th>Platform</th><th>Latency</th><th>Message</th></tr></thead>
+        <tbody>
+          ${dbe.map(e => `
+            <tr>
+              <td class="mono">${fmtTime(e.ts)}</td>
+              <td class="mono">${esc(e.method)} ${esc(e.route)}</td>
+              <td><span class="badge ${e.status >= 500 ? 'b-err' : 'b-warn'}">${e.status}</span></td>
+              <td class="mono">${esc(e.platform)}</td>
+              <td class="mono">${e.duration_ms}ms</td>
+              <td class="wrap-cell">${esc(e.message)}</td>
+            </tr>
+          `).join('') || '<tr><td colspan="6" class="panel-sub">No persisted DB errors in this window.</td></tr>'}
+        </tbody>
+      </table>`;
+  }
+
+  function renderSystem(data) {
+    const inf = data.infrastructure || {};
+    const items = [
+      ['Uptime', fmtDuration(inf.uptime_seconds)],
+      ['Python', inf.python_version],
+      ['Process RSS', `${inf.rss_mb} MB`],
+      ['CPU %', `${inf.cpu_percent}%`],
+      ['Host RAM %', `${inf.system_memory_percent}%`],
+      ['Disk Free', `${inf.disk_free_gb} GB`],
+      ['Event Loop Lag', `${inf.event_loop_lag_ms} ms`],
+      ['DB Ping', `${inf.db_status} (${inf.db_ping_ms} ms)`],
+      ['Inflight Reqs', inf.inflight_requests],
+      ['BG Tasks', inf.active_background_tasks],
+      ['Stream Extractions', inf.inflight_stream_extractions],
+      ['Proxy Degraded', inf.proxy_degraded ? `YES (${inf.proxy_failure_count})` : 'NO'],
+      ['Siug Disk Cache', `${inf.siug_cache_mb} MB (${inf.siug_cache_files} files)`],
+      ['Online Pair WS', inf.online_pair_users],
+      ['Active Pair Sessions', inf.active_pair_sessions],
+      ['Cast WS Devices', inf.active_cast_devices],
+    ];
+    document.getElementById('system-infra-grid').innerHTML = items.map(([k, v]) => `
+      <div class="kv-item"><div class="kv-k">${esc(k)}</div><div class="kv-v">${esc(v)}</div></div>
+    `).join('');
+
+    const caches = data.caches || [];
+    document.getElementById('system-caches-table').innerHTML = `
+      <table>
+        <thead><tr><th>Cache</th><th>Entries</th><th>Fill</th><th>TTL</th><th>Action</th></tr></thead>
+        <tbody>
+          ${caches.map(c => `
+            <tr>
+              <td class="mono">${esc(c.name)}</td>
+              <td class="mono">${c.size} / ${c.maxsize}</td>
+              <td style="min-width:110px;">
+                <div class="bar-track"><div class="bar-fill ${c.fill_pct > 90 ? 'red' : 'green'}" style="width:${c.fill_pct}%"></div></div>
+              </td>
+              <td class="mono">${c.ttl_seconds}s</td>
+              <td>${c.name === 'revoked_jti_cache' ? '<span class="panel-sub">protected</span>' : `<button class="btn-ghost btn-flush-cache" data-cache="${esc(c.name)}">Flush</button>`}</td>
+            </tr>
+          `).join('')}
+        </tbody>
+      </table>`;
+
+    document.querySelectorAll('.btn-flush-cache').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const name = btn.dataset.cache;
+        await api('/api/ops/caches/clear', { method: 'POST', body: JSON.stringify({ cache_name: name }) });
+        loadActiveTab();
+      });
+    });
+
+    const cols = data.collections || [];
+    document.getElementById('system-collections-table').innerHTML = `
+      <table>
+        <thead><tr><th>Collection</th><th>Documents</th></tr></thead>
+        <tbody>
+          ${cols.map(c => `<tr><td class="mono">${esc(c.name)}</td><td class="mono">${c.documents}</td></tr>`).join('') || '<tr><td colspan="2" class="panel-sub">Database unavailable.</td></tr>'}
+        </tbody>
+      </table>`;
+
+    const logs = data.audit_logs || [];
+    document.getElementById('system-audit-table').innerHTML = `
+      <table>
+        <thead><tr><th>Time</th><th>Action</th><th>Actor</th><th>IP</th><th>Result</th><th>Detail</th></tr></thead>
+        <tbody>
+          ${logs.map(l => `
+            <tr>
+              <td class="mono">${fmtTime(l.ts)}</td>
+              <td class="mono">${esc(l.action)}</td>
+              <td class="mono">${esc(l.actor)}</td>
+              <td class="mono">${esc(l.ip)}</td>
+              <td><span class="badge ${l.success ? 'b-ok' : 'b-err'}">${l.success ? 'OK' : 'FAIL'}</span></td>
+              <td class="wrap-cell">${esc(l.detail)}</td>
+            </tr>
+          `).join('') || '<tr><td colspan="6" class="panel-sub">No audit logs yet.</td></tr>'}
+        </tbody>
+      </table>`;
+  }
+
+  async function loadActiveTab(silent = false) {
+    if (!state.authenticated) return;
+    try {
+      const w = encodeURIComponent(state.window);
+      if (state.activeTab === 'overview') {
+        renderOverview(await api(`/api/ops/overview?window=${w}`));
+      } else if (state.activeTab === 'activity') {
+        renderActivity(await api(`/api/ops/activity?filter=${encodeURIComponent(state.activityFilter)}&limit=120`));
+      } else if (state.activeTab === 'users') {
+        renderUsers(await api(`/api/ops/users?window=${w}`));
+      } else if (state.activeTab === 'features') {
+        renderFeatures(await api(`/api/ops/features?window=${w}`));
+      } else if (state.activeTab === 'falling') {
+        renderFalling(await api(`/api/ops/falling-points?window=${w}`));
+      } else if (state.activeTab === 'system') {
+        renderSystem(await api('/api/ops/system'));
+      }
+    } catch (err) {
+      if (!silent) console.warn('Ops load error:', err);
+    }
+  }
+
+  // Event bindings
+  document.getElementById('ops-toggle-pwd').addEventListener('click', (e) => {
+    const inp = document.getElementById('ops-password');
+    const vis = inp.type === 'password';
+    inp.type = vis ? 'text' : 'password';
+    e.currentTarget.textContent = vis ? 'Hide' : 'Show';
+  });
+
+  document.getElementById('ops-login-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const errEl = document.getElementById('ops-login-error');
+    const btn = document.getElementById('ops-login-btn');
+    errEl.classList.add('hidden');
+    btn.disabled = true;
+    try {
+      await api('/api/ops/login', {
+        method: 'POST',
+        body: JSON.stringify({
+          username: document.getElementById('ops-username').value.trim(),
+          password: document.getElementById('ops-password').value,
+        }),
+      });
+      document.getElementById('ops-password').value = '';
+      showApp();
+    } catch (err) {
+      errEl.textContent = err.message || 'Login failed';
+      errEl.classList.remove('hidden');
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  document.getElementById('ops-logout-btn').addEventListener('click', async () => {
+    try { await api('/api/ops/logout', { method: 'POST' }); } catch {}
+    showLogin();
+  });
+
+  document.getElementById('ops-tabs').addEventListener('click', (e) => {
+    const btn = e.target.closest('.tab-btn');
+    if (!btn) return;
+    document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    state.activeTab = btn.dataset.tab;
+    document.querySelectorAll('.tab-pane').forEach(p => p.classList.add('hidden'));
+    document.getElementById(`tab-${state.activeTab}`).classList.remove('hidden');
+    loadActiveTab();
+  });
+
+  document.getElementById('activity-filters').addEventListener('click', (e) => {
+    const btn = e.target.closest('.pill-btn');
+    if (!btn) return;
+    document.querySelectorAll('#activity-filters .pill-btn').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    state.activityFilter = btn.dataset.filter;
+    loadActiveTab();
+  });
+
+  document.getElementById('ops-window').addEventListener('change', (e) => {
+    state.window = e.target.value;
+    loadActiveTab();
+  });
+
+  document.getElementById('ops-refresh-rate').addEventListener('change', (e) => {
+    state.refreshMs = Number(e.target.value || 0);
+    restartAutoRefresh();
+  });
+
+  document.getElementById('ops-refresh-btn').addEventListener('click', () => loadActiveTab());
+
+  document.getElementById('ops-export-btn').addEventListener('click', () => {
+    window.location.href = `/api/ops/export?window=${encodeURIComponent(state.window)}`;
+  });
+
+  document.getElementById('ops-clear-all-caches').addEventListener('click', async () => {
+    await api('/api/ops/caches/clear', { method: 'POST', body: JSON.stringify({ cache_name: 'all' }) });
+    loadActiveTab();
+  });
+
+  // Boot check
+  (async function boot() {
+    try {
+      const sess = await api('/api/ops/session');
+      if (sess && sess.authenticated) {
+        showApp();
+        return;
+      }
+    } catch {}
+    showLogin();
+  })();
+})();
+</script>
+</body>
+</html>

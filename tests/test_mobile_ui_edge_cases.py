@@ -3,6 +3,7 @@ Unit tests for Mobile UI Touch Responsiveness, Hover Trap Prevention,
 Audio Gesture Session Unlocking, and Playback State Machine Ground Truth.
 """
 
+import subprocess
 import unittest
 import re
 from pathlib import Path
@@ -156,6 +157,346 @@ class TestMobileUIEdgeCases(unittest.TestCase):
         pause_ev = self.js_player.split("deck.addEventListener('pause'")[1].split("deck.addEventListener('error'")[0]
         self.assertIn("if (!this._currentLoadingId)", pause_ev)
         self.assertIn("this.onPlayState(false);", pause_ev.split("if (!this._currentLoadingId)")[1])
+
+    def test_mobile_first_play_prewarm_and_two_stage_watchdog_recovery(self):
+        """Execute player.js on a simulated mobile Safari/iOS device to verify reload prewarm, Stage-1 native retry, and Stage-2 YTBridge fallback."""
+        node_script = r"""
+const fs = require('fs');
+const vm = require('vm');
+
+function createMobileEnv(sharedStorage, options = {}) {
+    const elements = {};
+    const makeEl = (id) => {
+        const classes = new Set();
+        if (['lyrics-overlay', 'player-lang-switcher', 'lyrics-lang-switcher', 'lyrics-sheet-lang-section', 'player-bars-indicator', 'auth-overlay'].includes(id)) {
+            classes.add('hidden');
+        }
+        const attrs = {};
+        const listeners = {};
+        return {
+            id,
+            textContent: '',
+            innerHTML: '',
+            style: {},
+            dataset: {},
+            value: '80',
+            volume: 0.8,
+            currentTime: 0,
+            duration: 210,
+            paused: true,
+            readyState: options.initialReadyState ?? 0,
+            networkState: 2,
+            error: null,
+            classList: {
+                add: (...c) => c.forEach(x => classes.add(x)),
+                remove: (...c) => c.forEach(x => classes.delete(x)),
+                toggle: (c, force) => {
+                    if (force === undefined) {
+                        if (classes.has(c)) { classes.delete(c); return false; }
+                        classes.add(c); return true;
+                    }
+                    if (force) classes.add(c); else classes.delete(c);
+                    return force;
+                },
+                contains: (c) => classes.has(c),
+            },
+            setAttribute: (k, v) => {
+                attrs[k] = String(v);
+                if (k === 'src') elements[id]._src = String(v);
+            },
+            getAttribute: (k) => (k === 'src' ? (elements[id]._src || null) : (attrs[k] || null)),
+            removeAttribute: (k) => {
+                delete attrs[k];
+                if (k === 'src') {
+                    elements[id]._src = null;
+                    elements[id]._rawSrc = '';
+                }
+            },
+            addEventListener: (ev, fn) => {
+                listeners[ev] = listeners[ev] || [];
+                listeners[ev].push(fn);
+            },
+            dispatchEvent: (evName, payload = {}) => {
+                (listeners[evName] || []).forEach(fn => fn(payload));
+            },
+            querySelector: () => null,
+            querySelectorAll: () => [],
+            closest: () => null,
+            _rawSrc: '',
+            get src() { return this._rawSrc; },
+            set src(v) { this._rawSrc = String(v || ''); this._src = this._rawSrc; },
+            loadCalls: 0,
+            playCalls: [],
+            load: function () { this.loadCalls += 1; },
+            play: function () {
+                const srcNow = this._rawSrc;
+                this.playCalls.push(srcNow);
+                if (options.blockAutoplay && !options.userClicked) {
+                    this.paused = true;
+                    const err = new Error('NotAllowedError');
+                    err.name = 'NotAllowedError';
+                    return Promise.reject(err);
+                }
+                this.paused = false;
+                if (options.succeedOnRetry && srcNow.includes('_r=')) {
+                    this.readyState = 4;
+                    return Promise.resolve();
+                }
+                if (options.stallAlways || (options.stallFirst && !srcNow.includes('_r='))) {
+                    this.readyState = 0;
+                    return new Promise(() => {}); // stays pending until pause/src switch or timeout
+                }
+                this.readyState = 4;
+                return Promise.resolve();
+            },
+            pause: function () {
+                this.paused = true;
+                this.dispatchEvent('pause');
+            },
+            canPlayType: (t) => (t.includes('mp4') ? 'probably' : ''),
+        };
+    };
+
+    const ids = [
+        'wave-native-audio', 'wave-standby-audio', 'wave-siug-vocal-audio',
+        'btn-play', 'btn-prev', 'btn-next', 'btn-shuffle', 'btn-repeat',
+        'btn-like', 'btn-lyrics', 'progress-container', 'progress-fill',
+        'progress-thumb', 'time-current', 'time-duration', 'player-track-name',
+        'player-artist', 'player-art-img', 'player-art', 'player-track-info',
+        'player-bars-indicator', 'player-quality-badge', 'player-lang-switcher',
+        'lyrics-overlay', 'lyrics-lang-switcher', 'lyrics-sheet-lang-switcher',
+        'lyrics-sheet-lang-section', 'lyrics-artist', 'lyrics-art-img',
+        'lyrics-art-frame', 'lyrics-progress-fill', 'lyrics-time-current',
+        'lyrics-time-duration', 'btn-lyrics-play', 'btn-siug-play',
+        'auth-overlay', 'queue-list', 'drawer-track-name', 'drawer-track-artist',
+        'drawer-art-img', 'drawer-art-placeholder', 'drawer-title',
+    ];
+    ids.forEach(id => { elements[id] = makeEl(id); });
+
+    const prewarmPayloads = [];
+    const timerDelays = [];
+    const docListeners = {};
+
+    const scaledSetTimeout = (fn, ms, ...args) => {
+        timerDelays.push(ms);
+        const scaled = ms >= 1000 ? Math.max(10, Math.round(ms / 100)) : ms;
+        return setTimeout(fn, scaled, ...args);
+    };
+
+    const sandbox = {
+        console,
+        setTimeout: scaledSetTimeout,
+        clearTimeout,
+        setInterval,
+        clearInterval,
+        requestAnimationFrame: () => 1,
+        cancelAnimationFrame: () => {},
+        URLSearchParams,
+        encodeURIComponent,
+        decodeURIComponent,
+        Date,
+        Math,
+        Set,
+        Map,
+        Array,
+        Object,
+        JSON,
+        Number,
+        Boolean,
+        String,
+        isFinite,
+        isNaN,
+        parseInt,
+        parseFloat,
+        AppState: { isAuthenticated: true, user: { id: 'mob_user' } },
+        localStorage: {
+            getItem: (k) => (Object.prototype.hasOwnProperty.call(sharedStorage, k) ? sharedStorage[k] : null),
+            setItem: (k, v) => { sharedStorage[k] = String(v); },
+            removeItem: (k) => { delete sharedStorage[k]; },
+        },
+        navigator: {
+            userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1',
+            platform: 'iPhone',
+            maxTouchPoints: 5,
+        },
+        window: {
+            matchMedia: (q) => ({ matches: q.includes('coarse') }),
+            location: { origin: 'https://wave.example.com' },
+            addEventListener: () => {},
+            removeEventListener: () => {},
+        },
+        document: {
+            title: 'Wave — Music',
+            visibilityState: 'visible',
+            getElementById: (id) => elements[id] || null,
+            querySelectorAll: () => [],
+            createElement: (tag) => makeEl(tag),
+            addEventListener: (ev, fn) => {
+                docListeners[ev] = docListeners[ev] || [];
+                docListeners[ev].push(fn);
+            },
+            body: { appendChild: () => {} },
+            head: { appendChild: () => {} },
+        },
+        API: {
+            baseUrl: '',
+            get: () => Promise.resolve({}),
+            post: (path, body) => {
+                if (path === '/api/stream/prewarm') prewarmPayloads.push(body);
+                return Promise.resolve({ cached: [], queued: body?.video_ids || [], proxy_degraded: false });
+            },
+        },
+        AudioDSP: {
+            isMobile: true,
+            ctx: { state: 'suspended', resume: () => Promise.resolve() },
+            siug: { enabled: false },
+            resetTrackAnalysis: () => {},
+            attachDeck: () => true,
+        },
+        escapeHtml: (s) => String(s || ''),
+        formatDuration: (s) => `${Math.floor((s || 0) / 60)}:${String(Math.floor((s || 0) % 60)).padStart(2, '0')}`,
+        safeCreateIcons: () => {},
+        showToast: () => {},
+        getTrackMetadata: (t) => ({ title: t.title || '', movie: '', language: '', artist: t.artist || '', subtitle: '' }),
+    };
+    sandbox.window.document = sandbox.document;
+    sandbox.window.localStorage = sandbox.localStorage;
+    sandbox.window.navigator = sandbox.navigator;
+
+    const code = fs.readFileSync(process.argv[1], 'utf8') + '\nthis.__Player = Player; this.__YTBridge = YTBridge;';
+    vm.runInNewContext(code, sandbox);
+
+    return {
+        Player: sandbox.__Player,
+        YTBridge: sandbox.__YTBridge,
+        elements,
+        prewarmPayloads,
+        timerDelays,
+        triggerDomReady: () => (docListeners['DOMContentLoaded'] || []).forEach(fn => fn()),
+    };
+}
+
+(async () => {
+    const track1 = { video_id: 'mobTrack001', id: 'mobTrack001', title: 'First Song', artist: 'Artist', duration: 210 };
+    const track2 = { video_id: 'mobTrack002', id: 'mobTrack002', title: 'Second Song', artist: 'Artist', duration: 200 };
+    const storage = {
+        wave_playback_state_mob_user: JSON.stringify({
+            currentTrack: track1,
+            queue: [track1, track2],
+            queueIndex: 0,
+            wasPlaying: false,
+            shuffleEnabled: false,
+            repeatMode: 'off',
+            lyricsOpen: false,
+        }),
+    };
+
+    // Case 1: Reload on mobile -> prewarms restored + next track immediately, skips premature audio.load(),
+    // and tapping Play recovers via Stage-1 native audio retry without needing YTBridge.
+    const env1 = createMobileEnv(storage, { stallFirst: true, succeedOnRetry: true });
+    env1.triggerDomReady();
+    await new Promise(r => setTimeout(r, 15));
+
+    if (!env1.Player._isMobile) throw new Error('Expected _isMobile=true for iPhone UA');
+    if (env1.prewarmPayloads.length < 1 || !env1.prewarmPayloads[0].video_ids.includes('mobTrack001')) {
+        throw new Error('Expected restorePlaybackState to prewarm restored track immediately');
+    }
+    if (env1.prewarmPayloads[0].codec !== 'aac') {
+        throw new Error(`Expected iOS mobile prewarm codec=aac, got ${env1.prewarmPayloads[0].codec}`);
+    }
+    if (env1.elements['wave-native-audio'].loadCalls !== 0) {
+        throw new Error(`Expected mobile loadTrackFromStart to skip premature audio.load(), got ${env1.elements['wave-native-audio'].loadCalls}`);
+    }
+
+    // User taps Play -> Stage-1 retry fires at 2800ms and succeeds on native audio
+    env1.Player.togglePlay();
+    await new Promise(r => setTimeout(r, 80));
+
+    if (env1.Player.activeEngine !== 'audio' || !env1.Player.isPlaying) {
+        throw new Error('Expected Stage-1 mobile retry to succeed on native audio without switching to YTBridge');
+    }
+    const playCalls1 = env1.elements['wave-native-audio'].playCalls;
+    if (playCalls1.length < 2 || !playCalls1[1].includes('_r=')) {
+        throw new Error(`Expected Stage-1 cache-busted _r= retry, got ${JSON.stringify(playCalls1)}`);
+    }
+    if (!env1.timerDelays.includes(2800)) {
+        throw new Error(`Expected 2800ms mobile Stage-1 watchdog delay, got ${JSON.stringify(env1.timerDelays)}`);
+    }
+
+    // Case 2: If both initial and Stage-1 retry stall on mobile, Stage-2 (3200ms) falls back to YTBridge automatically
+    const env2 = createMobileEnv({}, { stallAlways: true });
+    let ytStartedId = null;
+    env2.YTBridge.play = (id) => { ytStartedId = id; env2.YTBridge.active = true; };
+    env2.triggerDomReady();
+    env2.Player.play(track1);
+    await new Promise(r => setTimeout(r, 120));
+
+    if (env2.Player.activeEngine !== 'yt' || ytStartedId !== 'mobTrack001') {
+        throw new Error(`Expected Stage-2 fallback to YTBridge for mobTrack001, got engine=${env2.Player.activeEngine}, yt=${ytStartedId}`);
+    }
+    if (!env2.timerDelays.includes(2800) || !env2.timerDelays.includes(3200)) {
+        throw new Error(`Expected 2800ms Stage-1 and 3200ms Stage-2 delays, got ${JSON.stringify(env2.timerDelays)}`);
+    }
+
+    console.log(JSON.stringify({ ok: true }));
+})().catch(err => {
+    console.error(err);
+    process.exit(1);
+});
+"""
+        proc = subprocess.run(
+            ["node", "-e", node_script, str(self.root_dir / "frontend" / "js" / "player.js")],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, msg=f"Mobile Node test failed:\nSTDOUT:{proc.stdout}\nSTDERR:{proc.stderr}")
+        self.assertIn('"ok":true', proc.stdout.strip())
+
+    def test_no_song_image_hover_expand_or_ytimg_fallbacks(self):
+        """Verify song artwork never expands on hover and frontend never constructs YouTube thumbnail URLs."""
+        css_index = (self.root_dir / "frontend" / "css" / "index.css").read_text(encoding="utf-8")
+        css_player = (self.root_dir / "frontend" / "css" / "player.css").read_text(encoding="utf-8")
+
+        for forbidden_css in (
+            ".track-card:hover .track-card-art img {\n        transform: scale(",
+            ".album-card:hover .album-card-art img {\n    transform: scale(",
+            ".playlist-card:hover .playlist-card-cover img {\n        transform: scale(",
+            ".player-track-info:hover .player-art {\n    transform: scale(",
+        ):
+            self.assertNotIn(forbidden_css, css_index)
+            self.assertNotIn(forbidden_css, css_player)
+
+        for js_name in ("app.js", "player.js", "lyrics.js", "library.js", "extract.js", "pair.js"):
+            js_text = (self.root_dir / "frontend" / "js" / js_name).read_text(encoding="utf-8")
+            self.assertNotIn("https://i.ytimg.com/", js_text, f"{js_name} must not construct YouTube thumbnails")
+            self.assertNotIn("img.youtube.com", js_text, f"{js_name} must not construct YouTube thumbnails")
+
+    def test_artwork_image_endpoint_and_ytimg_sanitization(self):
+        """Verify /api/search/artwork/image redirects to official art (never ytimg) and returns 404 on miss."""
+        from unittest.mock import AsyncMock, patch
+        from fastapi.testclient import TestClient
+        from app.main import app
+        from app.services.artwork_service import is_youtube_thumbnail_url, sanitize_artwork_url
+
+        self.assertTrue(is_youtube_thumbnail_url("https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg"))
+        self.assertTrue(is_youtube_thumbnail_url("https://img.youtube.com/vi/dQw4w9WgXcQ/mqdefault.jpg"))
+        self.assertEqual(sanitize_artwork_url("https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg"), "")
+        self.assertEqual(
+            sanitize_artwork_url("https://is1-ssl.mzstatic.com/image/thumb/600x600bb.jpg"),
+            "https://is1-ssl.mzstatic.com/image/thumb/600x600bb.jpg",
+        )
+
+        with patch("app.routes.search.get_official_artwork", new=AsyncMock(return_value="https://is1-ssl.mzstatic.com/image/thumb/600x600bb.jpg")):
+            with TestClient(app) as client:
+                res = client.get("/api/search/artwork/image?title=Coolie&subtitle=Coolie%20%E2%80%A2%20Tamil", follow_redirects=False)
+                self.assertEqual(res.status_code, 302)
+                self.assertEqual(res.headers.get("location"), "https://is1-ssl.mzstatic.com/image/thumb/600x600bb.jpg")
+
+        with patch("app.routes.search.get_official_artwork", new=AsyncMock(return_value=None)):
+            with TestClient(app) as client:
+                res_miss = client.get("/api/search/artwork/image?title=UnknownSongXYZ", follow_redirects=False)
+                self.assertEqual(res_miss.status_code, 404)
 
 
 if __name__ == '__main__':

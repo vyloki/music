@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.security import HTTPAuthorizationCredentials
 from typing import Optional, Dict, Any
 from app.database import get_db
+from app.services.artwork_service import sanitize_artwork_url
 from app.models.user import (
     UserRegister,
     UserLogin,
@@ -15,6 +16,10 @@ from app.models.user import (
     TokenResponse,
     RefreshTokenRequest,
     MessageResponse,
+    RegisterOtpVerifyRequest,
+    RegisterOtpResponse,
+    ForgotPasswordRequest,
+    ResetPasswordRequest,
 )
 from app.utils.security import (
     ACCESS_COOKIE_NAME,
@@ -35,13 +40,21 @@ from app.utils.security import (
     validate_safe_id,
 )
 from app.services.youtube_service import get_video_info
+from app.services.email_service import (
+    EmailDeliveryError,
+    mask_email,
+    send_password_reset_otp_email,
+    send_verification_otp_email,
+)
 from app.config import settings
 from bson import ObjectId
 from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
 from app.utils.db import to_object_id
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import asyncio
+import hashlib
+import hmac
 import logging
 import secrets
 
@@ -151,6 +164,496 @@ def _clear_auth_cookies(response: Response, request: Request) -> None:
     response.delete_cookie(key=REFRESH_COOKIE_NAME, path="/api/auth", samesite="lax", secure=is_secure)
 
 
+_OTP_MAX_ATTEMPTS = 5
+_OTP_RESEND_COOLDOWN_SECONDS = 30
+
+
+def _normalize_email(email: str) -> str:
+    return (email or "").strip().lower()
+
+
+def _generate_otp_code() -> str:
+    return f"{secrets.randbelow(900000) + 100000}"
+
+
+def _hash_otp_code(email_norm: str, purpose: str, otp_code: str) -> str:
+    secret = (settings.jwt_secret_key or "").encode("utf-8")
+    msg = f"{purpose}:{email_norm}:{otp_code.strip()}".encode("utf-8")
+    return hmac.new(secret, msg, hashlib.sha256).hexdigest()
+
+
+def _as_utc(dt: Optional[datetime]) -> Optional[datetime]:
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+async def _find_user_by_email(db, email_raw: str) -> Optional[dict]:
+    email_norm = _normalize_email(email_raw)
+    user = await db.users.find_one({"email": email_norm})
+    if not user and email_raw.strip() != email_norm:
+        user = await db.users.find_one({"email": email_raw.strip()})
+    return user
+
+
+async def _upsert_email_otp(
+    db,
+    email_norm: str,
+    purpose: str,
+    ttl_minutes: int,
+    extra_fields: Optional[dict] = None,
+) -> str:
+    now = datetime.now(timezone.utc)
+    existing = await db.email_otps.find_one({"email": email_norm, "purpose": purpose})
+    if existing:
+        created_at = _as_utc(existing.get("created_at"))
+        expires_at = _as_utc(existing.get("expires_at"))
+        if created_at and expires_at and expires_at > now:
+            elapsed = (now - created_at).total_seconds()
+            if elapsed < _OTP_RESEND_COOLDOWN_SECONDS:
+                wait_sec = max(1, int(_OTP_RESEND_COOLDOWN_SECONDS - elapsed))
+                raise HTTPException(
+                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                    detail=f"Please wait {wait_sec}s before requesting another verification code.",
+                    headers={"Retry-After": str(wait_sec)},
+                )
+
+    otp_code = _generate_otp_code()
+    expires_at = now + timedelta(minutes=max(1, int(ttl_minutes)))
+    doc = {
+        "email": email_norm,
+        "purpose": purpose,
+        "otp_hash": _hash_otp_code(email_norm, purpose, otp_code),
+        "attempts": 0,
+        "created_at": now,
+        "expires_at": expires_at,
+    }
+    if extra_fields:
+        doc.update(extra_fields)
+
+    await db.email_otps.update_one(
+        {"email": email_norm, "purpose": purpose},
+        {"$set": doc},
+        upsert=True,
+    )
+    return otp_code
+
+
+async def _verify_and_consume_otp(
+    db,
+    email_norm: str,
+    purpose: str,
+    otp_code: str,
+) -> dict:
+    now = datetime.now(timezone.utc)
+    doc = await db.email_otps.find_one({"email": email_norm, "purpose": purpose})
+    if not doc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Verification code is invalid or expired. Please request a new one.",
+        )
+
+    expires_at = _as_utc(doc.get("expires_at"))
+    if not expires_at or expires_at <= now:
+        await db.email_otps.delete_one({"_id": doc["_id"]})
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Verification code has expired. Please request a new one.",
+        )
+
+    if int(doc.get("attempts", 0)) >= _OTP_MAX_ATTEMPTS:
+        await db.email_otps.delete_one({"_id": doc["_id"]})
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Too many incorrect attempts. Please request a new verification code.",
+        )
+
+    expected_hash = doc.get("otp_hash", "")
+    candidate_hash = _hash_otp_code(email_norm, purpose, otp_code)
+    if not expected_hash or not hmac.compare_digest(expected_hash, candidate_hash):
+        updated = await db.email_otps.find_one_and_update(
+            {"_id": doc["_id"]},
+            {"$inc": {"attempts": 1}},
+            return_document=ReturnDocument.AFTER,
+        )
+        attempts_used = int((updated or {}).get("attempts", 1))
+        if attempts_used >= _OTP_MAX_ATTEMPTS:
+            await db.email_otps.delete_one({"_id": doc["_id"]})
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Too many incorrect attempts. Please request a new verification code.",
+            )
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid verification code",
+        )
+
+    consumed = await db.email_otps.find_one_and_delete(
+        {"_id": doc["_id"], "otp_hash": expected_hash}
+    )
+    if not consumed:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Verification code has already been used.",
+        )
+    return consumed
+
+
+async def _create_verified_user_and_tokens(
+    db,
+    request: Request,
+    response: Response,
+    username: str,
+    email_norm: str,
+    password_hash: str,
+    display_name: Optional[str],
+    email_verified: bool,
+) -> TokenResponse:
+    now = datetime.now(timezone.utc)
+    pair_code = await generate_unique_pair_code(db)
+    user_doc = {
+        "username": username,
+        "email": email_norm,
+        "password_hash": password_hash,
+        "display_name": display_name or username,
+        "avatar_url": None,
+        "email_verified": email_verified,
+        "pair_code": pair_code,
+        "pairs": [],
+        "created_at": now,
+        "updated_at": now,
+        "liked_tracks": [],
+        "liked_songs": [],
+        "settings": {
+            "theme": "sand",
+            "quality": "high",
+            "language_preference": [],
+            "lyrics_font": "default",
+            "lyrics_favorite_fonts": [],
+        },
+    }
+
+    try:
+        result = await db.users.insert_one(user_doc)
+    except DuplicateKeyError:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Email or username already registered",
+        )
+    user_doc["_id"] = result.inserted_id
+
+    logger.info(f"✅ New user registered: {username} ({mask_email(email_norm)})")
+
+    user_id = str(result.inserted_id)
+    access_token = create_access_token(user_id, username)
+    refresh_token = create_refresh_token(user_id)
+    _set_auth_cookies(response, request, access_token, refresh_token)
+
+    return TokenResponse(
+        access_token=access_token,
+        refresh_token=refresh_token,
+        expires_in=settings.jwt_access_token_expire_minutes * 60,
+        cookie_auth=True,
+        user=user_to_response(user_doc),
+    )
+
+
+@router.post(
+    "/register/send-otp",
+    response_model=RegisterOtpResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Send account confirmation OTP to email"
+)
+async def send_register_otp(data: UserRegister, request: Request, db=Depends(get_db)):
+    """
+    Validate registration details, store a hashed 6-digit OTP in MongoDB,
+    and email the Wave-themed account confirmation code.
+    """
+    client_ip = get_client_ip(request)
+    email_norm = _normalize_email(data.email)
+    enforce_rate_limit(
+        "auth_reg_otp_ip",
+        client_ip,
+        limit=5,
+        window_seconds=60.0,
+        detail="Too many verification requests. Please try again in a minute.",
+    )
+    enforce_rate_limit(
+        "auth_reg_otp_email",
+        email_norm,
+        limit=4,
+        window_seconds=180.0,
+        detail="Too many verification codes sent to this email. Please wait a few minutes.",
+    )
+    if db is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Database service unavailable",
+        )
+    if not settings.email_configured:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Email verification service is currently unavailable",
+        )
+
+    existing_email = await _find_user_by_email(db, email_norm)
+    if existing_email:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Email already registered",
+        )
+
+    existing_username = await db.users.find_one({"username": data.username}, {"_id": 1})
+    if existing_username:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Username already taken",
+        )
+
+    password_hash = await hash_password_async(data.password)
+    ttl_minutes = settings.otp_expire_minutes
+    otp_code = await _upsert_email_otp(
+        db=db,
+        email_norm=email_norm,
+        purpose="register",
+        ttl_minutes=ttl_minutes,
+        extra_fields={
+            "username": data.username,
+            "password_hash": password_hash,
+            "display_name": data.display_name or data.username,
+        },
+    )
+
+    try:
+        await send_verification_otp_email(
+            recipient_email=email_norm,
+            otp_code=otp_code,
+            recipient_name=data.display_name or data.username,
+            expires_minutes=ttl_minutes,
+        )
+    except EmailDeliveryError as exc:
+        await db.email_otps.delete_one({"email": email_norm, "purpose": "register"})
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        )
+
+    return RegisterOtpResponse(
+        otp_required=True,
+        email=email_norm,
+        expires_in_seconds=ttl_minutes * 60,
+        message=f"Verification code sent to {email_norm}.",
+    )
+
+
+@router.post(
+    "/register/verify-otp",
+    response_model=TokenResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Verify email OTP and create user account"
+)
+async def verify_register_otp(
+    data: RegisterOtpVerifyRequest,
+    request: Request,
+    response: Response,
+    db=Depends(get_db),
+):
+    """
+    Verify the 6-digit registration OTP, create the verified user account,
+    and issue JWT access + refresh tokens + HttpOnly cookies.
+    """
+    client_ip = get_client_ip(request)
+    email_norm = _normalize_email(data.email)
+    enforce_rate_limit(
+        "auth_verify_otp_ip",
+        client_ip,
+        limit=15,
+        window_seconds=60.0,
+        detail="Too many verification attempts. Please try again in a minute.",
+    )
+    enforce_rate_limit(
+        "auth_verify_otp_email",
+        f"{client_ip}:{email_norm}",
+        limit=10,
+        window_seconds=60.0,
+        detail="Too many verification attempts for this email.",
+    )
+    if db is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Database service unavailable",
+        )
+
+    pending = await _verify_and_consume_otp(
+        db=db,
+        email_norm=email_norm,
+        purpose="register",
+        otp_code=data.otp_code,
+    )
+
+    username = pending.get("username")
+    password_hash = pending.get("password_hash")
+    if not username or not password_hash:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Registration session is incomplete. Please sign up again.",
+        )
+
+    if await _find_user_by_email(db, email_norm):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Email already registered",
+        )
+    if await db.users.find_one({"username": username}, {"_id": 1}):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Username already taken",
+        )
+
+    return await _create_verified_user_and_tokens(
+        db=db,
+        request=request,
+        response=response,
+        username=username,
+        email_norm=email_norm,
+        password_hash=password_hash,
+        display_name=pending.get("display_name") or username,
+        email_verified=True,
+    )
+
+
+@router.post(
+    "/forgot-password",
+    response_model=MessageResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Request a password reset OTP email"
+)
+async def forgot_password(data: ForgotPasswordRequest, request: Request, db=Depends(get_db)):
+    """
+    Send a Wave-themed 6-digit password reset code if the account exists.
+    Returns a uniform response to prevent account enumeration.
+    """
+    client_ip = get_client_ip(request)
+    email_norm = _normalize_email(data.email)
+    enforce_rate_limit(
+        "auth_forgot_ip",
+        client_ip,
+        limit=5,
+        window_seconds=60.0,
+        detail="Too many password reset requests. Please try again in a minute.",
+    )
+    enforce_rate_limit(
+        "auth_forgot_email",
+        email_norm,
+        limit=3,
+        window_seconds=120.0,
+        detail="Too many reset requests for this email. Please wait a couple of minutes.",
+    )
+    if db is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Database service unavailable",
+        )
+    if not settings.email_configured:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Password reset email service is currently unavailable",
+        )
+
+    generic_msg = "If an account exists for that email, a password reset code has been sent."
+    user = await _find_user_by_email(db, email_norm)
+    if not user:
+        return MessageResponse(message=generic_msg)
+
+    ttl_minutes = settings.password_reset_expire_minutes
+    otp_code = await _upsert_email_otp(
+        db=db,
+        email_norm=email_norm,
+        purpose="password_reset",
+        ttl_minutes=ttl_minutes,
+        extra_fields={"user_id": str(user["_id"])},
+    )
+
+    try:
+        await send_password_reset_otp_email(
+            recipient_email=user.get("email") or email_norm,
+            otp_code=otp_code,
+            recipient_name=user.get("display_name") or user.get("username"),
+            expires_minutes=ttl_minutes,
+        )
+    except EmailDeliveryError as exc:
+        await db.email_otps.delete_one({"email": email_norm, "purpose": "password_reset"})
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        )
+
+    return MessageResponse(message=generic_msg)
+
+
+@router.post(
+    "/reset-password",
+    response_model=MessageResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Reset user password using OTP code"
+)
+async def reset_password(data: ResetPasswordRequest, request: Request, db=Depends(get_db)):
+    """Verify the password reset OTP and update the user's password."""
+    client_ip = get_client_ip(request)
+    email_norm = _normalize_email(data.email)
+    enforce_rate_limit(
+        "auth_reset_ip",
+        client_ip,
+        limit=10,
+        window_seconds=60.0,
+        detail="Too many reset attempts. Please try again in a minute.",
+    )
+    enforce_rate_limit(
+        "auth_reset_email",
+        f"{client_ip}:{email_norm}",
+        limit=8,
+        window_seconds=60.0,
+        detail="Too many reset attempts for this email.",
+    )
+    if db is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Database service unavailable",
+        )
+
+    await _verify_and_consume_otp(
+        db=db,
+        email_norm=email_norm,
+        purpose="password_reset",
+        otp_code=data.otp_code,
+    )
+
+    user = await _find_user_by_email(db, email_norm)
+    if not user:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Account not found",
+        )
+
+    new_hash = await hash_password_async(data.new_password)
+    await db.users.update_one(
+        {"_id": user["_id"]},
+        {
+            "$set": {
+                "password_hash": new_hash,
+                "email_verified": True,
+                "updated_at": datetime.now(timezone.utc),
+            }
+        },
+    )
+    logger.info(f"Password reset completed for {mask_email(email_norm)}")
+    return MessageResponse(
+        message="Password reset successfully. You can now sign in with your new password."
+    )
+
+
 @router.post(
     "/register",
     response_model=TokenResponse,
@@ -163,6 +666,7 @@ async def register(data: UserRegister, request: Request, response: Response, db=
 
     - Validates email uniqueness
     - Validates username uniqueness
+    - Requires verified email OTP when email verification is configured
     - Hashes password with bcrypt
     - Returns JWT access + refresh tokens and sets HttpOnly session cookies
     """
@@ -179,8 +683,10 @@ async def register(data: UserRegister, request: Request, response: Response, db=
             detail="Database service unavailable",
         )
 
+    email_norm = _normalize_email(data.email)
+
     # Check if email already exists
-    existing_email = await db.users.find_one({"email": data.email})
+    existing_email = await _find_user_by_email(db, email_norm)
     if existing_email:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -195,57 +701,31 @@ async def register(data: UserRegister, request: Request, response: Response, db=
             detail="Username already taken"
         )
 
-    # Hash password asynchronously
-    password_hash = await hash_password_async(data.password)
-
-    # Create user document with unique 6-digit pair code
-    now = datetime.now(timezone.utc)
-    pair_code = await generate_unique_pair_code(db)
-    user_doc = {
-        "username": data.username,
-        "email": data.email,
-        "password_hash": password_hash,
-        "display_name": data.display_name or data.username,
-        "avatar_url": None,
-        "pair_code": pair_code,
-        "pairs": [],
-        "created_at": now,
-        "updated_at": now,
-        "liked_tracks": [],
-        "liked_songs": [],
-        "settings": {
-            "theme": "sand",
-            "quality": "high",
-            "language_preference": [],
-            "lyrics_font": "default",
-            "lyrics_favorite_fonts": [],
-        }
-    }
-
-    # Insert into MongoDB
-    try:
-        result = await db.users.insert_one(user_doc)
-    except DuplicateKeyError:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="Email or username already registered"
+    email_verified = False
+    if data.otp_code:
+        await _verify_and_consume_otp(
+            db=db,
+            email_norm=email_norm,
+            purpose="register",
+            otp_code=data.otp_code,
         )
-    user_doc["_id"] = result.inserted_id
+        email_verified = True
+    elif settings.email_configured:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Email verification code is required. Request an OTP via /api/auth/register/send-otp first.",
+        )
 
-    logger.info(f"✅ New user registered: {data.username} ({data.email})")
-
-    # Generate tokens
-    user_id = str(result.inserted_id)
-    access_token = create_access_token(user_id, data.username)
-    refresh_token = create_refresh_token(user_id)
-    _set_auth_cookies(response, request, access_token, refresh_token)
-
-    return TokenResponse(
-        access_token=access_token,
-        refresh_token=refresh_token,
-        expires_in=settings.jwt_access_token_expire_minutes * 60,
-        cookie_auth=True,
-        user=user_to_response(user_doc),
+    password_hash = await hash_password_async(data.password)
+    return await _create_verified_user_and_tokens(
+        db=db,
+        request=request,
+        response=response,
+        username=data.username,
+        email_norm=email_norm,
+        password_hash=password_hash,
+        display_name=data.display_name or data.username,
+        email_verified=email_verified,
     )
 
 
@@ -280,8 +760,8 @@ async def login(data: UserLogin, request: Request, response: Response, db=Depend
             detail="Database service unavailable",
         )
 
-    # Find user by email
-    user = await db.users.find_one({"email": data.email})
+    # Find user by email (normalized with legacy fallback)
+    user = await _find_user_by_email(db, data.email)
     if not user:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -573,7 +1053,7 @@ async def toggle_like(
             artist = str((track_data.get("artist") or "") if track_data else "")[:200]
             movie = str((track_data.get("movie") or "") if track_data else "")[:200]
             language = str((track_data.get("language") or "") if track_data else "")[:64]
-            thumbnail = str((track_data.get("thumbnail") or track_data.get("album_art") or "") if track_data else "")[:512]
+            thumbnail = sanitize_artwork_url(str((track_data.get("thumbnail") or track_data.get("album_art") or "") if track_data else ""))[:512]
             try:
                 duration = max(0, int((track_data.get("duration") or 0))) if track_data else 0
             except (TypeError, ValueError):
@@ -689,7 +1169,7 @@ async def get_liked_tracks(
             t["artist"] = doc.get("artist") or t.get("artist") or ""
             t["movie"] = doc.get("movie") or t.get("movie") or ""
             t["language"] = doc.get("language") or t.get("language") or ""
-            t["thumbnail"] = doc.get("thumbnail") or t.get("thumbnail") or ""
+            t["thumbnail"] = sanitize_artwork_url(doc.get("thumbnail") or t.get("thumbnail") or "")
             t["album_art"] = t["thumbnail"]
             t["duration"] = doc.get("duration") or t.get("duration") or 0
             t["is_extracted"] = doc.get("is_extracted") or vid.startswith("ext_")
@@ -774,8 +1254,8 @@ async def get_liked_tracks(
                     "title": "Liked Song",
                     "track_name": "Liked Song",
                     "artist": "",
-                    "thumbnail": f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg" if not vid.startswith("ext_") else "",
-                    "album_art": f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg" if not vid.startswith("ext_") else "",
+                    "thumbnail": "",
+                    "album_art": "",
                     "duration": 0,
                     "is_extracted": vid.startswith("ext_"),
                     "is_liked": True,

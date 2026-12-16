@@ -277,6 +277,9 @@ const Lyrics = {
         this.renderFontDropdown();
         this.closeFontDropdown();
         this._persistFontPreferences({ lyrics_font: font.id });
+        if (typeof API !== 'undefined' && typeof API.trackEvent === 'function') {
+            API.trackEvent('lyrics_font_apply', font.id);
+        }
     },
 
     toggleFavoriteFont(fontId) {
@@ -292,6 +295,9 @@ const Lyrics = {
 
         this.renderFontDropdown();
         this._persistFontPreferences({ lyrics_favorite_fonts: [...this.favoriteFontIds] });
+        if (typeof API !== 'undefined' && typeof API.trackEvent === 'function') {
+            API.trackEvent('lyrics_font_favorite', font.id);
+        }
     },
 
     async _persistFontPreferences(partialSettings) {
@@ -432,13 +438,11 @@ const Lyrics = {
 
         const artImg = document.getElementById('lyrics-art-img');
         const artFrame = document.getElementById('lyrics-art-frame');
-        const fallbackYtArt = /^[a-zA-Z0-9_-]{11}$/.test(track.video_id || '')
-            ? `https://i.ytimg.com/vi/${track.video_id}/hqdefault.jpg`
-            : '';
-        const art = track.thumbnail || track.album_art || fallbackYtArt;
+        const trackId = String(track.video_id || track.id || '');
+        const art = (typeof Player !== 'undefined' && typeof Player._getProfessionalArtUrl === 'function')
+            ? Player._getProfessionalArtUrl(track)
+            : (typeof getProfessionalTrackArtwork === 'function' ? getProfessionalTrackArtwork(track) : (track.thumbnail || track.album_art || ''));
         if (artImg) {
-            artImg.dataset.artFb = '';
-            artImg.dataset.trackId = track.video_id || '';
             artImg.referrerPolicy = 'no-referrer';
             artImg.onerror = () => {
                 if (typeof Player !== 'undefined' && typeof Player._handleArtworkError === 'function') {
@@ -449,9 +453,14 @@ const Lyrics = {
                 }
             };
             if (art) {
-                artImg.src = art;
+                if (artImg.dataset.trackId !== trackId || artImg.getAttribute('src') !== art) {
+                    artImg.dataset.artFb = '';
+                    artImg.dataset.trackId = trackId;
+                    artImg.src = art;
+                }
                 artFrame?.classList.add('has-art');
             } else {
+                artImg.dataset.trackId = trackId;
                 artImg.removeAttribute('src');
                 artFrame?.classList.remove('has-art');
             }

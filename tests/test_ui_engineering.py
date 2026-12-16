@@ -110,5 +110,42 @@ class TestUIEngineering(unittest.TestCase):
         self.assertIn("_renderPlayPauseButtons", player_js)
         self.assertIn("btn-play-spinner", player_js)
 
+    def test_password_visibility_toggle_markup_and_touch_target(self):
+        """Verify login, register, and provider secret inputs expose accessible 44px hide/unhide toggles."""
+        for toggle_id, target_id in (
+            ("toggle-login-password", "login-password"),
+            ("toggle-register-password", "register-password"),
+            ("toggle-provider-secret", "provider-secret-input"),
+        ):
+            self.assertIn(f'id="{toggle_id}"', self.index_html)
+            self.assertIn(f'data-password-target="{target_id}"', self.index_html)
+        self.assertIn(".password-input-wrap", self.index_css)
+        toggle_match = re.search(r'\.btn-password-toggle\s*\{([^}]+)\}', self.index_css)
+        self.assertTrue(toggle_match)
+        toggle_block = toggle_match.group(1)
+        self.assertIn("min-width: 44px;", toggle_block)
+        self.assertIn("min-height: 44px;", toggle_block)
+        self.assertIn("touch-action: manipulation;", toggle_block)
+
+    def test_audio_settings_themed_controls_and_library_button_removed(self):
+        """Verify Audio & Lossless modal controls match Slice Pink Frosted Glass theme and Library button is removed."""
+        providers_js = (self.root_dir / "frontend" / "js" / "providers.js").read_text(encoding="utf-8")
+        # 1. Library page no longer renders duplicate Audio & Lossless button (kept in Profile dropdown)
+        self.assertNotIn('id="btn-library-lossless-settings"', self.index_html)
+        self.assertNotIn("btn-library-lossless-settings", providers_js)
+        self.assertIn('id="btn-open-audio-settings"', self.index_html)
+
+        # 2. Checkboxes, select dropdowns, and 10-band EQ sliders use custom Slice theme styling
+        checkbox_match = re.search(r'\.settings-toggle-row input\[type="checkbox"\]\s*\{([^}]+)\}', self.index_css)
+        self.assertTrue(checkbox_match)
+        self.assertIn("appearance: none;", checkbox_match.group(1))
+        self.assertIn(".wave-select-menu", self.index_css)
+        self.assertIn(".wave-select-trigger", self.index_css)
+        self.assertIn(".eq-band-track-wrap", self.index_css)
+        self.assertIn(".eq-band-fill", self.index_css)
+        self.assertIn(".eq-band-thumb", self.index_css)
+        self.assertIn("_enhanceSettingsSelects", providers_js)
+        self.assertIn("_updateEqBandVisual", providers_js)
+
 if __name__ == '__main__':
     unittest.main()

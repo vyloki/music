@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 import uuid
 from typing import Any, Dict, Optional
 
@@ -49,6 +50,9 @@ class SyncStatePayload(BaseModel):
     track: Optional[Dict[str, Any]] = None
     is_playing: Optional[bool] = None
     position: Optional[float] = None
+    sent_at: Optional[float] = None
+    is_buffering: Optional[bool] = None
+    next_track: Optional[Dict[str, Any]] = None
 
 
 class ReceiverCommandPayload(BaseModel):
@@ -268,7 +272,12 @@ async def pair_websocket(
             data = await websocket.receive_json()
             msg_type = data.get("type")
             if msg_type == "ping":
-                await websocket.send_json({"type": "pong"})
+                await websocket.send_json({
+                    "type": "pong",
+                    "client_ts": data.get("client_ts"),
+                    "client_perf": data.get("client_perf"),
+                    "server_time": time.time(),
+                })
             elif msg_type == "sync_state":
                 await pair_hub.sync_state(str(user["_id"]), data.get("payload") or {})
             elif msg_type == "remote_command":

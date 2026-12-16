@@ -5,6 +5,7 @@ Music search endpoints with YouTube + MusicBrainz enrichment, L1 cache, and DB c
 
 from typing import Optional, List, Dict
 from fastapi import APIRouter, Depends, Query, HTTPException, Response, status
+from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
 from bson import ObjectId
 from app.utils.security import get_optional_user, get_optional_user_or_401
@@ -16,7 +17,7 @@ from app.services.youtube_service import (
     is_valid_single_song,
 )
 from app.services.metadata_service import search_with_metadata, enrich_track
-from app.services.artwork_service import get_official_artwork
+from app.services.artwork_service import get_official_artwork, sanitize_artwork_url
 from app.database import get_db
 from datetime import datetime, timezone
 import logging
@@ -60,6 +61,11 @@ async def search(
         if isinstance(c_tracks, list) and type == "song":
             c_tracks = [t for t in c_tracks if is_valid_single_song(t)]
         if c_tracks:
+            for t in c_tracks:
+                if isinstance(t, dict):
+                    t["thumbnail"] = sanitize_artwork_url(t.get("thumbnail"))
+                    if "album_art" in t:
+                        t["album_art"] = sanitize_artwork_url(t.get("album_art"))
             return {
                 "query": q,
                 "results": c_tracks,
@@ -79,6 +85,11 @@ async def search(
                 if type == "song":
                     c_tracks = [t for t in c_tracks if is_valid_single_song(t)]
                 if c_tracks:
+                    for t in c_tracks:
+                        if isinstance(t, dict):
+                            t["thumbnail"] = sanitize_artwork_url(t.get("thumbnail"))
+                            if "album_art" in t:
+                                t["album_art"] = sanitize_artwork_url(t.get("album_art"))
                     search_l1_cache.set(cache_key, c_tracks, ttl=300.0)
                     return {
                         "query": q,
@@ -381,6 +392,8 @@ async def get_track(
                     cached["is_liked"] = video_id in user.get("liked_tracks", [])
                 cached.pop("_id", None)
                 cached["video_id"] = video_id
+                cached["thumbnail"] = sanitize_artwork_url(cached.get("thumbnail"))
+                cached["album_art"] = sanitize_artwork_url(cached.get("album_art")) or cached["thumbnail"]
                 return cached
         except Exception as e:
             logger.debug(f"Track cache lookup skipped: {e}")
@@ -417,10 +430,49 @@ async def resolve_artwork(
     title: str = Query(..., min_length=1, max_length=200),
     artist: str = Query(default=""),
     movie: str = Query(default=""),
+    subtitle: str = Query(default=""),
+    video_id: str = Query(default=""),
 ):
     """
-    Returns authentic high-res 600x600 official album artwork from iTunes/Apple Music catalog,
-    completely replacing YouTube video thumbnails with clickbait/watermark graphics.
+    Returns authentic high-res official album artwork from Apple Music / iTunes, Deezer,
+    or official Art Tracks, completely replacing YouTube video thumbnails.
     """
-    art_url = await get_official_artwork(title=title, artist=artist, movie=movie)
+    art_url = await get_official_artwork(
+        title=title,
+        artist=artist,
+        movie=movie,
+        subtitle=subtitle,
+        video_id=video_id,
+    )
     return {"artwork_url": art_url or ""}
+
+
+@router.get("/artwork/image", summary="Redirect to official album artwork image")
+async def resolve_artwork_image(
+    title: str = Query(..., min_length=1, max_length=200),
+    artist: str = Query(default=""),
+    movie: str = Query(default=""),
+    subtitle: str = Query(default=""),
+    video_id: str = Query(default=""),
+):
+    """
+    Resolves official square album artwork and redirects directly to the CDN image
+    so <img> tags load professional song pictures directly with zero mid-playback swap.
+    """
+    art_url = await get_official_artwork(
+        title=title,
+        artist=artist,
+        movie=movie,
+        subtitle=subtitle,
+        video_id=video_id,
+    )
+    if art_url:
+        return RedirectResponse(
+            url=art_url,
+            status_code=status.HTTP_302_FOUND,
+            headers={"Cache-Control": "public, max-age=86400"},
+        )
+    return Response(
+        status_code=status.HTTP_404_NOT_FOUND,
+        headers={"Cache-Control": "public, max-age=300"},
+    )

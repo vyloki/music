@@ -440,7 +440,7 @@ async def _extract_youtube_bundled(
             synth["duration"] = stream_res.get("duration")
         synth.setdefault("id", yt_id)
         synth.setdefault("extractor", "youtube")
-        synth.setdefault("thumbnail", f"https://i.ytimg.com/vi/{yt_id}/hqdefault.jpg")
+        synth["thumbnail"] = "" if ("ytimg.com" in str(synth.get("thumbnail") or "").lower() or "img.youtube.com" in str(synth.get("thumbnail") or "").lower()) else (synth.get("thumbnail") or "")
         if synth.get("title") or stream_res:
             info = synth
             last_err = None
@@ -575,14 +575,14 @@ async def extract_from_url(
     extractor = info.get("extractor") or ("youtube" if yt_id_from_url else "")
     platform = _detect_platform(clean_url, extractor)
 
-    # Resolve thumbnail
+    # Resolve thumbnail (never use YouTube video frame thumbnails)
     thumbnail = info.get("thumbnail") or ""
     if not thumbnail and info.get("thumbnails"):
         thumbs = info["thumbnails"]
         if isinstance(thumbs, list) and len(thumbs) > 0:
             thumbnail = thumbs[-1].get("url") or ""
-    if not thumbnail and yt_id_from_url:
-        thumbnail = f"https://i.ytimg.com/vi/{yt_id_from_url}/hqdefault.jpg"
+    if "ytimg.com" in thumbnail.lower() or "img.youtube.com" in thumbnail.lower():
+        thumbnail = ""
 
     # Parse clean metadata
     meta = _parse_track_metadata(raw_title, uploader)

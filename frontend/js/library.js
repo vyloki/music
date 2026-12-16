@@ -446,13 +446,14 @@ const Library = {
                         `);
 
                         const safeVideoId = escapeHtml(track.video_id || '');
-                        const safeThumb = escapeHtml(track.thumbnail || track.album_art || '');
+                        const rawThumb = typeof getProfessionalTrackArtwork === 'function' ? getProfessionalTrackArtwork(track) : (track.thumbnail || track.album_art || '');
+                        const safeThumb = escapeHtml(rawThumb);
                         const safeTrackJson = JSON.stringify(track).replace(/"/g, '&quot;');
 
                         return `
                         <div class="track-row" role="button" tabindex="0" onclick="Library.playLikedIndex(${i})" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();Library.playLikedIndex(${i});}">
-                            <div class="track-row-art">
-                                <img src="${safeThumb}" alt="" onerror="this.style.display='none';this.parentElement?.classList.add('no-art');">
+                            <div class="track-row-art${safeThumb ? '' : ' no-art'}">
+                                <img src="${safeThumb}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.style.display='none';this.parentElement?.classList.add('no-art');">
                             </div>
                             <div class="track-row-info">
                                 <div class="track-row-title">${name}</div>
@@ -552,7 +553,7 @@ const Library = {
                     subtitle: meta.subtitle || item.subtitle || '',
                     duration: item.duration || 0,
                     thumbnail: item.thumbnail
-                });
+                }, 'history');
             }
         }
     },
@@ -598,10 +599,11 @@ const Library = {
                         ${historyItems.map((item, i) => {
                             const meta = typeof getTrackMetadata === 'function' ? getTrackMetadata(item) : { title: item.title, movie: '', language: '', artist: item.artist, subtitle: item.artist };
                             const sub = meta.movie ? (meta.language ? `${meta.movie} • ${meta.language}` : meta.movie) : (meta.language ? `${meta.artist} • ${meta.language}` : meta.artist);
+                            const histThumb = escapeHtml(typeof getProfessionalTrackArtwork === 'function' ? getProfessionalTrackArtwork(item) : (item.thumbnail || item.album_art || ''));
                             return `
                             <div class="track-row" role="button" tabindex="0" onclick="Library.playHistoryTrack(${i})" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();Library.playHistoryTrack(${i});}">
-                                <div class="track-row-art">
-                                    <img src="${escapeHtml(item.thumbnail || item.album_art || '')}" alt="" onerror="this.style.display='none';this.parentElement?.classList.add('no-art');">
+                                <div class="track-row-art${histThumb ? '' : ' no-art'}">
+                                    <img src="${histThumb}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.style.display='none';this.parentElement?.classList.add('no-art');">
                                 </div>
                                 <div class="track-row-info">
                                     <div class="track-row-title">${escapeHtml(meta.title)}</div>
@@ -1064,10 +1066,11 @@ const Library = {
                                 <i data-lucide="trash"></i>
                             </button>
                         `;
+                    const plThumb = escapeHtml(typeof getProfessionalTrackArtwork === 'function' ? getProfessionalTrackArtwork(track) : (track.thumbnail || track.album_art || ''));
                     return `
                     <div ${rowAttrs}>
-                        <div class="track-row-art">
-                            <img src="${escapeHtml(track.thumbnail || track.album_art || '')}" alt="" onerror="this.style.display='none';this.parentElement?.classList.add('no-art');">
+                        <div class="track-row-art${plThumb ? '' : ' no-art'}">
+                            <img src="${plThumb}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.style.display='none';this.parentElement?.classList.add('no-art');">
                         </div>
                         <div class="track-row-info">
                             <div class="track-row-title">${escapeHtml(meta.title)}</div>

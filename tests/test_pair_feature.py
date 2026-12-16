@@ -12,7 +12,11 @@ Comprehensive tests for the Wave Pair Listening feature:
 
 import asyncio
 import copy
+import json
 import re
+import shutil
+import subprocess
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -396,6 +400,171 @@ class TestPairFeature(unittest.TestCase):
                         ended_c = ws_c.receive_json()
                         self.assertEqual(ended_c["type"], "pair_session_ended")
 
+    def test_pair_clock_calibration_buffering_and_transit_compensation(self):
+        self._override_auth_and_db()
+        asyncio.run(self.fake_db.users.update_one({"_id": self.user_a_id}, {"$addToSet": {"pairs": str(self.user_b_id)}}))
+        asyncio.run(self.fake_db.users.update_one({"_id": self.user_b_id}, {"$addToSet": {"pairs": str(self.user_a_id)}}))
+
+        token_a = create_access_token(str(self.user_a_id), "alice")
+        token_b = create_access_token(str(self.user_b_id), "bob")
+
+        with TestClient(app) as client:
+            with client.websocket_connect("/api/pair/ws") as ws_a, client.websocket_connect("/api/pair/ws") as ws_b:
+                ws_a.send_json({"type": "auth", "token": token_a})
+                ws_b.send_json({"type": "auth", "token": token_b})
+                self.assertEqual(ws_a.receive_json()["type"], "pair_ws_ready")
+                self.assertEqual(ws_b.receive_json()["type"], "pair_ws_ready")
+                self.assertEqual(ws_a.receive_json()["type"], "pair_presence")
+
+                # Ping echoes client timestamps + server_time for NTP-style RTT/offset calibration
+                ws_b.send_json({"type": "ping", "client_ts": 1000.25, "client_perf": 420.5})
+                pong = ws_b.receive_json()
+                self.assertEqual(pong["type"], "pong")
+                self.assertEqual(pong["client_ts"], 1000.25)
+                self.assertEqual(pong["client_perf"], 420.5)
+                self.assertIsInstance(pong["server_time"], float)
+
+                # Start Pair Mode session (Alice=sender, Bob=receiver)
+                self.active_user_id = str(self.user_a_id)
+                inv = client.post("/api/pair/mode/invite", json={"target_user_id": str(self.user_b_id)}).json()
+                invite_id = inv["invite"]["invite_id"]
+                self.assertEqual(ws_b.receive_json()["type"], "pair_mode_invite")
+
+                self.active_user_id = str(self.user_b_id)
+                join = client.post(f"/api/pair/mode/invites/{invite_id}/respond", json={"accept": True}).json()
+                self.assertTrue(join["joined"])
+                self.assertEqual(ws_a.receive_json()["type"], "pair_session_started")
+                self.assertEqual(ws_b.receive_json()["type"], "pair_session_started")
+
+                # 1. Sender sends buffering pre-load state -> position must stay frozen at 0 while buffering
+                ws_a.send_json({
+                    "type": "sync_state",
+                    "payload": {
+                        "track": {"video_id": "dQw4w9WgXcQ", "title": "Track 1", "duration": 200},
+                        "next_track": {"video_id": "9bZkp7q19f0", "title": "Next Track", "duration": 250},
+                        "is_playing": True,  # Backend clamps to False while is_buffering=True
+                        "is_buffering": True,
+                        "position": 0.0,
+                        "sent_at": time.time() - 0.5,
+                    },
+                })
+                buf_msg = ws_b.receive_json()
+                self.assertEqual(buf_msg["type"], "pair_sync_state")
+                self.assertTrue(buf_msg["session"]["is_buffering"])
+                self.assertFalse(buf_msg["session"]["is_playing"])
+                self.assertEqual(buf_msg["session"]["position"], 0.0)
+                self.assertEqual(buf_msg["session"]["sync_seq"], 1)
+                self.assertEqual(buf_msg["session"]["next_track"]["video_id"], "9bZkp7q19f0")
+
+                # 2. Sender starts playing -> sent_at transit lag (0.4s ago) is compensated into position
+                ws_a.send_json({
+                    "type": "sync_state",
+                    "payload": {
+                        "track": {"video_id": "dQw4w9WgXcQ", "title": "Track 1", "duration": 200},
+                        "is_playing": True,
+                        "is_buffering": False,
+                        "position": 10.0,
+                        "sent_at": time.time() - 0.4,
+                    },
+                })
+                play_msg = ws_b.receive_json()
+                self.assertEqual(play_msg["type"], "pair_sync_state")
+                self.assertFalse(play_msg["session"]["is_buffering"])
+                self.assertTrue(play_msg["session"]["is_playing"])
+                self.assertEqual(play_msg["session"]["sync_seq"], 2)
+                self.assertGreaterEqual(play_msg["session"]["position"], 10.35)
+                self.assertLess(play_msg["session"]["position"], 11.5)
+
+    def test_frontend_pair_sync_pll_and_clock_calibration_logic(self):
+        if not shutil.which("node"):
+            self.skipTest("node is not installed")
+        root = Path(__file__).resolve().parent.parent
+        pair_js_path = root / "frontend" / "js" / "pair.js"
+        script = f"""
+const assert = require('assert');
+let nowPerf = 10000;
+global.performance = {{ now: () => nowPerf }};
+global.window = {{}};
+global.document = {{
+  getElementById: () => null,
+  addEventListener: () => {{}},
+  querySelectorAll: () => [],
+}};
+global.Player = {{
+  activeEngine: 'audio',
+  currentTrack: {{ video_id: 'abc123', duration: 200 }},
+  isPlaying: true,
+  audio: {{
+    paused: false,
+    seeking: false,
+    readyState: 4,
+    currentTime: 10.0,
+    duration: 200,
+    playbackRate: 1.0,
+    preservesPitch: true,
+    buffered: {{
+      length: 1,
+      start: () => 0,
+      end: () => 25,
+    }},
+  }},
+}};
+require({json.dumps(str(pair_js_path))});
+const pm = global.window.PairManager;
+
+// 1. Minimum-RTT sample selection for server clock offset
+pm._clockSamples = [];
+pm._serverPerfOffsetMs = null;
+nowPerf = 10200;
+pm._handleClockPong({{ client_perf: 10000, server_time: 5000.0 }}); // RTT = 200ms
+nowPerf = 10540;
+pm._handleClockPong({{ client_perf: 10500, server_time: 5000.5 }}); // RTT = 40ms (best)
+assert.strictEqual(pm._rttMs, 40);
+assert.ok(Math.abs(pm._serverPerfOffsetMs - ((5000.52 * 1000) - 10540)) < 1e-6);
+
+// 2. Live expected target position advances with server clock when playing, freezes when buffering
+pm.activeSession = {{ session_id: 'ps_1', role: 'receiver' }};
+const serverNow = pm._getServerNowSeconds();
+pm._syncTarget = {{
+  sessionId: 'ps_1',
+  syncSeq: 5,
+  trackId: 'abc123',
+  track: {{ video_id: 'abc123', duration: 200 }},
+  isPlaying: true,
+  isBuffering: false,
+  basePosition: 10.0,
+  anchorServerTime: serverNow - 1.0,
+}};
+assert.ok(Math.abs(pm._getExpectedTargetPosition() - 11.0) < 0.01);
+
+// 3. Buffered snap when drift > 0.35s and target is in buffered range
+global.Player.audio.currentTime = 10.0;
+pm._reconcileReceiverDrift(false);
+assert.ok(Math.abs(global.Player.audio.currentTime - 11.0) < 0.01);
+assert.strictEqual(global.Player.audio.playbackRate, 1.0);
+
+// 4. Smooth playbackRate PLL when drift is small (0.2s behind) without hard-seeking
+global.Player.audio.currentTime = 10.8;
+pm._reconcileReceiverDrift(false);
+assert.strictEqual(global.Player.audio.currentTime, 10.8);
+assert.ok(global.Player.audio.playbackRate > 1.0 && global.Player.audio.playbackRate <= 1.18);
+
+// 5. Locked at 1.0x when within 50ms
+global.Player.audio.currentTime = 10.98;
+pm._reconcileReceiverDrift(false);
+assert.strictEqual(global.Player.audio.playbackRate, 1.0);
+
+// 6. Buffering freezes expected position and resets playbackRate
+pm._syncTarget.isBuffering = true;
+pm._syncTarget.isPlaying = false;
+pm._syncTarget.basePosition = 12.0;
+assert.strictEqual(pm._getExpectedTargetPosition(), 12.0);
+pm._reconcileReceiverDrift(false);
+assert.strictEqual(global.Player.audio.playbackRate, 1.0);
+"""
+        proc = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=False)
+        self.assertEqual(proc.returncode, 0, msg=f"Node sync check failed:\n{proc.stderr}\n{proc.stdout}")
+
     def test_frontend_pair_ui_elements_and_placement(self):
         root = Path(__file__).resolve().parent.parent
         html = (root / "frontend" / "index.html").read_text(encoding="utf-8")
@@ -412,8 +581,20 @@ class TestPairFeature(unittest.TestCase):
         self.assertIn('id="btn-pair-add-toggle"', html)
         self.assertIn('id="pair-friends-list"', html)
         self.assertIn('id="pair-my-code"', html)
+        self.assertIn('id="pair-identity-scroll"', html)
         self.assertIn('id="pair-my-qr-container"', html)
         self.assertIn('id="pair-code-input"', html)
+
+        # Separate Pairs card and Your 6-Digit Pair ID card with visible internal scrollbars
+        index_css = (root / "frontend" / "css" / "index.css").read_text(encoding="utf-8")
+        friends_section_css = index_css.split(".pair-friends-section {", 1)[1].split("}", 1)[0]
+        self.assertIn("background: var(--card-surface);", friends_section_css)
+        self.assertIn("border: 1px solid var(--border-subtle);", friends_section_css)
+        self.assertIn("overflow: hidden;", friends_section_css)
+        identity_scroll_css = index_css.split(".pair-identity-scroll {", 1)[1].split("}", 1)[0]
+        self.assertIn("overflow-y: auto;", identity_scroll_css)
+        self.assertIn(".pair-friends-list::-webkit-scrollbar", index_css)
+        self.assertIn(".pair-identity-scroll::-webkit-scrollbar", index_css)
 
         # Profile dropdown has Pair Mode invite option above Notifications and Pair Listening item
         dropdown_block = html.split('id="profile-dropdown"')[1].split('id="btn-dropdown-theme"')[0]

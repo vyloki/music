@@ -7,6 +7,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, R
 from app.database import get_db
 from app.utils.security import get_optional_user_or_401
 from app.models.playlist import HistoryEntry, HistoryBatchRequest
+from app.services.artwork_service import sanitize_artwork_url
 from bson import ObjectId
 from datetime import datetime, timedelta, timezone
 import logging
@@ -24,7 +25,7 @@ async def _record_history(db, user_id: ObjectId, data: HistoryEntry) -> None:
             "video_id": data.video_id,
             "title": data.title,
             "artist": data.artist,
-            "thumbnail": data.thumbnail,
+            "thumbnail": sanitize_artwork_url(data.thumbnail),
             "duration": getattr(data, "duration", 0) or 0,
             "movie": data.movie or "",
             "language": data.language or "",
@@ -62,7 +63,7 @@ async def _record_history_batch(db, user_id: ObjectId, entries: list[HistoryEntr
                 "video_id": data.video_id,
                 "title": data.title,
                 "artist": data.artist,
-                "thumbnail": data.thumbnail,
+                "thumbnail": sanitize_artwork_url(data.thumbnail),
                 "duration": getattr(data, "duration", 0) or 0,
                 "movie": data.movie or "",
                 "language": data.language or "",
@@ -165,7 +166,7 @@ async def get_history(
                 "video_id": doc["_id"],
                 "title": doc.get("title", ""),
                 "artist": doc.get("artist", ""),
-                "thumbnail": doc.get("thumbnail", ""),
+                "thumbnail": sanitize_artwork_url(doc.get("thumbnail", "")),
                 "duration": doc.get("duration", 0) or 0,
                 "movie": doc.get("movie", ""),
                 "language": doc.get("language", ""),
@@ -223,7 +224,7 @@ async def get_top(
                 "video_id": doc["_id"],
                 "title": doc.get("title", ""),
                 "artist": doc.get("artist", ""),
-                "thumbnail": doc.get("thumbnail", ""),
+                "thumbnail": sanitize_artwork_url(doc.get("thumbnail", "")),
                 "duration": doc.get("duration", 0) or 0,
                 "movie": doc.get("movie", ""),
                 "language": doc.get("language", ""),

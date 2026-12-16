@@ -70,7 +70,33 @@
                 </div>
                 <div class="form-group">
                     <label for="login-password">Password</label>
-                    <input type="password" id="login-password" autocomplete="current-password" placeholder="••••••••" required>
+                    <div class="password-input-wrap">
+                        <input type="password" id="login-password" autocomplete="current-password" placeholder="••••••••" required>
+                        <button
+                            type="button"
+                            class="btn-password-toggle"
+                            id="toggle-login-password"
+                            data-password-target="login-password"
+                            aria-label="Show password"
+                            aria-controls="login-password"
+                            aria-pressed="false"
+                            title="Show password"
+                        >
+                            <svg class="icon-eye" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/>
+                                <circle cx="12" cy="12" r="3"/>
+                            </svg>
+                            <svg class="icon-eye-off hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <path d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49"/>
+                                <path d="M14.084 14.158a3 3 0 0 1-4.242-4.242"/>
+                                <path d="M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143"/>
+                                <path d="m2 2 20 20"/>
+                            </svg>
+                        </button>
+                    </div>
+                </div>
+                <div class="auth-form-row">
+                    <a href="#" id="show-forgot-password" class="auth-link-muted">Forgot password?</a>
                 </div>
                 <button type="submit" class="btn btn-primary btn-full" id="login-btn">
                     Sign In
@@ -93,7 +119,30 @@
                 </div>
                 <div class="form-group">
                     <label for="register-password">Password</label>
-                    <input type="password" id="register-password" autocomplete="new-password" placeholder="••••••••" required minlength="6">
+                    <div class="password-input-wrap">
+                        <input type="password" id="register-password" autocomplete="new-password" placeholder="••••••••" required minlength="6">
+                        <button
+                            type="button"
+                            class="btn-password-toggle"
+                            id="toggle-register-password"
+                            data-password-target="register-password"
+                            aria-label="Show password"
+                            aria-controls="register-password"
+                            aria-pressed="false"
+                            title="Show password"
+                        >
+                            <svg class="icon-eye" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/>
+                                <circle cx="12" cy="12" r="3"/>
+                            </svg>
+                            <svg class="icon-eye-off hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <path d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49"/>
+                                <path d="M14.084 14.158a3 3 0 0 1-4.242-4.242"/>
+                                <path d="M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143"/>
+                                <path d="m2 2 20 20"/>
+                            </svg>
+                        </button>
+                    </div>
                 </div>
                 <button type="submit" class="btn btn-primary btn-full" id="register-btn">
                     Create Account
@@ -102,6 +151,89 @@
                     Already have an account? <a href="#" id="show-login">Sign in</a>
                 </p>
                 <div id="register-error" class="auth-error hidden"></div>
+            </form>
+
+            <!-- Register Email OTP Confirmation Form -->
+            <form id="register-otp-form" class="auth-form hidden" autocomplete="off">
+                <p class="auth-step-hint">
+                    Enter the 6-digit confirmation code sent to <strong id="register-otp-email-display"></strong>
+                </p>
+                <div class="form-group">
+                    <label for="register-otp-code">Verification Code</label>
+                    <input type="text" id="register-otp-code" class="auth-otp-input" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" placeholder="000000" required>
+                </div>
+                <button type="submit" class="btn btn-primary btn-full" id="register-otp-btn">
+                    Verify &amp; Create Account
+                </button>
+                <div class="auth-actions-row">
+                    <button type="button" class="auth-text-btn" id="resend-register-otp-btn">Resend code</button>
+                    <a href="#" id="back-to-register">Change email</a>
+                </div>
+                <div id="register-otp-error" class="auth-error hidden"></div>
+            </form>
+
+            <!-- Forgot Password Form -->
+            <form id="forgot-password-form" class="auth-form hidden" autocomplete="off">
+                <p class="auth-step-hint">
+                    Enter your account email and we&rsquo;ll send you a 6-digit reset code.
+                </p>
+                <div class="form-group">
+                    <label for="forgot-email">Email</label>
+                    <input type="email" id="forgot-email" autocomplete="email" placeholder="you@example.com" required>
+                </div>
+                <button type="submit" class="btn btn-primary btn-full" id="forgot-submit-btn">
+                    Send Reset Code
+                </button>
+                <p class="auth-switch">
+                    Remembered your password? <a href="#" id="back-to-login-from-forgot">Sign in</a>
+                </p>
+                <div id="forgot-error" class="auth-error hidden"></div>
+            </form>
+
+            <!-- Reset Password Form -->
+            <form id="reset-password-form" class="auth-form hidden" autocomplete="off">
+                <p class="auth-step-hint">
+                    Enter the 6-digit code sent to <strong id="reset-email-display"></strong> and set a new password.
+                </p>
+                <div class="form-group">
+                    <label for="reset-otp-code">Reset Code</label>
+                    <input type="text" id="reset-otp-code" class="auth-otp-input" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" placeholder="000000" required>
+                </div>
+                <div class="form-group">
+                    <label for="reset-new-password">New Password</label>
+                    <div class="password-input-wrap">
+                        <input type="password" id="reset-new-password" autocomplete="new-password" placeholder="••••••••" required minlength="6">
+                        <button
+                            type="button"
+                            class="btn-password-toggle"
+                            id="toggle-reset-password"
+                            data-password-target="reset-new-password"
+                            aria-label="Show password"
+                            aria-controls="reset-new-password"
+                            aria-pressed="false"
+                            title="Show password"
+                        >
+                            <svg class="icon-eye" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/>
+                                <circle cx="12" cy="12" r="3"/>
+                            </svg>
+                            <svg class="icon-eye-off hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <path d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49"/>
+                                <path d="M14.084 14.158a3 3 0 0 1-4.242-4.242"/>
+                                <path d="M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143"/>
+                                <path d="m2 2 20 20"/>
+                            </svg>
+                        </button>
+                    </div>
+                </div>
+                <button type="submit" class="btn btn-primary btn-full" id="reset-submit-btn">
+                    Reset Password
+                </button>
+                <div class="auth-actions-row">
+                    <button type="button" class="auth-text-btn" id="resend-reset-otp-btn">Resend code</button>
+                    <a href="#" id="back-to-login-from-reset">Back to sign in</a>
+                </div>
+                <div id="reset-error" class="auth-error hidden"></div>
             </form>
         </div>
     </div>
@@ -277,7 +409,30 @@
                             <input type="text" id="provider-name-input" autocomplete="off" placeholder="Server Name (e.g. Home FLAC)" required maxlength="80">
                             <input type="url" id="provider-url-input" autocomplete="off" placeholder="https://music.example.com or http://192.168.1.10:4533" required>
                             <input type="text" id="provider-username-input" autocomplete="off" placeholder="Username (Navidrome/Subsonic)">
-                            <input type="password" id="provider-secret-input" autocomplete="new-password" placeholder="Password or API / Plex Token" required>
+                            <div class="password-input-wrap">
+                                <input type="password" id="provider-secret-input" autocomplete="new-password" placeholder="Password or API / Plex Token" required>
+                                <button
+                                    type="button"
+                                    class="btn-password-toggle"
+                                    id="toggle-provider-secret"
+                                    data-password-target="provider-secret-input"
+                                    aria-label="Show password or token"
+                                    aria-controls="provider-secret-input"
+                                    aria-pressed="false"
+                                    title="Show password or token"
+                                >
+                                    <svg class="icon-eye" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                        <path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/>
+                                        <circle cx="12" cy="12" r="3"/>
+                                    </svg>
+                                    <svg class="icon-eye-off hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                        <path d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49"/>
+                                        <path d="M14.084 14.158a3 3 0 0 1-4.242-4.242"/>
+                                        <path d="M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143"/>
+                                        <path d="m2 2 20 20"/>
+                                    </svg>
+                                </button>
+                            </div>
                         </div>
                         <button type="submit" class="btn btn-primary btn-sm" id="btn-provider-submit">Connect Lossless Server</button>
                     </form>
@@ -607,9 +762,6 @@
                         <h1 class="page-title">Your Library</h1>
                         <p class="page-subtitle">Your playlists, liked songs, and listening history</p>
                     </div>
-                    <button type="button" class="btn btn-ghost btn-sm" id="btn-library-lossless-settings">
-                        Audio &amp; Lossless
-                    </button>
                 </div>
 
                 <div class="library-tabs">
@@ -1019,33 +1171,35 @@
                         <button type="button" class="btn btn-ghost btn-sm" id="btn-copy-pair-code" title="Copy Pair ID">Copy</button>
                     </div>
 
-                    <div class="pair-qr-box" id="pair-qr-box">
-                        <div class="pair-qr-svg-wrap" id="pair-my-qr-container" aria-label="Your Pair QR Code"></div>
-                        <div class="pair-qr-caption">
-                            <span class="pair-qr-user-name" id="pair-qr-user-name">Scan to auto-add pair</span>
-                            <span class="pair-qr-hint">Anyone scanning this QR adds you automatically</span>
+                    <div class="pair-identity-scroll" id="pair-identity-scroll">
+                        <div class="pair-qr-box" id="pair-qr-box">
+                            <div class="pair-qr-svg-wrap" id="pair-my-qr-container" aria-label="Your Pair QR Code"></div>
+                            <div class="pair-qr-caption">
+                                <span class="pair-qr-user-name" id="pair-qr-user-name">Scan to auto-add pair</span>
+                                <span class="pair-qr-hint">Anyone scanning this QR adds you automatically</span>
+                            </div>
                         </div>
-                    </div>
 
-                    <div class="pair-add-section" id="pair-add-section">
-                        <form class="pair-add-form" id="pair-add-form">
-                            <input
-                                type="text"
-                                id="pair-code-input"
-                                class="pair-code-input"
-                                placeholder="Enter 6-digit user ID"
-                                maxlength="6"
-                                inputmode="numeric"
-                                autocomplete="off"
-                                aria-label="Enter other user 6-digit ID"
-                            >
-                            <button type="submit" class="connect-pair-submit" id="btn-pair-send-request">Add</button>
-                        </form>
-                        <div class="pair-add-feedback hidden" id="pair-add-feedback" role="status"></div>
-                        <button type="button" class="connect-action-btn pair-scan-btn" id="btn-pair-scan-qr">
-                            <i data-lucide="qr-code"></i>
-                            <span>Scan QR Code</span>
-                        </button>
+                        <div class="pair-add-section" id="pair-add-section">
+                            <form class="pair-add-form" id="pair-add-form">
+                                <input
+                                    type="text"
+                                    id="pair-code-input"
+                                    class="pair-code-input"
+                                    placeholder="Enter 6-digit user ID"
+                                    maxlength="6"
+                                    inputmode="numeric"
+                                    autocomplete="off"
+                                    aria-label="Enter other user 6-digit ID"
+                                >
+                                <button type="submit" class="connect-pair-submit" id="btn-pair-send-request">Add</button>
+                            </form>
+                            <div class="pair-add-feedback hidden" id="pair-add-feedback" role="status"></div>
+                            <button type="button" class="connect-action-btn pair-scan-btn" id="btn-pair-scan-qr">
+                                <i data-lucide="qr-code"></i>
+                                <span>Scan QR Code</span>
+                            </button>
+                        </div>
                     </div>
                 </div>
             </div>

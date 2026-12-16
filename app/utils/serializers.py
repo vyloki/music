@@ -64,7 +64,7 @@ def to_lean_track(raw: Optional[Dict[str, Any]]) -> Optional[Dict[str, str]]:
     """
     Project a track into strictly what the Home card renders:
     id, title, subtitle.
-    Thumbnail URL is derived on client via https://i.ytimg.com/vi/{id}/hqdefault.jpg.
+    Official album artwork is resolved cleanly on client via /api/search/artwork/image.
     All backend bloat (view_count, webpage_url, source, duration, etc.) is stripped.
     """
     if not isinstance(raw, dict):

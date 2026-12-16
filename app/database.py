@@ -89,6 +89,10 @@ class Database:
             ("revoked_tokens", "jti", {"sparse": True}),
             ("revoked_tokens", "revoked_at", {"expireAfterSeconds": 86400 * 30}),
 
+            # Email OTPs (account verification & password reset)
+            ("email_otps", [("email", 1), ("purpose", 1)], {"unique": True}),
+            ("email_otps", "expires_at", {"expireAfterSeconds": 0}),
+
             # TTL Caches: automatic pruning of expired entries
             ("stream_cache", "expires_at", {"expireAfterSeconds": 0}),
             ("search_cache", "cached_at", {"expireAfterSeconds": 86400 * 2}),
@@ -96,6 +100,14 @@ class Database:
             ("song_cache", "cached_at", {"expireAfterSeconds": 86400 * 7}),
             ("lyrics_cache", "cached_at", {"expireAfterSeconds": 86400 * 30}),
             ("artist_image_cache", "cached_at", {"expireAfterSeconds": 86400 * 30}),
+
+            # Backend Ops Telemetry & Audit Logs (TTL-bounded)
+            ("ops_telemetry_hourly", "hour_start", {"expireAfterSeconds": 86400 * 30}),
+            ("ops_error_events", "ts", {"expireAfterSeconds": 86400 * 14}),
+            ("ops_error_events", [("route", 1), ("ts", -1)], {}),
+            ("ops_feature_events", "ts", {"expireAfterSeconds": 86400 * 30}),
+            ("ops_feature_events", [("feature", 1), ("ts", -1)], {}),
+            ("ops_audit_logs", "ts", {"expireAfterSeconds": 86400 * 90}),
         ]
 
         for coll_name, keys, kwargs in index_definitions:

@@ -390,7 +390,7 @@ function createDomEnv(sharedStorage, options = {}) {
         throw new Error('User B leaked User A playback state');
     }
 
-    // --- Session 6: Broken CDN artwork recovers via hqdefault.jpg + /api/search/artwork ---
+    // --- Session 6: Broken CDN artwork recovers directly via /api/search/artwork (never ytimg.com) ---
     const sArt = createDomEnv({}, { userId: 'user_art' });
     sArt.sandbox.API.get = (url) => {
         if (url.startsWith('/api/search/artwork')) {
@@ -414,14 +414,52 @@ function createDomEnv(sharedStorage, options = {}) {
     // Simulate broken CDN image error on player-art-img
     sArt.elements['player-art-img'].onerror();
     if (!sArt.elements['player-art'].classList.contains('has-art')) {
-        throw new Error('player-art lost has-art before fallback completed');
+        throw new Error('player-art lost has-art before official recovery completed');
     }
-    if (!sArt.elements['player-art-img'].src.includes('https://i.ytimg.com/vi/6RehQWyDYaQ/hqdefault.jpg')) {
-        throw new Error(`Expected immediate hqdefault fallback, got ${sArt.elements['player-art-img'].src}`);
+    if (sArt.elements['player-art-img'].src.includes('ytimg.com')) {
+        throw new Error(`Expected no YouTube thumbnail fallback, got ${sArt.elements['player-art-img'].src}`);
     }
     await new Promise(r => setTimeout(r, 25));
     if (!sArt.elements['player-art-img'].src.includes('600x600bb.jpg')) {
-        throw new Error(`Expected official 600x600 artwork upgrade, got ${sArt.elements['player-art-img'].src}`);
+        throw new Error(`Expected official 600x600 artwork recovery, got ${sArt.elements['player-art-img'].src}`);
+    }
+
+    // --- Session 7: YouTube thumbnail URLs are stripped and locked artwork does not change while loading/playing ---
+    const sLock = createDomEnv({}, { userId: 'user_lock' });
+    let artworkApiCalls = 0;
+    sLock.sandbox.API.get = (url) => {
+        if (url.startsWith('/api/search/artwork')) {
+            artworkApiCalls += 1;
+            return Promise.resolve({ artwork_url: 'https://is1-ssl.mzstatic.com/image/thumb/other/600x600bb.jpg' });
+        }
+        return Promise.resolve({});
+    };
+    sLock.triggerDomReady();
+    const ytTrack = {
+        video_id: 'dQw4w9WgXcQ',
+        title: 'Never Gonna Give You Up',
+        artist: 'Rick Astley',
+        thumbnail: 'https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg',
+        duration: 213,
+    };
+    await sLock.Player.play(ytTrack);
+    const initialArtSrc = sLock.elements['player-art-img'].src;
+    if (initialArtSrc.includes('ytimg.com') || !initialArtSrc.includes('/api/search/artwork/image')) {
+        throw new Error(`Expected official /api/search/artwork/image URL instead of ytimg, got ${initialArtSrc}`);
+    }
+    let srcReassignedCount = 0;
+    const origDesc = Object.getOwnPropertyDescriptor(sLock.elements['player-art-img'], 'src');
+    let trackedSrc = initialArtSrc;
+    Object.defineProperty(sLock.elements['player-art-img'], 'src', {
+        configurable: true,
+        get() { return trackedSrc; },
+        set(v) { srcReassignedCount += 1; trackedSrc = v; sLock.elements['player-art-img'].attrs.src = v; },
+    });
+    // Re-calling updateTrackUI (e.g. toggling mobile lyrics sheet while loading/playing) must not reassign or change image
+    sLock.Player.updateTrackUI(ytTrack);
+    await new Promise(r => setTimeout(r, 25));
+    if (srcReassignedCount !== 0 || trackedSrc !== initialArtSrc || artworkApiCalls !== 0) {
+        throw new Error(`Expected locked artwork to stay unchanged without extra API calls, reassigns=${srcReassignedCount}, src=${trackedSrc}, calls=${artworkApiCalls}`);
     }
 
     console.log(JSON.stringify({ ok: true }));

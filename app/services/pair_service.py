@@ -113,9 +113,12 @@ class PairSession:
     receiver_id: str
     users_meta: Dict[str, Dict[str, Any]] = field(default_factory=dict)
     current_track: Optional[Dict[str, Any]] = None
+    next_track: Optional[Dict[str, Any]] = None
     is_playing: bool = False
+    is_buffering: bool = False
     position: float = 0.0
     updated_at: float = field(default_factory=time.time)
+    sync_seq: int = 0
     pending_swap_from: Optional[str] = None
 
     def role_for(self, user_id: str) -> Optional[str]:
@@ -129,18 +132,20 @@ class PairSession:
         partner_id = self.receiver_id if user_id == self.sender_id else self.sender_id
         return self.users_meta.get(partner_id)
 
-    def current_position_estimate(self) -> float:
+    def current_position_estimate(self, at_time: Optional[float] = None) -> float:
+        now = time.time() if at_time is None else float(at_time)
         pos = max(0.0, float(self.position or 0.0))
-        if self.is_playing and self.updated_at:
-            pos += max(0.0, time.time() - self.updated_at)
+        if self.is_playing and not self.is_buffering and self.updated_at:
+            pos += max(0.0, now - self.updated_at)
         if self.current_track and self.current_track.get("duration"):
             dur = float(self.current_track["duration"])
             if dur > 0:
                 pos = min(pos, dur)
-        return round(pos, 2)
+        return round(pos, 3)
 
     def to_dict_for(self, user_id: str) -> Dict[str, Any]:
         role = self.role_for(user_id)
+        now = time.time()
         return {
             "session_id": self.session_id,
             "role": role,
@@ -148,10 +153,13 @@ class PairSession:
             "receiver_id": self.receiver_id,
             "partner": self.partner_for(user_id),
             "current_track": self.current_track,
+            "next_track": self.next_track,
             "is_playing": self.is_playing,
-            "position": self.current_position_estimate(),
+            "is_buffering": self.is_buffering,
+            "position": self.current_position_estimate(at_time=now),
+            "sync_seq": self.sync_seq,
             "pending_swap_from": self.pending_swap_from,
-            "server_time": time.time(),
+            "server_time": now,
         }
 
 
@@ -400,6 +408,11 @@ class PairHub:
                     detail="Only the Sender can broadcast playback state",
                 )
 
+            now = time.time()
+            # Freeze current estimate before mutating flags if position wasn't explicitly sent
+            if "position" not in payload or payload.get("position") is None:
+                session.position = session.current_position_estimate(at_time=now)
+
             if "track" in payload:
                 track = _sanitize_sync_track(payload.get("track"))
                 if track is not None:
@@ -407,8 +420,17 @@ class PairHub:
                 elif payload.get("track") is None:
                     session.current_track = None
 
+            if "next_track" in payload:
+                next_t = _sanitize_sync_track(payload.get("next_track"))
+                session.next_track = next_t
+
+            if "is_buffering" in payload:
+                session.is_buffering = bool(payload.get("is_buffering"))
+            elif "is_playing" in payload and bool(payload.get("is_playing")):
+                session.is_buffering = False
+
             if "is_playing" in payload:
-                session.is_playing = bool(payload.get("is_playing"))
+                session.is_playing = False if session.is_buffering else bool(payload.get("is_playing"))
 
             if "position" in payload and payload.get("position") is not None:
                 try:
@@ -416,7 +438,18 @@ class PairHub:
                 except (TypeError, ValueError):
                     pass
 
-            session.updated_at = time.time()
+            # Account for Sender -> Server transit latency when Sender supplies calibrated server time
+            effective_ts = now
+            if "sent_at" in payload and payload.get("sent_at") is not None:
+                try:
+                    sent_at = float(payload.get("sent_at"))
+                    if (now - 5.0) <= sent_at <= now:
+                        effective_ts = sent_at
+                except (TypeError, ValueError):
+                    pass
+
+            session.updated_at = effective_ts
+            session.sync_seq += 1
             receiver_id = session.receiver_id
             receiver_view = session.to_dict_for(receiver_id)
 

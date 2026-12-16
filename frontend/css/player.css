@@ -150,26 +150,14 @@
     align-items: center;
     justify-content: center;
     box-shadow: var(--shadow-sm);
-    transition: transform var(--transition-fast);
 }
 
-.player-track-info:hover .player-art {
-    transform: scale(1.04);
-}
-
-/* Static, crisp album art (no rotation) */
+/* Static, crisp album art (no rotation or hover expansion) */
 .player-art img {
     width: 100%;
     height: 100%;
     object-fit: cover;
     display: none;
-}
-
-.player-art img[src*="hqdefault.jpg"],
-.player-art img[src*="sddefault.jpg"],
-.lyrics-art-frame img[src*="hqdefault.jpg"],
-.lyrics-art-frame img[src*="sddefault.jpg"] {
-    transform: scale(1.36);
 }
 
 .player-art.has-art img {

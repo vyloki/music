@@ -323,6 +323,165 @@ vm.runInContext(fs.readFileSync(process.argv[1], 'utf8'), sandbox);
         self.assertEqual(proc.returncode, 0, msg=f"STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}")
         self.assertIn("AUTH_BFCACHE_SCRUB_OK", proc.stdout)
 
+    def test_password_visibility_toggles_and_auto_remask(self):
+        """Password hide/unhide toggles must switch input type & ARIA state and auto-remask on form switch/reset."""
+        auth_js_path = str(self.root_dir / "frontend" / "js" / "auth.js")
+        node_script = r"""
+const fs = require('fs');
+const vm = require('vm');
+const assert = require('assert');
+
+function makeClassList(initial = []) {
+    const set = new Set(initial);
+    return {
+        add: (...cls) => cls.forEach((c) => set.add(c)),
+        remove: (...cls) => cls.forEach((c) => set.delete(c)),
+        contains: (c) => set.has(c),
+    };
+}
+
+function makeToggle(id, targetId) {
+    const eye = { classList: makeClassList([]) };
+    const eyeOff = { classList: makeClassList(['hidden']) };
+    const attrs = { 'data-password-target': targetId, 'aria-pressed': 'false', 'aria-label': 'Show password' };
+    return {
+        id,
+        dataset: { passwordTarget: targetId },
+        attrs,
+        eye,
+        eyeOff,
+        listeners: {},
+        addEventListener(ev, fn) { this.listeners[ev] = fn; },
+        setAttribute(k, v) { attrs[k] = String(v); },
+        getAttribute(k) { return attrs[k]; },
+        querySelector(sel) {
+            if (sel === '.icon-eye') return eye;
+            if (sel === '.icon-eye-off') return eyeOff;
+            return null;
+        },
+    };
+}
+
+function makeInput(id, type = 'text') {
+    return {
+        id,
+        type,
+        value: '',
+        defaultValue: '',
+        focused: false,
+        focus() { this.focused = true; },
+        setSelectionRange() {},
+    };
+}
+
+function makeForm(id, hidden = false) {
+    return {
+        id,
+        classList: makeClassList(hidden ? ['hidden'] : []),
+        listeners: {},
+        addEventListener(ev, fn) { this.listeners[ev] = fn; },
+        reset() {},
+    };
+}
+
+const elements = {
+    'auth-overlay': makeForm('auth-overlay', false),
+    'login-form': makeForm('login-form', false),
+    'register-form': makeForm('register-form', true),
+    'provider-add-form': makeForm('provider-add-form', false),
+    'login-email': makeInput('login-email', 'email'),
+    'login-password': makeInput('login-password', 'password'),
+    'toggle-login-password': makeToggle('toggle-login-password', 'login-password'),
+    'login-error': makeForm('login-error', true),
+    'login-btn': makeForm('login-btn', false),
+    'register-username': makeInput('register-username', 'text'),
+    'register-email': makeInput('register-email', 'email'),
+    'register-password': makeInput('register-password', 'password'),
+    'toggle-register-password': makeToggle('toggle-register-password', 'register-password'),
+    'register-error': makeForm('register-error', true),
+    'register-btn': makeForm('register-btn', false),
+    'provider-username-input': makeInput('provider-username-input', 'text'),
+    'provider-secret-input': makeInput('provider-secret-input', 'password'),
+    'toggle-provider-secret': makeToggle('toggle-provider-secret', 'provider-secret-input'),
+    'show-register': makeForm('show-register'),
+    'show-login': makeForm('show-login'),
+    'btn-logout': makeForm('btn-logout'),
+};
+
+const sandbox = {
+    console, Date, Math, JSON, Boolean, String, Array, Object, Promise, Error,
+    setTimeout: (fn) => { fn(); return 1; },
+    clearTimeout: () => {},
+    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    sessionStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    AppState: { user: null, isAuthenticated: false, currentPage: 'home' },
+    API: { baseUrl: '' },
+    showToast: () => {},
+    fetch: async () => ({ ok: true, json: async () => ({}) }),
+    document: {
+        getElementById: (id) => elements[id] || null,
+        querySelector: () => null,
+        createElement: () => ({ id: '', textContent: '' }),
+    },
+    addEventListener: () => {},
+};
+sandbox.window = sandbox;
+vm.createContext(sandbox);
+vm.runInContext(fs.readFileSync(process.argv[1], 'utf8'), sandbox);
+
+sandbox.Auth.init();
+
+// 1. Toggle login password: hidden -> visible -> hidden
+elements['login-password'].value = 'MyPass123';
+elements['toggle-login-password'].listeners.click({ preventDefault() {} });
+assert.strictEqual(elements['login-password'].type, 'text');
+assert.strictEqual(elements['toggle-login-password'].attrs['aria-pressed'], 'true');
+assert.strictEqual(elements['toggle-login-password'].attrs['aria-label'], 'Hide password');
+assert.strictEqual(elements['toggle-login-password'].eye.classList.contains('hidden'), true);
+assert.strictEqual(elements['toggle-login-password'].eyeOff.classList.contains('hidden'), false);
+
+elements['toggle-login-password'].listeners.click({ preventDefault() {} });
+assert.strictEqual(elements['login-password'].type, 'password');
+assert.strictEqual(elements['toggle-login-password'].attrs['aria-pressed'], 'false');
+assert.strictEqual(elements['toggle-login-password'].attrs['aria-label'], 'Show password');
+assert.strictEqual(elements['toggle-login-password'].eye.classList.contains('hidden'), false);
+assert.strictEqual(elements['toggle-login-password'].eyeOff.classList.contains('hidden'), true);
+
+// 2. Switching to register form re-masks login password; register toggle works and re-masks on switch back
+elements['toggle-login-password'].listeners.click({ preventDefault() {} });
+assert.strictEqual(elements['login-password'].type, 'text');
+elements['show-register'].listeners.click({ preventDefault() {} });
+assert.strictEqual(elements['login-password'].type, 'password');
+
+elements['register-password'].value = 'SecretReg456';
+elements['toggle-register-password'].listeners.click({ preventDefault() {} });
+assert.strictEqual(elements['register-password'].type, 'text');
+assert.strictEqual(elements['toggle-register-password'].attrs['aria-pressed'], 'true');
+
+elements['show-login'].listeners.click({ preventDefault() {} });
+assert.strictEqual(elements['register-password'].type, 'password');
+assert.strictEqual(elements['register-password'].value, '');
+assert.strictEqual(elements['toggle-register-password'].attrs['aria-pressed'], 'false');
+
+// 3. Provider secret toggle works and resets cleanly
+elements['toggle-provider-secret'].listeners.click({ preventDefault() {} });
+assert.strictEqual(elements['provider-secret-input'].type, 'text');
+assert.strictEqual(elements['toggle-provider-secret'].attrs['aria-label'], 'Hide password or token');
+sandbox.Auth.resetPasswordVisibility(['provider-secret-input']);
+assert.strictEqual(elements['provider-secret-input'].type, 'password');
+assert.strictEqual(elements['toggle-provider-secret'].attrs['aria-label'], 'Show password or token');
+
+console.log('PASSWORD_TOGGLE_OK');
+"""
+        proc = subprocess.run(
+            ["node", "-e", node_script, auth_js_path],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        self.assertEqual(proc.returncode, 0, msg=f"STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}")
+        self.assertIn("PASSWORD_TOGGLE_OK", proc.stdout)
+
     def test_jwt_secret_never_uses_placeholder_default(self):
         """Settings must reject placeholder/empty JWT secrets and generate a strong ephemeral secret."""
         s1 = Settings(JWT_SECRET_KEY="change-this-secret-key")
