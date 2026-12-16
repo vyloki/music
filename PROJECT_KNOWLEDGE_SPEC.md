@@ -10,7 +10,7 @@
 Wave Music is an ultra-lean, high-performance web and mobile audio streaming application designed to deliver an instant, distraction-free music experience with real-time synchronized lyrics, offline persistence, and zero decorative clutter.
 
 ### 1.1 Tech Stack Architecture
-- **Backend Framework**: Python 3.11–3.13 + FastAPI with asynchronous ASGI event loop (aligned in `requirements.txt` for local macOS and Render Linux deployments).
+- **Backend Framework**: Python 3.11–3.13 + FastAPI with asynchronous ASGI event loop (aligned in `requirements.txt` for local macOS and Render Linux deployments, including `jinja2` for transactional email templates and `psutil` for host telemetry).
 - **Database**: MongoDB (Atlas or local) with Motor async driver and PyMongo.
 - **Caching Architecture (Multi-Tier)**:
   - **L1 In-Memory TTL Cache** (`app/utils/cache.py`): In-memory `TTLCache` instances for instant (<10ms) responses:
