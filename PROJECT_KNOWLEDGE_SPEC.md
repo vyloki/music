@@ -186,11 +186,13 @@ To ensure sub-100ms loading over 3G/4G networks, API endpoints must return stric
   - `DELETE /api/storage/tracks/{track_id}` — authenticated reference-safe delete from MongoDB (and from B2 only when no remaining references exist).
   - `GET /api/storage/cache-stats` — non-secret B2 cache usage vs `B2_AUTO_CACHE_MAX_GB` cap.
   - `GET /api/storage/cache/{video_id}?enqueue=false` — returns presigned B2 URL on hit, or `/api/stream/{video_id}` fallback (optionally enqueueing background cache on miss).
+  - `POST /api/storage/cache/resolve` — batch-resolves presigned B2 URLs for up to 50 `video_id`s in a single MongoDB query.
   - `POST /api/storage/cache/enqueue` — deduplicates and enqueues active queue or playlist import tracks for background B2 caching (`app/routes/playlist.py` automatically calls this on playlist import).
 - **Frontend Playback Strategy (`frontend/js/player.js`)**:
   - **Cache hit (replays / pre-cached queue):** `buildStreamUrlSync()` returns the cached presigned B2 URL from `_b2CacheUrls` in 0 ms.
+  - **Proxy-degraded protection (cloud hosts like Render):** B2 streams **always** bypass `_fastRouteToYT()` so mobile lock-screen / background playback uses native HTML5 `<audio>` instead of the hidden `YTBridge` iframe. When `_isProxyDegraded()` is true and a track isn't in `_b2CacheUrls` yet, `play()` resolves B2 first before falling back to `YTBridge`.
   - **Cache miss (first play):** streams live from `/api/stream/{video_id}` immediately and triggers non-blocking `GET /api/storage/cache/{video_id}?enqueue=true` to cache in B2 in the background.
-  - **Queue pre-cache:** `prewarmStreams()` triggers `POST /api/storage/cache/enqueue` for upcoming tracks and warms `_b2CacheUrls` for the next 3 tracks.
+  - **Queue pre-cache:** `prewarmStreams()` triggers `POST /api/storage/cache/enqueue` and batch-warms `_b2CacheUrls` via `POST /api/storage/cache/resolve`.
   - **Error/stall recovery:** `_handleAudioPlaybackFailed()` checks B2 and resumes at `currentTime` if the live YouTube stream fails and a B2 copy is available, before falling back to `YTBridge`.
 
 ---

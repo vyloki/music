@@ -168,6 +168,57 @@ async def get_cached_track_url(db, video_id: str) -> Optional[Dict[str, Any]]:
     }
 
 
+async def get_cached_track_urls_batch(db, video_ids: Iterable[str]) -> Dict[str, Dict[str, Any]]:
+    """
+    Resolve presigned Backblaze B2 HTTPS URLs for up to 50 tracks in ONE MongoDB query.
+    Lets the frontend populate `_b2CacheUrls` in a single request so taps start
+    synchronously from B2 `<audio>` (zero YouTube proxy, 100% lock-screen safe).
+    """
+    if not is_b2_configured() or db is None:
+        return {}
+
+    clean_ids: List[str] = []
+    seen = set()
+    for raw in video_ids:
+        vid = (raw or "").strip()
+        if not vid or vid in seen or not is_cacheable_video_id(vid):
+            continue
+        seen.add(vid)
+        clean_ids.append(vid)
+        if len(clean_ids) >= 50:
+            break
+
+    if not clean_ids:
+        return {}
+
+    cursor = db.b2_track_cache.find(
+        {"_id": {"$in": clean_ids}},
+        {"_id": 1, "object_key": 1, "content_type": 1, "size_bytes": 1},
+    )
+    docs = await cursor.to_list(length=len(clean_ids))
+    if not docs:
+        return {}
+
+    expires_in = max(60, min(int(settings.b2_presign_ttl_seconds), 86400))
+
+    def _sign_all() -> Dict[str, Dict[str, Any]]:
+        out: Dict[str, Dict[str, Any]] = {}
+        for d in docs:
+            key = d.get("object_key")
+            if not key:
+                continue
+            vid = str(d["_id"])
+            out[vid] = {
+                "stream_url": _generate_presigned_get_url(key, expires_in),
+                "expires_in": expires_in,
+                "content_type": d.get("content_type", "audio/mp4"),
+                "size_bytes": int(d.get("size_bytes", 0)),
+            }
+        return out
+
+    return await asyncio.to_thread(_sign_all)
+
+
 async def _download_audio_bytes(video_id: str) -> Optional[tuple[bytes, str, str]]:
     """
     Resolve stream URL via existing YouTube service and download bytes using

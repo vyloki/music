@@ -17,6 +17,7 @@ from app.services.b2_cache_service import (
     enqueue_track_cache,
     get_cache_stats,
     get_cached_track_url,
+    get_cached_track_urls_batch,
 )
 from app.services.storage_service import (
     StorageNotConfiguredError,
@@ -42,6 +43,10 @@ class CacheQueueItem(BaseModel):
 class CacheEnqueueRequest(BaseModel):
     video_ids: List[str] = Field(default_factory=list, max_length=25)
     items: List[CacheQueueItem] = Field(default_factory=list, max_length=25)
+
+
+class CacheResolveBatchRequest(BaseModel):
+    video_ids: List[str] = Field(default_factory=list, max_length=50)
 
 
 @router.get("/status", summary="Check Backblaze B2 configuration status")
@@ -167,6 +172,17 @@ async def lookup_cached_track(
         "fallback": f"/api/stream/{safe_id}",
         "cache_task": enqueued_info,
     }
+
+
+@router.post("/cache/resolve", summary="Batch-resolve presigned Backblaze B2 URLs for cached tracks")
+async def resolve_cache_tracks_batch(
+    body: CacheResolveBatchRequest,
+    db=Depends(get_db),
+):
+    """Return presigned B2 URLs for any of the requested video_ids currently cached in B2."""
+    safe_ids = [validate_safe_id(vid, "video_id") for vid in body.video_ids[:50] if (vid or "").strip()]
+    urls = await get_cached_track_urls_batch(db=db, video_ids=safe_ids)
+    return {"urls": urls, "count": len(urls)}
 
 
 @router.post("/cache/enqueue", summary="Enqueue active queue or playlist tracks for background B2 caching")

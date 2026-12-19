@@ -2080,6 +2080,43 @@ const Player = {
         return '';
     },
 
+    async warmB2Urls(videoIds) {
+        if (!Array.isArray(videoIds) || videoIds.length === 0) return;
+        const missing = [];
+        const seen = new Set();
+        for (const raw of videoIds) {
+            const vid = typeof raw === 'string' ? raw.trim() : String(raw?.video_id || raw?.id || '').trim();
+            if (!vid || seen.has(vid) || /^(am_|ext_|sub_|jf_|plex_)/.test(vid)) continue;
+            if (this._getCachedB2UrlSync(vid)) continue;
+            seen.add(vid);
+            missing.push(vid);
+            if (missing.length >= 50) break;
+        }
+        if (missing.length === 0) return;
+        const apiBase = (typeof API !== 'undefined' && API.baseUrl) ? API.baseUrl : '';
+        try {
+            const res = await fetch(`${apiBase}/api/storage/cache/resolve`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ video_ids: missing }),
+            });
+            if (!res.ok) return;
+            const data = await res.json();
+            const urls = (data && data.urls) || {};
+            const now = Date.now();
+            for (const [vid, entry] of Object.entries(urls)) {
+                if (entry && entry.stream_url) {
+                    const ttlMs = Math.max(60, (Number(entry.expires_in) || 3600) - 60) * 1000;
+                    this._b2CacheUrls.set(vid, { url: entry.stream_url, expiresAt: now + ttlMs });
+                }
+            }
+            while (this._b2CacheUrls.size > 250) {
+                const first = this._b2CacheUrls.keys().next().value;
+                this._b2CacheUrls.delete(first);
+            }
+        } catch (e) {}
+    },
+
     async buildStreamUrl(track) {
         const syncUrl = this.buildStreamUrlSync(track);
         if (syncUrl) return syncUrl;
@@ -2417,7 +2454,7 @@ const Player = {
         this._lastPlayAttemptTime = now;
 
         // Compute URL synchronously when possible so audio.play() runs inside the user's tap/click gesture
-        const streamSrc = this.buildStreamUrlSync(track) || await this.buildStreamUrl(track);
+        let streamSrc = this.buildStreamUrlSync(track) || await this.buildStreamUrl(track);
         if (this.currentTrack?.video_id !== trackId) {
             return;
         }
@@ -2443,7 +2480,27 @@ const Player = {
         }
 
         const isYouTubeTrack = this._isYouTubeStreamTrack(track);
-        if (isYouTubeTrack && !this.siugEnabled && this._isProxyDegraded() && YTBridge.isReady) {
+        let isB2Stream = String(streamSrc).includes('backblazeb2.com');
+
+        // CRITICAL FIX: On cloud hosts (e.g. Render), YouTube blocks backend extraction and marks
+        // proxy degraded. NEVER route a B2-cached song to the hidden YTBridge iframe (which pauses
+        // on mobile lock screen / recent apps). Always check B2 FIRST before falling back to YTBridge.
+        if (isYouTubeTrack && !isB2Stream && this._isProxyDegraded()) {
+            const b2Url = await this.resolveB2CachedUrl(trackId, {
+                enqueue: true,
+                title: track.title || '',
+                artist: track.artist || '',
+            });
+            if (this.currentTrack?.video_id !== trackId) {
+                return;
+            }
+            if (b2Url) {
+                streamSrc = b2Url;
+                isB2Stream = true;
+            }
+        }
+
+        if (isYouTubeTrack && !isB2Stream && !this.siugEnabled && this._isProxyDegraded() && YTBridge.isReady) {
             if (!autoPlay) {
                 this._currentLoadingId = null;
                 this.isPlaying = false;
@@ -2927,15 +2984,11 @@ const Player = {
             }
         }).catch(() => {});
 
-        // Pre-cache upcoming queue tracks in Backblaze B2 and warm local B2 presigned URL map
+        // Pre-cache upcoming queue tracks in Backblaze B2 and batch-warm local B2 presigned URL map
         API.post('/api/storage/cache/enqueue', {
             video_ids: ids,
         }).catch(() => {});
-        for (const vid of ids.slice(0, 3)) {
-            if (!this._getCachedB2UrlSync(vid)) {
-                this.resolveB2CachedUrl(vid, { enqueue: false }).catch(() => {});
-            }
-        }
+        this.warmB2Urls(ids).catch(() => {});
     },
 
     unlockAudioFromUserGesture() {
