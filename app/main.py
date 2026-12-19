@@ -43,6 +43,10 @@ NOISY_LOGGERS = [
     "httpcore",
     "httpx",
     "watchfiles",
+    "botocore",
+    "boto3",
+    "s3transfer",
+    "pytubefix",
 ]
 for logger_name in NOISY_LOGGERS:
     logging.getLogger(logger_name).setLevel(logging.WARNING)

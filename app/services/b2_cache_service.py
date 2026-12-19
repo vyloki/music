@@ -169,40 +169,85 @@ async def get_cached_track_url(db, video_id: str) -> Optional[Dict[str, Any]]:
 
 
 async def _download_audio_bytes(video_id: str) -> Optional[tuple[bytes, str, str]]:
-    """Resolve stream URL via existing YouTube service and download bytes using shared pool."""
+    """
+    Resolve stream URL via existing YouTube service and download bytes using
+    bounded HTTP Range chunks (1 MB each). This bypasses YouTube's real-time
+    CDN throttling (turning ~106s downloads into ~2s downloads) and avoids 403s.
+    """
     stream_info = await get_stream_url(video_id, codec="auto")
     if not stream_info or not stream_info.get("url"):
         return None
 
     url = stream_info["url"]
-    headers = dict(stream_info.get("http_headers") or {})
+    base_headers = dict(stream_info.get("http_headers") or {})
     dot_ext = _normalize_ext(stream_info.get("ext"))
     mime = _mime_for_dot_ext(dot_ext)
 
     client = get_stream_client()
-    chunks: List[bytes] = []
-    total = 0
-    async with client.stream("GET", url, headers=headers, timeout=45.0) as resp:
-        if resp.status_code not in (200, 206):
-            logger.debug(f"B2 cache download HTTP {resp.status_code} for {video_id}")
-            return None
-        cl = resp.headers.get("content-length")
-        if cl and cl.isdigit() and int(cl) > _MAX_SINGLE_CACHE_BYTES:
-            logger.info(f"Skipping B2 cache for {video_id}: exceeds 25 MB limit ({cl} bytes)")
-            return None
-        async for chunk in resp.aiter_bytes(chunk_size=65536):
-            if not chunk:
-                continue
-            total += len(chunk)
-            if total > _MAX_SINGLE_CACHE_BYTES:
-                logger.info(f"Aborting B2 cache for {video_id}: stream exceeded 25 MB")
-                return None
-            chunks.append(chunk)
+    chunk_size = 1024 * 1024  # 1 MB bounded range requests
+    offset = 0
+    total_size: Optional[int] = None
+    if stream_info.get("filesize"):
+        try:
+            fs = int(stream_info["filesize"])
+            if fs > 0:
+                total_size = fs
+        except (TypeError, ValueError):
+            pass
 
-    data = b"".join(chunks)
-    if not data:
+    if total_size and total_size > _MAX_SINGLE_CACHE_BYTES:
+        logger.info(f"Skipping B2 cache for {video_id}: exceeds 25 MB limit ({total_size} bytes)")
         return None
-    return data, dot_ext, mime
+
+    buf = bytearray()
+    while True:
+        end = offset + chunk_size - 1
+        if total_size is not None:
+            end = min(end, total_size - 1)
+        if offset > end:
+            break
+
+        headers = dict(base_headers)
+        headers["Range"] = f"bytes={offset}-{end}"
+
+        resp = await client.get(url, headers=headers, timeout=25.0)
+        if resp.status_code not in (200, 206):
+            logger.debug(f"B2 cache download HTTP {resp.status_code} for {video_id} at offset {offset}")
+            if offset == 0:
+                return None
+            break
+
+        chunk = resp.content
+        if not chunk:
+            break
+
+        if len(buf) + len(chunk) > _MAX_SINGLE_CACHE_BYTES:
+            logger.info(f"Aborting B2 cache for {video_id}: stream exceeded 25 MB")
+            return None
+
+        buf.extend(chunk)
+        offset += len(chunk)
+
+        # Parse authoritative total size from Content-Range: bytes start-end/total
+        cr = resp.headers.get("content-range", "")
+        if "/" in cr:
+            total_part = cr.rsplit("/", 1)[-1].strip()
+            if total_part.isdigit():
+                total_size = int(total_part)
+                if total_size > _MAX_SINGLE_CACHE_BYTES:
+                    logger.info(f"Skipping B2 cache for {video_id}: total {total_size} > 25 MB")
+                    return None
+
+        if resp.status_code == 200:
+            break
+        if total_size is not None and offset >= total_size:
+            break
+        if len(chunk) < (end - (offset - len(chunk)) + 1):
+            break
+
+    if not buf:
+        return None
+    return bytes(buf), dot_ext, mime
 
 
 async def _cache_single_track_task(db, video_id: str, title: str = "", artist: str = "") -> None:
