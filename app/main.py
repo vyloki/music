@@ -94,6 +94,11 @@ async def lifespan(app: FastAPI):
 
     await database.disconnect()
     try:
+        from app.services.storage_service import close_storage_client
+        close_storage_client()
+    except Exception:
+        pass
+    try:
         await close_http_clients()
     except Exception as e:
         logger.debug(f"HTTP clients shutdown: {e}")
@@ -121,7 +126,7 @@ app.add_middleware(
 )
 
 # --- API Routes ---
-from app.routes import auth, search, stream, playlist, history, lyrics, recommendations, artists, songs, extract, cast, providers, siug, pair, ops
+from app.routes import auth, search, stream, playlist, history, lyrics, recommendations, artists, songs, extract, cast, providers, siug, pair, ops, storage
 app.include_router(auth.router)
 app.include_router(search.router)
 app.include_router(stream.router)
@@ -138,6 +143,7 @@ app.include_router(siug.router)
 app.include_router(pair.router)
 app.include_router(ops.router)
 app.include_router(ops.telemetry_router)
+app.include_router(storage.router)
 
 # Health check endpoint (supports both GET and HEAD for Render / UptimeRobot / cron monitors)
 @app.api_route("/api/health", methods=["GET", "HEAD"], tags=["System"])
@@ -175,7 +181,7 @@ async def invalid_id_handler(request: Request, exc: InvalidId):
 
 
 # No-cache middleware for static frontend assets, SPA HTML, and private user API endpoints
-_NO_STORE_API_PREFIXES = ("/api/auth/", "/api/pair/", "/api/playlists", "/api/history", "/api/extract/history", "/api/ops/")
+_NO_STORE_API_PREFIXES = ("/api/auth/", "/api/pair/", "/api/playlists", "/api/history", "/api/extract/history", "/api/ops/", "/api/storage/")
 
 
 @app.middleware("http")

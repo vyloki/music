@@ -13,6 +13,7 @@ from app.models.playlist import (
     PlaylistReorderRequest,
     PlaylistMergeRequest,
 )
+from app.services.b2_cache_service import enqueue_batch_cache
 from app.services.playlist_import_service import (
     PlaylistImportError,
     import_playlist_from_url,
@@ -78,12 +79,30 @@ async def import_playlist(
 ):
     _require_db(db)
     try:
-        return await import_playlist_from_url(
+        result = await import_playlist_from_url(
             url=data.url,
             custom_name=data.name,
             user_id=user["_id"],
             db=db,
         )
+        # Non-blocking: auto-cache imported playlist tracks that aren't in B2 yet
+        try:
+            tracks = result.get("tracks") or []
+            if tracks:
+                cache_items = [
+                    {
+                        "video_id": str(t.get("video_id") or "").strip(),
+                        "title": str(t.get("title") or "").strip(),
+                        "artist": str(t.get("artist") or "").strip(),
+                    }
+                    for t in tracks[:25]
+                    if t.get("video_id")
+                ]
+                if cache_items:
+                    await enqueue_batch_cache(db=db, items=cache_items, max_items=25)
+        except Exception:
+            pass
+        return result
     except PlaylistImportError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.message)
 

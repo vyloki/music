@@ -1,0 +1,350 @@
+"""
+Wave - Background Backblaze B2 Track Cache Service
+
+Deduplicated, low-concurrency background caching of YouTube/queue/playlist
+audio tracks into Backblaze B2 under `cache/tracks/{video_id}.{ext}` so:
+  - Repeat plays and queued next tracks load directly from B2.
+  - Identical `video_id` tracks are NEVER downloaded or uploaded twice.
+  - Total auto-cached + uploaded storage respects `B2_AUTO_CACHE_MAX_GB` (default 8.5 GB)
+    to stay safely inside the 10 GB Backblaze B2 free tier.
+  - User-uploaded tracks under `audio/` are never evicted by cache guards.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from datetime import datetime, timezone
+from typing import Any, Dict, Iterable, List, Optional
+
+from botocore.exceptions import BotoCoreError, ClientError
+
+from app.config import settings
+from app.services.http_client import get_stream_client
+from app.services.storage_service import (
+    ALLOWED_AUDIO_MIME_BY_EXT,
+    _generate_presigned_get_url,
+    _get_s3_client,
+    is_b2_configured,
+)
+from app.services.youtube_service import get_stream_url
+from app.tasks import run_background
+
+logger = logging.getLogger(__name__)
+
+# Concurrency cap so background caching never starves CPU/network/event loop
+_CACHE_SEMAPHORE = asyncio.Semaphore(2)
+_MAX_SINGLE_CACHE_BYTES = 25 * 1024 * 1024  # 25 MB safety limit per cached track
+_SKIP_ID_PREFIXES = ("am_", "ext_", "sub_", "jf_", "plex_")
+
+_in_flight_ids: set[str] = set()
+_in_flight_lock = asyncio.Lock()
+
+
+def _normalize_ext(raw_ext: Optional[str]) -> str:
+    ext = (raw_ext or "m4a").strip().lower().lstrip(".")
+    dot_ext = f".{ext}"
+    if dot_ext in ALLOWED_AUDIO_MIME_BY_EXT:
+        return dot_ext
+    return ".m4a"
+
+
+def _mime_for_dot_ext(dot_ext: str) -> str:
+    return ALLOWED_AUDIO_MIME_BY_EXT.get(dot_ext, "audio/mp4")
+
+
+def is_cacheable_video_id(video_id: str) -> bool:
+    vid = (video_id or "").strip()
+    if not vid or len(vid) > 64:
+        return False
+    if vid.startswith(_SKIP_ID_PREFIXES):
+        return False
+    return True
+
+
+async def _get_total_b2_bytes(db) -> tuple[int, int]:
+    """Return (cloud_tracks_bytes, cache_tracks_bytes) from MongoDB."""
+    if db is None:
+        return 0, 0
+    cloud_bytes = 0
+    cache_bytes = 0
+    try:
+        agg_cloud = await db.cloud_tracks.aggregate([
+            {"$group": {"_id": "$object_key", "size": {"$first": "$size_bytes"}}},
+            {"$group": {"_id": None, "total": {"$sum": "$size"}}},
+        ]).to_list(length=1)
+        if agg_cloud:
+            cloud_bytes = int(agg_cloud[0].get("total") or 0)
+    except Exception as exc:
+        logger.debug(f"cloud_tracks byte aggregate failed: {exc}")
+
+    try:
+        agg_cache = await db.b2_track_cache.aggregate([
+            {"$group": {"_id": None, "total": {"$sum": "$size_bytes"}}},
+        ]).to_list(length=1)
+        if agg_cache:
+            cache_bytes = int(agg_cache[0].get("total") or 0)
+    except Exception as exc:
+        logger.debug(f"b2_track_cache byte aggregate failed: {exc}")
+
+    return cloud_bytes, cache_bytes
+
+
+def _auto_cache_cap_bytes() -> int:
+    gb = max(0.1, float(settings.b2_auto_cache_max_gb))
+    return int(gb * 1024 * 1024 * 1024)
+
+
+async def get_cache_stats(db) -> Dict[str, Any]:
+    """Return non-secret Backblaze B2 cache usage and capacity stats."""
+    cloud_bytes, cache_bytes = await _get_total_b2_bytes(db)
+    cap_bytes = _auto_cache_cap_bytes()
+    total_bytes = cloud_bytes + cache_bytes
+    cached_count = 0
+    if db is not None:
+        try:
+            cached_count = int(await db.b2_track_cache.count_documents({}))
+        except Exception:
+            cached_count = 0
+
+    async with _in_flight_lock:
+        in_flight_count = len(_in_flight_ids)
+
+    return {
+        "configured": is_b2_configured(),
+        "auto_cache_enabled": bool(settings.b2_auto_cache_enabled),
+        "cached_tracks": cached_count,
+        "cache_bytes": cache_bytes,
+        "cloud_library_bytes": cloud_bytes,
+        "total_used_bytes": total_bytes,
+        "cap_bytes": cap_bytes,
+        "cap_gb": float(settings.b2_auto_cache_max_gb),
+        "remaining_bytes": max(0, cap_bytes - total_bytes),
+        "in_flight": in_flight_count,
+    }
+
+
+async def get_cached_track_url(db, video_id: str) -> Optional[Dict[str, Any]]:
+    """
+    Look up a cached track by `video_id` in MongoDB and return a short-lived
+    presigned HTTPS URL from Backblaze B2 if present.
+    """
+    if not is_b2_configured() or db is None or not is_cacheable_video_id(video_id):
+        return None
+
+    doc = await db.b2_track_cache.find_one(
+        {"_id": video_id},
+        {"_id": 1, "object_key": 1, "bucket": 1, "content_type": 1, "size_bytes": 1, "title": 1, "artist": 1},
+    )
+    if not doc or not doc.get("object_key"):
+        return None
+
+    expires_in = max(60, min(int(settings.b2_presign_ttl_seconds), 86400))
+    stream_url = await asyncio.to_thread(
+        _generate_presigned_get_url,
+        doc["object_key"],
+        expires_in,
+    )
+
+    # Atomic LRU timestamp update (non-fatal)
+    try:
+        await db.b2_track_cache.update_one(
+            {"_id": video_id},
+            {"$set": {"last_accessed_at": datetime.now(timezone.utc)}},
+        )
+    except Exception:
+        pass
+
+    return {
+        "hit": True,
+        "video_id": video_id,
+        "title": doc.get("title", ""),
+        "artist": doc.get("artist", ""),
+        "content_type": doc.get("content_type", "audio/mp4"),
+        "size_bytes": int(doc.get("size_bytes", 0)),
+        "stream_url": stream_url,
+        "expires_in": expires_in,
+        "storage_provider": "backblaze_b2",
+    }
+
+
+async def _download_audio_bytes(video_id: str) -> Optional[tuple[bytes, str, str]]:
+    """Resolve stream URL via existing YouTube service and download bytes using shared pool."""
+    stream_info = await get_stream_url(video_id, codec="auto")
+    if not stream_info or not stream_info.get("url"):
+        return None
+
+    url = stream_info["url"]
+    headers = dict(stream_info.get("http_headers") or {})
+    dot_ext = _normalize_ext(stream_info.get("ext"))
+    mime = _mime_for_dot_ext(dot_ext)
+
+    client = get_stream_client()
+    chunks: List[bytes] = []
+    total = 0
+    async with client.stream("GET", url, headers=headers, timeout=45.0) as resp:
+        if resp.status_code not in (200, 206):
+            logger.debug(f"B2 cache download HTTP {resp.status_code} for {video_id}")
+            return None
+        cl = resp.headers.get("content-length")
+        if cl and cl.isdigit() and int(cl) > _MAX_SINGLE_CACHE_BYTES:
+            logger.info(f"Skipping B2 cache for {video_id}: exceeds 25 MB limit ({cl} bytes)")
+            return None
+        async for chunk in resp.aiter_bytes(chunk_size=65536):
+            if not chunk:
+                continue
+            total += len(chunk)
+            if total > _MAX_SINGLE_CACHE_BYTES:
+                logger.info(f"Aborting B2 cache for {video_id}: stream exceeded 25 MB")
+                return None
+            chunks.append(chunk)
+
+    data = b"".join(chunks)
+    if not data:
+        return None
+    return data, dot_ext, mime
+
+
+async def _cache_single_track_task(db, video_id: str, title: str = "", artist: str = "") -> None:
+    """Background worker that downloads and uploads one track to B2 if missing and under cap."""
+    try:
+        async with _CACHE_SEMAPHORE:
+            if not is_b2_configured() or not settings.b2_auto_cache_enabled or db is None:
+                return
+
+            # Re-check deduplication right before downloading
+            existing = await db.b2_track_cache.find_one({"_id": video_id}, {"_id": 1})
+            if existing:
+                return
+
+            # Free-tier safety cap check
+            cloud_bytes, cache_bytes = await _get_total_b2_bytes(db)
+            if (cloud_bytes + cache_bytes) >= _auto_cache_cap_bytes():
+                logger.warning("B2 auto-cache skipped: reached configured free-tier safety cap.")
+                return
+
+            downloaded = await _download_audio_bytes(video_id)
+            if not downloaded:
+                return
+            data, dot_ext, mime = downloaded
+
+            if (cloud_bytes + cache_bytes + len(data)) > _auto_cache_cap_bytes():
+                logger.warning(f"B2 auto-cache skipped for {video_id}: would exceed safety cap.")
+                return
+
+            bucket = settings.b2_bucket_name.strip()
+            object_key = f"cache/tracks/{video_id}{dot_ext}"
+
+            def _put_object() -> None:
+                client = _get_s3_client()
+                client.put_object(
+                    Bucket=bucket,
+                    Key=object_key,
+                    Body=data,
+                    ContentType=mime,
+                    CacheControl="private, max-age=604800",
+                )
+
+            await asyncio.to_thread(_put_object)
+
+            now = datetime.now(timezone.utc)
+            await db.b2_track_cache.update_one(
+                {"_id": video_id},
+                {
+                    "$setOnInsert": {
+                        "object_key": object_key,
+                        "bucket": bucket,
+                        "content_type": mime,
+                        "size_bytes": len(data),
+                        "title": (title or "")[:200],
+                        "artist": (artist or "")[:200],
+                        "cached_at": now,
+                        "last_accessed_at": now,
+                    }
+                },
+                upsert=True,
+            )
+            logger.info(f"Cached track {video_id} to B2 ({len(data) / (1024 * 1024):.2f} MB)")
+    except (ClientError, BotoCoreError) as exc:
+        logger.warning(f"B2 background upload failed for {video_id}: {type(exc).__name__}")
+    except Exception as exc:
+        logger.debug(f"B2 background cache error for {video_id}: {exc}")
+    finally:
+        async with _in_flight_lock:
+            _in_flight_ids.discard(video_id)
+
+
+async def enqueue_track_cache(
+    db,
+    video_id: str,
+    title: str = "",
+    artist: str = "",
+) -> Dict[str, Any]:
+    """Queue a single track for non-blocking background caching in Backblaze B2."""
+    vid = (video_id or "").strip()
+    if not is_b2_configured():
+        return {"queued": False, "reason": "b2_not_configured", "video_id": vid}
+    if not settings.b2_auto_cache_enabled:
+        return {"queued": False, "reason": "auto_cache_disabled", "video_id": vid}
+    if not is_cacheable_video_id(vid):
+        return {"queued": False, "reason": "not_cacheable", "video_id": vid}
+    if db is None:
+        return {"queued": False, "reason": "db_unavailable", "video_id": vid}
+
+    # Check MongoDB dedup first
+    existing = await db.b2_track_cache.find_one({"_id": vid}, {"_id": 1})
+    if existing:
+        return {"queued": False, "reason": "already_cached", "video_id": vid}
+
+    async with _in_flight_lock:
+        if vid in _in_flight_ids:
+            return {"queued": False, "reason": "in_flight", "video_id": vid}
+        _in_flight_ids.add(vid)
+
+    await run_background(_cache_single_track_task, db, vid, title, artist)
+    return {"queued": True, "reason": "enqueued", "video_id": vid}
+
+
+async def enqueue_batch_cache(
+    db,
+    items: Iterable[Dict[str, str]],
+    max_items: int = 25,
+) -> Dict[str, Any]:
+    """
+    Deduplicate and enqueue missing queue or playlist tracks for background B2 caching.
+    Returns counts of queued, already_cached, in_flight, and skipped items.
+    """
+    queued: List[str] = []
+    skipped_cached: List[str] = []
+    skipped_inflight: List[str] = []
+    skipped_other = 0
+    seen = set()
+
+    for item in items:
+        if len(queued) >= max_items:
+            break
+        vid = (item.get("video_id") or "").strip()
+        if not vid or vid in seen:
+            continue
+        seen.add(vid)
+        res = await enqueue_track_cache(
+            db=db,
+            video_id=vid,
+            title=item.get("title", ""),
+            artist=item.get("artist", ""),
+        )
+        if res["queued"]:
+            queued.append(vid)
+        elif res["reason"] == "already_cached":
+            skipped_cached.append(vid)
+        elif res["reason"] == "in_flight":
+            skipped_inflight.append(vid)
+        else:
+            skipped_other += 1
+
+    return {
+        "queued": queued,
+        "already_cached": skipped_cached,
+        "in_flight": skipped_inflight,
+        "skipped": skipped_other,
+    }

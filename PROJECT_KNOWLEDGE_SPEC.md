@@ -170,6 +170,31 @@ To ensure sub-100ms loading over 3G/4G networks, API endpoints must return stric
 
 ---
 
+### Backblaze B2 Cloud Object Storage (`/api/storage`)
+- **Services**:
+  - `app/services/storage_service.py` — S3-compatible via `boto3`, all blocking S3 calls offloaded with `asyncio.to_thread`, thread-safe lazy singleton client, user-scoped object keys `audio/{user_id}/{uuid}_{safe_filename}`, **SHA-256 content-hash deduplication** (reuses existing B2 object for identical uploads and deletes the physical B2 object only when no `cloud_tracks` record still references it).
+  - `app/services/b2_cache_service.py` — low-concurrency (`Semaphore(2)`) background caching worker storing deduplicated tracks at `cache/tracks/{video_id}.{ext}`, with MongoDB `b2_track_cache` (`_id: video_id`), in-flight deduplication, and `B2_AUTO_CACHE_MAX_GB` (default `8.5` GB) free-tier cap guard. Never evicts user-uploaded `audio/` tracks.
+- **Config (`app/config.py`)**: `B2_ENDPOINT_URL`, `B2_BUCKET_NAME`, `B2_KEY_ID`, `B2_APPLICATION_KEY`, `B2_PRESIGN_TTL_SECONDS` (default `3600`), `B2_MAX_UPLOAD_MB` (default `100`), `B2_AUTO_CACHE_ENABLED` (default `true`), `B2_AUTO_CACHE_MAX_GB` (default `8.5`).
+- **MongoDB Collections**:
+  - `cloud_tracks`: `user_id`, `object_key`, `bucket`, `sha256`, `filename`, `title`, `artist`, `content_type`, `size_bytes`, `created_at`.
+  - `b2_track_cache`: `_id` (`video_id`), `object_key`, `bucket`, `content_type`, `size_bytes`, `title`, `artist`, `cached_at`, `last_accessed_at`.
+- **Routes (`app/routes/storage.py`)**:
+  - `GET /api/storage/status?verify=false` — non-secret configuration status (optional live `head_bucket` check when `verify=true`).
+  - `POST /api/storage/tracks` — authenticated multipart audio upload with SHA-256 deduplication. Returns track metadata + `deduplicated` flag + presigned HTTPS stream URL.
+  - `GET /api/storage/tracks` — authenticated lean list of user's cloud tracks.
+  - `GET /api/storage/tracks/{track_id}/stream-url` — authenticated presigned HTTPS URL for direct `<audio>` playback (supports byte-range seeking, background play, and lock-screen controls via `MediaSession`).
+  - `DELETE /api/storage/tracks/{track_id}` — authenticated reference-safe delete from MongoDB (and from B2 only when no remaining references exist).
+  - `GET /api/storage/cache-stats` — non-secret B2 cache usage vs `B2_AUTO_CACHE_MAX_GB` cap.
+  - `GET /api/storage/cache/{video_id}?enqueue=false` — returns presigned B2 URL on hit, or `/api/stream/{video_id}` fallback (optionally enqueueing background cache on miss).
+  - `POST /api/storage/cache/enqueue` — deduplicates and enqueues active queue or playlist import tracks for background B2 caching (`app/routes/playlist.py` automatically calls this on playlist import).
+- **Frontend Playback Strategy (`frontend/js/player.js`)**:
+  - **Cache hit (replays / pre-cached queue):** `buildStreamUrlSync()` returns the cached presigned B2 URL from `_b2CacheUrls` in 0 ms.
+  - **Cache miss (first play):** streams live from `/api/stream/{video_id}` immediately and triggers non-blocking `GET /api/storage/cache/{video_id}?enqueue=true` to cache in B2 in the background.
+  - **Queue pre-cache:** `prewarmStreams()` triggers `POST /api/storage/cache/enqueue` for upcoming tracks and warms `_b2CacheUrls` for the next 3 tracks.
+  - **Error/stall recovery:** `_handleAudioPlaybackFailed()` checks B2 and resumes at `currentTime` if the live YouTube stream fails and a B2 copy is available, before falling back to `YTBridge`.
+
+---
+
 ## 6. Performance, Concurrency & Security Standards
 
 - **Target SLAs**:

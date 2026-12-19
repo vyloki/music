@@ -104,6 +104,26 @@ class Settings(BaseSettings):
     otp_expire_minutes: int = Field(default=10, alias="OTP_EXPIRE_MINUTES")
     password_reset_expire_minutes: int = Field(default=15, alias="PASSWORD_RESET_EXPIRE_MINUTES")
 
+    # Cloud Object Storage (Backblaze B2 — S3-compatible)
+    b2_endpoint_url: str = Field(default="", alias="B2_ENDPOINT_URL")
+    b2_bucket_name: str = Field(default="", alias="B2_BUCKET_NAME")
+    b2_key_id: str = Field(default="", alias="B2_KEY_ID")
+    b2_application_key: str = Field(default="", alias="B2_APPLICATION_KEY")
+    b2_presign_ttl_seconds: int = Field(default=3600, alias="B2_PRESIGN_TTL_SECONDS")
+    b2_max_upload_mb: int = Field(default=100, alias="B2_MAX_UPLOAD_MB")
+    b2_auto_cache_enabled: bool = Field(default=True, alias="B2_AUTO_CACHE_ENABLED")
+    b2_auto_cache_max_gb: float = Field(default=8.5, alias="B2_AUTO_CACHE_MAX_GB")
+
+    @property
+    def b2_configured(self) -> bool:
+        """Return True when Backblaze B2 S3 credentials and bucket are configured."""
+        return bool(
+            (self.b2_endpoint_url or "").strip()
+            and (self.b2_bucket_name or "").strip()
+            and (self.b2_key_id or "").strip()
+            and (self.b2_application_key or "").strip()
+        )
+
     @property
     def email_configured(self) -> bool:
         """Return True when both SMTP sender email and password are configured."""

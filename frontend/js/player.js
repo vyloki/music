@@ -2025,8 +2025,59 @@ const Player = {
             const qs = params.toString();
             return `${apiBase}/api/stream/${track.video_id}${qs ? `?${qs}` : ''}`;
         }
+        const vid = track.video_id;
+        if (vid && !/^(am_|ext_|sub_|jf_|plex_)/.test(vid)) {
+            const cachedB2Url = this._getCachedB2UrlSync(vid);
+            if (cachedB2Url) return cachedB2Url;
+        }
         const codec = this.getPreferredStreamCodec();
         return `${apiBase}/api/stream/${track.video_id}?codec=${codec}`;
+    },
+
+    _b2CacheUrls: new Map(),
+
+    _getCachedB2UrlSync(videoId) {
+        if (!videoId || !this._b2CacheUrls) return '';
+        const entry = this._b2CacheUrls.get(videoId);
+        if (!entry) return '';
+        if (Date.now() >= entry.expiresAt) {
+            this._b2CacheUrls.delete(videoId);
+            return '';
+        }
+        return entry.url || '';
+    },
+
+    async resolveB2CachedUrl(videoId, { enqueue = false, title = '', artist = '' } = {}) {
+        if (!videoId || /^(am_|ext_|sub_|jf_|plex_)/.test(videoId)) return '';
+        const syncHit = this._getCachedB2UrlSync(videoId);
+        if (syncHit) return syncHit;
+        if (typeof API === 'undefined' || !API.baseUrl && typeof window === 'undefined') return '';
+        const apiBase = (typeof API !== 'undefined' && API.baseUrl) ? API.baseUrl : '';
+        try {
+            const params = new URLSearchParams();
+            if (enqueue) params.set('enqueue', 'true');
+            if (title) params.set('title', String(title).slice(0, 200));
+            if (artist) params.set('artist', String(artist).slice(0, 200));
+            const qs = params.toString();
+            const controller = new AbortController();
+            const timer = setTimeout(() => controller.abort(), 900);
+            const res = await fetch(`${apiBase}/api/storage/cache/${encodeURIComponent(videoId)}${qs ? `?${qs}` : ''}`, {
+                signal: controller.signal,
+            });
+            clearTimeout(timer);
+            if (!res.ok) return '';
+            const data = await res.json();
+            if (data && data.hit && data.stream_url) {
+                const ttlMs = Math.max(60, (Number(data.expires_in) || 3600) - 60) * 1000;
+                this._b2CacheUrls.set(videoId, { url: data.stream_url, expiresAt: Date.now() + ttlMs });
+                if (this._b2CacheUrls.size > 150) {
+                    const first = this._b2CacheUrls.keys().next().value;
+                    this._b2CacheUrls.delete(first);
+                }
+                return data.stream_url;
+            }
+        } catch (e) {}
+        return '';
     },
 
     async buildStreamUrl(track) {
@@ -2453,6 +2504,15 @@ const Player = {
             return;
         }
 
+        // Non-blocking: on live YouTube play, trigger background B2 caching for replays/recovery
+        if (isYouTubeTrack && trackId && !String(streamSrc).includes('backblazeb2.com')) {
+            this.resolveB2CachedUrl(trackId, {
+                enqueue: true,
+                title: track.title || '',
+                artist: track.artist || '',
+            }).catch(() => {});
+        }
+
         // Safely pause prior playback before assigning new src to eliminate WebKit AbortError
         try {
             this.audio.pause();
@@ -2758,12 +2818,42 @@ const Player = {
         }, stage2Ms);
     },
 
-    _handleAudioPlaybackFailed(track, prevTrackId, isYouTubeTrack, error) {
+    async _handleAudioPlaybackFailed(track, prevTrackId, isYouTubeTrack, error) {
         const trackId = track?.video_id || track?.id;
         if (!trackId || this.currentTrack?.video_id !== trackId) return;
         this._clearStreamWatchdog();
         this._streamRetryTrackId = null;
         this._currentLoadingId = null;
+
+        // Error/stall recovery: if live YouTube stream fails and B2 already cached it,
+        // resume seamlessly from B2 at currentTime instead of dropping playback.
+        const currentSrc = String(this.audio?.getAttribute('src') || '');
+        if (!track.isLocal && isYouTubeTrack && !currentSrc.includes('backblazeb2.com') && !this._b2RecoveryAttemptedForTrackId) {
+            const b2Url = await this.resolveB2CachedUrl(trackId, { enqueue: false });
+            if (b2Url && this.currentTrack?.video_id === trackId && this.activeEngine === 'audio') {
+                this._b2RecoveryAttemptedForTrackId = trackId;
+                const resumeAt = Number.isFinite(this.audio?.currentTime) ? this.audio.currentTime : 0;
+                console.info(`Live stream failed for ${trackId}; recovering from B2 at ${resumeAt.toFixed(1)}s`);
+                try { this.audio.pause(); } catch (e) {}
+                this.audio.src = b2Url;
+                if (resumeAt > 0.25) {
+                    this._prepareInitialSeek(trackId, b2Url, resumeAt, true);
+                }
+                try {
+                    const p = this.audio.play();
+                    if (p !== undefined) {
+                        await p;
+                        this._finalizeAudioPlaybackStarted(track, prevTrackId, false);
+                        this._b2RecoveryAttemptedForTrackId = null;
+                        return;
+                    }
+                } catch (b2Err) {
+                    console.warn('B2 recovery failed, falling back to YTBridge:', b2Err);
+                }
+                this._b2RecoveryAttemptedForTrackId = null;
+            }
+        }
+
         console.warn('Native audio stream error, falling back to YouTube Audio Engine:', error);
         if (!track.isLocal && track.video_id && !track.video_id.startsWith('ext_')) {
             if (isYouTubeTrack) {
@@ -2836,6 +2926,16 @@ const Player = {
                 this._recordProxyFailure(true);
             }
         }).catch(() => {});
+
+        // Pre-cache upcoming queue tracks in Backblaze B2 and warm local B2 presigned URL map
+        API.post('/api/storage/cache/enqueue', {
+            video_ids: ids,
+        }).catch(() => {});
+        for (const vid of ids.slice(0, 3)) {
+            if (!this._getCachedB2UrlSync(vid)) {
+                this.resolveB2CachedUrl(vid, { enqueue: false }).catch(() => {});
+            }
+        }
     },
 
     unlockAudioFromUserGesture() {

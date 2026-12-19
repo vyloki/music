@@ -46,3 +46,6 @@ psutil>=6.0.0,<8.0.0
 
 # CORS & Static Files
 aiofiles>=24.1.0,<26.0.0
+
+# S3-Compatible Cloud Object Storage (Backblaze B2)
+boto3>=1.35.0,<2.0.0
