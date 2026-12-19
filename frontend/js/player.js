@@ -2242,7 +2242,10 @@ const Player = {
         this._teardownSiugStems(false);
 
         // Reset previous playing engine
-        if (this.activeEngine === 'native' && this._hasNativePlayer()) {
+        // Keep WaveNativePlayer alive across native->native track transitions so iOS Lock Screen
+        // Now Playing info and AVAudioSession are never cleared mid-switch.
+        const willUseNative = this._shouldUseNativePlayer(track) && autoPlay;
+        if (this.activeEngine === 'native' && this._hasNativePlayer() && !willUseNative) {
             window.WaveNativePlayer.stop();
         }
         if (this.activeEngine === 'yt') {
@@ -2672,7 +2675,7 @@ const Player = {
             return;
         }
 
-        const stage1Ms = this._proxyFailureCount > 0 ? 2000 : 2800;
+        const stage1Ms = this._proxyFailureCount > 0 ? 4500 : 6000;
         this._streamWatchdogTimer = setTimeout(() => {
             this._streamWatchdogTimer = null;
             if (
@@ -2680,7 +2683,8 @@ const Player = {
                 this.activeEngine !== 'audio' ||
                 !this.audio ||
                 this.audio.paused ||
-                this.audio.readyState >= 2
+                this.audio.readyState >= 2 ||
+                (document.hidden && this.audio.readyState >= 1)
             ) {
                 return;
             }
@@ -2734,7 +2738,7 @@ const Player = {
     _scheduleStage2Watchdog(track, prevTrackId, isYouTubeTrack) {
         const trackId = track?.video_id || track?.id;
         if (!trackId) return;
-        const stage2Ms = this._proxyFailureCount > 0 ? 2200 : 3200;
+        const stage2Ms = this._proxyFailureCount > 0 ? 5500 : 7500;
         this._streamWatchdogTimer = setTimeout(() => {
             this._streamWatchdogTimer = null;
             if (
@@ -2742,7 +2746,8 @@ const Player = {
                 this.activeEngine === 'audio' &&
                 this.audio &&
                 !this.audio.paused &&
-                this.audio.readyState < 2
+                this.audio.readyState < 2 &&
+                !(document.hidden && this.audio.readyState >= 1)
             ) {
                 console.warn(`Audio stream retry timed out (>${stage2Ms}ms), switching to YouTube Audio Engine`);
                 if (isYouTubeTrack) {
@@ -4912,6 +4917,8 @@ const Player = {
                     PairManager.sendReceiverCommand('play');
                 } else if (this.activeEngine === 'cast' && typeof CastManager !== 'undefined' && CastManager.isCasting()) {
                     CastManager.resume();
+                } else if (this.activeEngine === 'native' && this._hasNativePlayer()) {
+                    window.WaveNativePlayer.resume();
                 } else if (this.activeEngine === 'yt') {
                     YTBridge.resume();
                     this.isPlaying = true;
@@ -4928,6 +4935,9 @@ const Player = {
                     PairManager.sendReceiverCommand('pause');
                 } else if (this.activeEngine === 'cast' && typeof CastManager !== 'undefined' && CastManager.isCasting()) {
                     CastManager.pause();
+                } else if (this.activeEngine === 'native' && this._hasNativePlayer()) {
+                    this._currentLoadingId = null;
+                    window.WaveNativePlayer.pause();
                 } else if (this.activeEngine === 'yt') {
                     YTBridge.pause();
                     this.isPlaying = false;
@@ -4968,7 +4978,10 @@ const Player = {
 
         try {
             navigator.mediaSession.setActionHandler('stop', () => {
-                if (this.activeEngine === 'yt') {
+                if (this.activeEngine === 'native' && this._hasNativePlayer()) {
+                    this._currentLoadingId = null;
+                    window.WaveNativePlayer.stop();
+                } else if (this.activeEngine === 'yt') {
                     YTBridge.pause();
                 } else {
                     this._currentLoadingId = null;

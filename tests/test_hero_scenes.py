@@ -17,7 +17,7 @@ INDEX_HTML = ROOT_DIR / "frontend" / "index.html"
 
 class TestHeroScenesEngine(unittest.TestCase):
     def test_all_watercolor_scene_webp_assets_exist(self):
-        """Verify all 6 watercolor music scenes exist in 640w, 1080w, and 1920w WebP formats."""
+        """Verify all 14 watercolor music scenes exist in 640w, 1080w, and 1920w WebP formats."""
         expected_scenes = [
             "male-solo",
             "female-friends",
@@ -25,6 +25,14 @@ class TestHeroScenesEngine(unittest.TestCase):
             "night-soul",
             "energetic-groove",
             "walk-melody",
+            "metro-commute",
+            "cafe-chill",
+            "rooftop-breeze",
+            "park-picnic",
+            "beach-sunset",
+            "bedroom-jam",
+            "bookshop-corner",
+            "balcony-tea",
         ]
         for scene_id in expected_scenes:
             for width in (640, 1080, 1920):
@@ -195,6 +203,25 @@ for (const name of ['Aarav', 'Diya', 'Karthik', 'Meera', 'Rohan', 'Sneha']) {{
 }}
 if (seenMorning.size < 2) {{
   throw new Error('Expected listener names to produce variation across morning scenes');
+}}
+
+// 9. New scenario-specific tracks resolve to the new watercolor scenes
+const scenarioExpectations = [
+  [{{ title: 'Morning Metro Commute Ride', artist: 'City' }}, 'metro-commute'],
+  [{{ title: 'Cozy Cafe Latte Jazz', artist: 'Brew' }}, 'cafe-chill'],
+  [{{ title: 'Golden Rooftop Squad Mix', artist: 'Sunset' }}, 'rooftop-breeze'],
+  [{{ title: 'Sunny Park Picnic Vibes', artist: 'Bloom' }}, 'park-picnic'],
+  [{{ title: 'Coastal Beach Ocean Waves', artist: 'Shore' }}, 'beach-sunset'],
+  [{{ title: 'Bedroom Karaoke Singalong', artist: 'Pop' }}, 'bedroom-jam'],
+  [{{ title: 'Vinyl Retro Classics', artist: '80s' }}, 'bookshop-corner'],
+  [{{ title: 'Balcony Morning Chai', artist: 'Dawn' }}, 'balcony-tea'],
+];
+for (const [track, expectedId] of scenarioExpectations) {{
+  sandbox.Player.currentTrack = track;
+  const r = sandbox.HeroScenes.applySceneToUI();
+  if (r.scene.id !== expectedId) {{
+    throw new Error('Expected ' + expectedId + ' for ' + track.title + ', got ' + r.scene.id);
+  }}
 }}
 """
         proc = subprocess.run(

@@ -75,9 +75,105 @@ const HeroScenes = (function () {
             lightWash: 'linear-gradient(125deg, #99f6e4 0%, #fed7aa 55%, #bae6fd 100%)',
             darkWash: 'linear-gradient(125deg, #0d2c2b 0%, #382114 55%, #13253a 100%)',
         },
+        'metro-commute': {
+            id: 'metro-commute',
+            label: 'Metro Ride',
+            situation: 'Window-Seat Commute & City Beats',
+            objectPosition: '72% 22%',
+            accent: '#0ea5e9',
+            accentSoft: 'rgba(14, 165, 233, 0.22)',
+            glow: 'rgba(20, 184, 166, 0.20)',
+            lightWash: 'linear-gradient(125deg, #99f6e4 0%, #bae6fd 52%, #fed7aa 100%)',
+            darkWash: 'linear-gradient(125deg, #0c2633 0%, #0e2c3d 52%, #2f1f18 100%)',
+        },
+        'cafe-chill': {
+            id: 'cafe-chill',
+            label: 'Cafe Corner',
+            situation: 'Warm Latte & Acoustic Brews',
+            objectPosition: '72% 22%',
+            accent: '#ea580c',
+            accentSoft: 'rgba(234, 88, 12, 0.22)',
+            glow: 'rgba(245, 158, 11, 0.20)',
+            lightWash: 'linear-gradient(125deg, #ffedd5 0%, #fde68a 52%, #fecdd3 100%)',
+            darkWash: 'linear-gradient(125deg, #341d12 0%, #3b2610 52%, #3a1723 100%)',
+        },
+        'rooftop-breeze': {
+            id: 'rooftop-breeze',
+            label: 'Rooftop Sunset',
+            situation: 'Golden-Hour Terrace & Shared Playlists',
+            objectPosition: '68% 24%',
+            accent: '#f43f5e',
+            accentSoft: 'rgba(244, 63, 94, 0.24)',
+            glow: 'rgba(251, 146, 60, 0.22)',
+            lightWash: 'linear-gradient(125deg, #ddd6fe 0%, #fecdd3 50%, #fde68a 100%)',
+            darkWash: 'linear-gradient(125deg, #25153f 0%, #3f1526 50%, #3b2212 100%)',
+        },
+        'park-picnic': {
+            id: 'park-picnic',
+            label: 'Park Breeze',
+            situation: 'Sunlit Blossoms & Carefree Melodies',
+            objectPosition: '74% 20%',
+            accent: '#eab308',
+            accentSoft: 'rgba(234, 179, 8, 0.22)',
+            glow: 'rgba(20, 184, 166, 0.20)',
+            lightWash: 'linear-gradient(125deg, #99f6e4 0%, #fef08a 55%, #bae6fd 100%)',
+            darkWash: 'linear-gradient(125deg, #0d2c28 0%, #382c10 55%, #12263c 100%)',
+        },
+        'beach-sunset': {
+            id: 'beach-sunset',
+            label: 'Coastal Sunset',
+            situation: 'Ocean Waves & Dreamy Horizons',
+            objectPosition: '74% 20%',
+            accent: '#a855f7',
+            accentSoft: 'rgba(168, 85, 247, 0.22)',
+            glow: 'rgba(244, 114, 182, 0.22)',
+            lightWash: 'linear-gradient(125deg, #fecdd3 0%, #fed7aa 52%, #bae6fd 100%)',
+            darkWash: 'linear-gradient(125deg, #3b1429 0%, #3b2016 52%, #10283c 100%)',
+        },
+        'bedroom-jam': {
+            id: 'bedroom-jam',
+            label: 'Bedroom Jam',
+            situation: 'Fairy Lights & Feel-Good Singalongs',
+            objectPosition: '74% 18%',
+            accent: '#ec4899',
+            accentSoft: 'rgba(236, 72, 153, 0.24)',
+            glow: 'rgba(59, 130, 246, 0.20)',
+            lightWash: 'linear-gradient(125deg, #fbcfe8 0%, #bfdbfe 52%, #fef08a 100%)',
+            darkWash: 'linear-gradient(125deg, #3f102c 0%, #132544 52%, #33240f 100%)',
+        },
+        'bookshop-corner': {
+            id: 'bookshop-corner',
+            label: 'Vinyl & Books',
+            situation: 'Indie Bookshop & Timeless Classics',
+            objectPosition: '72% 20%',
+            accent: '#d97706',
+            accentSoft: 'rgba(217, 119, 6, 0.22)',
+            glow: 'rgba(244, 63, 94, 0.18)',
+            lightWash: 'linear-gradient(125deg, #fde68a 0%, #fecdd3 52%, #bae6fd 100%)',
+            darkWash: 'linear-gradient(125deg, #382310 0%, #381822 52%, #13253a 100%)',
+        },
+        'balcony-tea': {
+            id: 'balcony-tea',
+            label: 'Morning Balcony',
+            situation: 'Warm Chai & Soft Sunrise Calm',
+            objectPosition: '72% 18%',
+            accent: '#10b981',
+            accentSoft: 'rgba(16, 185, 129, 0.22)',
+            glow: 'rgba(14, 165, 233, 0.20)',
+            lightWash: 'linear-gradient(125deg, #a7f3d0 0%, #fed7aa 52%, #bae6fd 100%)',
+            darkWash: 'linear-gradient(125deg, #0d2f27 0%, #352115 52%, #0e2438 100%)',
+        },
     };
 
     const SCENE_ORDER = [
+        'metro-commute',
+        'cafe-chill',
+        'rooftop-breeze',
+        'park-picnic',
+        'beach-sunset',
+        'bedroom-jam',
+        'bookshop-corner',
+        'balcony-tea',
         'male-solo',
         'female-friends',
         'couple-sharing',
@@ -193,6 +289,30 @@ const HeroScenes = (function () {
         if (/\b(party|dance|mass|beat|dj|remix|gym|workout|club|rap|hip\s?hop|hiphop|edm|bass|anirudh|thaman|dsp|devi sri|badshah|punjabi|energetic)\b/.test(haystack)) {
             return { sceneId: 'energetic-groove', tasteLabel: 'High-Energy Beats' };
         }
+        if (/\b(cafe|coffee|latte|bossa|jazz|espresso|cozy|brunch|sunday)\b/.test(haystack)) {
+            return { sceneId: 'cafe-chill', tasteLabel: 'Cafe & Acoustic Brews' };
+        }
+        if (/\b(metro|train|commute|subway|city\s+lights|synthwave|podcast|transit)\b/.test(haystack)) {
+            return { sceneId: 'metro-commute', tasteLabel: 'Commute & City Beats' };
+        }
+        if (/\b(rooftop|terrace|besties|squad|throwback|chill\s+pop)\b/.test(haystack)) {
+            return { sceneId: 'rooftop-breeze', tasteLabel: 'Rooftop & Sunset Mix' };
+        }
+        if (/\b(beach|ocean|waves|sea|sunset|coastal|tropical|shore|golden\s+hour)\b/.test(haystack)) {
+            return { sceneId: 'beach-sunset', tasteLabel: 'Coastal Sunset' };
+        }
+        if (/\b(park|picnic|sunshine|summer|spring|nature|garden)\b/.test(haystack)) {
+            return { sceneId: 'park-picnic', tasteLabel: 'Sunlit Park Vibes' };
+        }
+        if (/\b(bedroom|sing\s?along|karaoke|jam|pop\s+anthem|taylor|ariana|dua)\b/.test(haystack)) {
+            return { sceneId: 'bedroom-jam', tasteLabel: 'Bedroom Singalong' };
+        }
+        if (/\b(vinyl|bookshop|retro|90s|80s|nostalgia|old\s+is\s+gold|evergreen)\b/.test(haystack)) {
+            return { sceneId: 'bookshop-corner', tasteLabel: 'Vinyl & Retro Classics' };
+        }
+        if (/\b(chai|tea|balcony|dawn|wake\s?up|soft\s+morning|gentle|meditation)\b/.test(haystack)) {
+            return { sceneId: 'balcony-tea', tasteLabel: 'Morning Tea Calm' };
+        }
         if (/\b(friends|friendship|college|pop|happy|feel\s?good|vibe|upbeat|trending|hit|chartbuster)\b/.test(haystack)) {
             return { sceneId: 'female-friends', tasteLabel: 'Feel-Good Hits' };
         }
@@ -265,6 +385,14 @@ const HeroScenes = (function () {
                 'female-friends': 'Upbeat & Friends Mix',
                 'walk-melody': 'Breezy Melodies',
                 'male-solo': 'Fresh Acoustic',
+                'metro-commute': 'Commute & City Beats',
+                'cafe-chill': 'Cafe & Acoustic Brews',
+                'rooftop-breeze': 'Rooftop & Sunset Mix',
+                'park-picnic': 'Sunlit Park Vibes',
+                'beach-sunset': 'Coastal Sunset',
+                'bedroom-jam': 'Bedroom Singalong',
+                'bookshop-corner': 'Vinyl & Retro Classics',
+                'balcony-tea': 'Morning Tea Calm',
             };
             return {
                 sceneId: topSceneId,
@@ -344,15 +472,16 @@ const HeroScenes = (function () {
             }
             modeReason = `Tuned to ${taste.tasteLabel}`;
         } else {
-            // Time-of-day + deterministic listener-name variation
+            // Time-of-day + deterministic listener-name & daily variation across all scenes
             const slotPool = {
-                morning: ['male-solo', 'walk-melody'],
-                afternoon: ['female-friends', 'energetic-groove'],
-                evening: ['couple-sharing', 'walk-melody', 'female-friends'],
-                night: ['night-soul', 'couple-sharing'],
+                morning: ['balcony-tea', 'park-picnic', 'metro-commute', 'male-solo', 'walk-melody'],
+                afternoon: ['cafe-chill', 'park-picnic', 'bookshop-corner', 'female-friends', 'energetic-groove'],
+                evening: ['rooftop-breeze', 'beach-sunset', 'metro-commute', 'couple-sharing', 'walk-melody', 'female-friends'],
+                night: ['bedroom-jam', 'rooftop-breeze', 'night-soul', 'couple-sharing'],
             };
-            const pool = slotPool[timeCtx.slot] || ['female-friends', 'male-solo'];
-            selectedId = pool[nameSeed % pool.length];
+            const pool = slotPool[timeCtx.slot] || ['cafe-chill', 'metro-commute', 'female-friends', 'male-solo'];
+            const daySeed = typeof Date !== 'undefined' ? new Date().getDate() : 0;
+            selectedId = pool[(nameSeed + daySeed) % pool.length];
             modeReason = SCENES[selectedId].situation;
         }
 

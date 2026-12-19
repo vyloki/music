@@ -690,6 +690,9 @@ final class WaveNativeAudioController: NSObject {
     private var lastReportedTime: Double = 0
     private var lastReportedDuration: Double = 0
     private var isUserPaused: Bool = false
+    private var didRetryCurrentTrack: Bool = false
+    private var currentFallbackUrl: String = ""
+    private var currentAuthToken: String = ""
 
     private override init() {
         super.init()
@@ -754,12 +757,13 @@ final class WaveNativeAudioController: NSObject {
         }
     }
 
-    private func play(videoId: String, urlString: String, authToken: String, title: String, artist: String, album: String, artworkUrl: String, startTime: Double) {
+    private func play(videoId: String, urlString: String, authToken: String, title: String, artist: String, album: String, artworkUrl: String, startTime: Double, isRetry: Bool = false) {
+        beginBackgroundTask()
         configureAudioSession()
 
         let resolvedUrlStr: String
         if WaveYouTubeExtractor.isValidYouTubeId(videoId), let loopBase = WaveLoopbackProxy.shared.baseURL {
-            resolvedUrlStr = "\(loopBase)/api/stream/\(videoId)?codec=aac"
+            resolvedUrlStr = "\(loopBase)/api/stream/\(videoId)?codec=aac\(isRetry ? "&_r=\(Int(Date().timeIntervalSince1970))" : "")"
         } else {
             resolvedUrlStr = urlString
         }
@@ -770,6 +774,9 @@ final class WaveNativeAudioController: NSObject {
         }
 
         isUserPaused = false
+        didRetryCurrentTrack = isRetry
+        currentFallbackUrl = urlString
+        currentAuthToken = authToken
         currentTrackId = videoId
         currentTitle = title
         currentArtist = artist
@@ -874,6 +881,21 @@ final class WaveNativeAudioController: NSObject {
                     }
                     self.updateNowPlayingInfo()
                 case .failed:
+                    if !self.didRetryCurrentTrack && !self.isUserPaused && WaveYouTubeExtractor.isValidYouTubeId(trackId) {
+                        WaveYouTubeExtractor.shared.invalidate(videoId: trackId)
+                        self.play(
+                            videoId: trackId,
+                            urlString: self.currentFallbackUrl,
+                            authToken: self.currentAuthToken,
+                            title: self.currentTitle,
+                            artist: self.currentArtist,
+                            album: self.currentAlbum,
+                            artworkUrl: self.currentArtworkUrl,
+                            startTime: self.lastReportedTime,
+                            isRetry: true
+                        )
+                        return
+                    }
                     self.endBackgroundTaskIfNeeded()
                     let msg = observedItem.error?.localizedDescription ?? "AVPlayer item failed"
                     self.emitEvent(type: "error", trackId: trackId, extra: ["message": msg])
@@ -920,10 +942,12 @@ final class WaveNativeAudioController: NSObject {
                 self.updateNowPlayingInfo()
                 self.emitEvent(type: "durationchange", trackId: trackId, extra: ["duration": dur])
             }
-            self.emitEvent(type: "timeupdate", trackId: trackId, extra: [
-                "currentTime": self.lastReportedTime,
-                "duration": dur
-            ])
+            if UIApplication.shared.applicationState != .background {
+                self.emitEvent(type: "timeupdate", trackId: trackId, extra: [
+                    "currentTime": self.lastReportedTime,
+                    "duration": dur
+                ])
+            }
         }
 
         itemEndObserver = NotificationCenter.default.addObserver(
