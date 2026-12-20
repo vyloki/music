@@ -2355,6 +2355,7 @@ const Player = {
             this._currentLoadingId = null;
             this.saveToLocalHistory(track);
             this.postPlayTracking(track, prevTrackId);
+            this.checkAndPrefetchRadio(track);
             try {
                 await CastManager.playTrack(track, 0);
             } finally {
@@ -4000,6 +4001,9 @@ const Player = {
                 if (newTracks.length > 0) {
                     this.queue.push(...newTracks);
                     this.renderQueue();
+                    if (typeof CastManager !== 'undefined' && CastManager.isCasting() && typeof CastManager.syncQueue === 'function') {
+                        CastManager.syncQueue();
+                    }
                     if (this.isPlaying) {
                         this.prebufferNextTrack();
                     }
@@ -4611,6 +4615,14 @@ const Player = {
             this.isPlaying = true;
             this.onPlayState(true);
             this.startPrecisionSyncLoop();
+            if (typeof PairManager !== 'undefined' && PairManager.isSender()) {
+                const upIdx = typeof this._getUpcomingQueueIndex === 'function' ? this._getUpcomingQueueIndex(false) : -1;
+                const upTrack = upIdx >= 0 ? this.queue[upIdx] : null;
+                PairManager.notifySenderStateChange(nextTrack, true, 0, {
+                    isBuffering: false,
+                    nextTrack: upTrack,
+                });
+            }
             this.postPlayTracking(nextTrack, prevTrackId);
             this.checkAndPrefetchRadio(nextTrack);
             this.prebufferNextTrack();

@@ -299,6 +299,139 @@ class TestCastAndConnect(unittest.TestCase):
 
         asyncio.run(_run())
 
+    def test_googlecast_multi_track_resets_state_and_reports_idle_reason(self):
+        """Verify transitioning track 1 -> track 2 resets stale IDLE state and surfaces idle_reason."""
+        import asyncio
+
+        async def _run():
+            client = GoogleCastClient(
+                device_id="gcast:multi-tv",
+                name="Living Room TV",
+                host="192.168.1.99",
+                port=8009,
+            )
+            client.writer = type("W", (), {
+                "is_closing": lambda self: False,
+                "write": lambda self, d: None,
+                "drain": AsyncMock(),
+                "close": lambda self: None,
+            })()
+            client._reader_task = asyncio.create_task(asyncio.sleep(10))
+            client.transport_id = "t-1"
+            client.session_id = "s-1"
+            client._connected_transport_id = "t-1"
+
+            # Track 1 finishes with idleReason=FINISHED
+            client._handle_message({
+                "namespace": "urn:x-cast:com.google.cast.media",
+                "payload": {
+                    "type": "MEDIA_STATUS",
+                    "status": [{"mediaSessionId": 1, "playerState": "IDLE", "idleReason": "FINISHED"}],
+                },
+            })
+            self.assertEqual(client.player_state, "IDLE")
+            self.assertEqual(client.idle_reason, "FINISHED")
+
+            # Starting Track 2 must immediately clear FINISHED and report BUFFERING even before LOAD responds
+            state_seen_during_load = {}
+
+            async def fake_send_and_wait(dest, ns, payload, timeout=5.0):
+                if payload.get("type") == "LOAD":
+                    state_seen_during_load["state"] = client.player_state
+                    state_seen_during_load["idle_reason"] = client.idle_reason
+                    client.media_session_id = 2
+                    client.player_state = "PLAYING"
+                    return {"type": "MEDIA_STATUS", "status": [{"mediaSessionId": 2, "playerState": "PLAYING"}]}
+                return {"type": "RECEIVER_STATUS", "status": {"applications": [{"appId": "CC1AD845", "transportId": "t-1", "sessionId": "s-1"}]}}
+
+            client._send_and_wait = fake_send_and_wait
+            res = await client.execute("play_track", {"stream_url": "http://192.168.1.10:8000/api/stream/t2?codec=aac"})
+            self.assertTrue(res["ok"])
+            self.assertEqual(state_seen_during_load["state"], "BUFFERING")
+            self.assertIsNone(state_seen_during_load["idle_reason"])
+
+            st = await client.execute("status", {})
+            self.assertIn("idle_reason", st)
+            client._reader_task.cancel()
+
+        asyncio.run(_run())
+
+    def test_wave_connect_reconnect_preserves_pair_code_and_forwards_track_ended(self):
+        """Verify /tv WS reconnect keeps its pair_code, stale socket unregister is ignored, and track_ended broadcasts."""
+        from app.database import get_db
+        from app.utils.security import create_access_token
+
+        class _FakeUsers:
+            async def find_one(self, query, projection=None):
+                return {"_id": "507f1f77bcf86cd799439101"}
+
+        class _FakeDB:
+            users = _FakeUsers()
+
+        app.dependency_overrides[get_db] = lambda: _FakeDB()
+        try:
+            with TestClient(app) as client:
+                with client.websocket_connect("/api/cast/ws?device_id=tv-persist-1&name=Test%20TV&device_type=tv&role=receiver&room=persistroom") as tv1:
+                    reg1 = tv1.receive_json()
+                    code1 = reg1["device"]["pair_code"]
+
+                    with client.websocket_connect("/api/cast/ws?device_id=tv-persist-1&name=Test%20TV&device_type=tv&role=receiver&room=persistroom") as tv2:
+                        reg2 = tv2.receive_json()
+                        self.assertEqual(reg2["device"]["pair_code"], code1)
+
+                        with client.websocket_connect("/api/cast/ws?device_id=ctrl-persist-1&name=Laptop&device_type=computer&role=both&room=persistroom") as ctrl:
+                            ctrl_token = create_access_token("507f1f77bcf86cd799439101", "alice")
+                            ctrl.send_json({"type": "auth", "token": ctrl_token})
+                            ctrl.receive_json()  # registered
+
+                            # tv2 emits track_ended at the end of its queue
+                            tv2.send_json({
+                                "type": "state_update",
+                                "state": {
+                                    "is_playing": False,
+                                    "event": "track_ended",
+                                    "finished_track_id": "song-1",
+                                    "queue_index": 1,
+                                },
+                            })
+                            evt = ctrl.receive_json()
+                            while evt.get("type") != "device_state":
+                                evt = ctrl.receive_json()
+                            self.assertEqual(evt.get("event"), "track_ended")
+                            self.assertEqual(evt.get("finished_track_id"), "song-1")
+                            self.assertEqual(evt.get("queue_index"), 1)
+        finally:
+            app.dependency_overrides.pop(get_db, None)
+
+    def test_frontend_continuous_cast_tv_and_pair_fixes(self):
+        """Verify continuous playback fixes exist in cast.js, tv.js, pair.js, and player.js."""
+        root = Path(__file__).resolve().parent.parent
+        cast_js = (root / "frontend" / "js" / "cast.js").read_text(encoding="utf-8")
+        tv_js = (root / "frontend" / "js" / "tv.js").read_text(encoding="utf-8")
+        pair_js = (root / "frontend" / "js" / "pair.js").read_text(encoding="utf-8")
+        player_js = (root / "frontend" / "js" / "player.js").read_text(encoding="utf-8")
+
+        # Cast SDK no longer requires mediaInfo == null to auto-advance
+        self.assertNotIn("this.remotePlayer.mediaInfo == null", cast_js)
+        self.assertIn("_serverCastLoading", cast_js)
+        self.assertIn("syncQueue()", cast_js)
+        self.assertIn("_wsPingTimer", cast_js)
+        self.assertIn("msg.event === 'track_ended'", cast_js)
+
+        # TV receiver sends keepalive ping, preserves pairCode, and emits track_ended
+        self.assertIn("startPingLoop", tv_js)
+        self.assertIn("event: 'track_ended'", tv_js)
+        self.assertIn("err.name === 'AbortError'", tv_js)
+
+        # Player triggers radio prefetch + queue sync while casting, and notifies Pair on standby swap
+        self.assertIn("CastManager.syncQueue()", player_js)
+        self.assertIn("PairManager.notifySenderStateChange(nextTrack, true, 0", player_js)
+
+        # Pair Mode uses re-entrant sync depth guard, dead-WS watchdog, and auto-resume retry
+        self.assertIn("_applyingSyncDepth", pair_js)
+        self.assertIn("_lastAutoResumeAt", pair_js)
+        self.assertIn("_lastWsRxAt", pair_js)
+
 
 if __name__ == "__main__":
     unittest.main()

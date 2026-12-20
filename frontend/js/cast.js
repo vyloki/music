@@ -49,8 +49,13 @@ const CastManager = {
     _dlnaTickTimer: null,
     _serverCastTimer: null,
     _serverCastStarted: false,
+    _serverCastLoading: false,
     _serverCastPollErrors: 0,
     _serverCastExitMisses: 0,
+    _wsPingTimer: null,
+    _lastWsRxAt: 0,
+    _lastEndedTrackId: null,
+    _playFailCount: 0,
 
     init() {
         this.deviceId = this._getOrCreateDeviceId();
@@ -111,6 +116,8 @@ const CastManager = {
     disconnectWebSocket() {
         clearTimeout(this.reconnectTimer);
         this.reconnectTimer = null;
+        clearInterval(this._wsPingTimer);
+        this._wsPingTimer = null;
         if (this.ws) {
             try { this.ws.close(); } catch (e) {}
             this.ws = null;
@@ -920,8 +927,11 @@ const CastManager = {
         this._stopCastPoller();
         this._stopServerCastPoller();
         this._serverCastStarted = false;
+        this._serverCastLoading = false;
         this._serverCastPollErrors = 0;
         this._serverCastExitMisses = 0;
+        this._lastEndedTrackId = null;
+        this._playFailCount = 0;
         this.activeTarget = null;
         this.updateDeviceIndicator();
         this.renderDevices();
@@ -1054,6 +1064,8 @@ const CastManager = {
         this.remoteState.position = startPosition || 0;
         this.remoteState.duration = track.duration || 0;
         this._serverCastStarted = false;
+        this._serverCastLoading = true;
+        this._lastEndedTrackId = null;
         this._saveActiveTarget(this.activeTarget, track);
 
         if (typeof Player !== 'undefined') {
@@ -1076,7 +1088,44 @@ const CastManager = {
         const hint = this._deviceHintPayload(this.activeTarget);
         if (hint) payload.device = hint;
 
-        await this._sendTargetCommand('play_track', payload);
+        try {
+            let res = await this._sendTargetCommand('play_track', payload);
+            if (!res && this.activeTarget && this.activeTarget._useServerCast) {
+                // Retry once after brief pause in case the TV media bus was still resetting between songs
+                await new Promise(r => setTimeout(r, 600));
+                if (this.activeTarget && this.activeTarget._useServerCast) {
+                    res = await this._sendTargetCommand('play_track', payload);
+                }
+            }
+            if (res) {
+                this._playFailCount = 0;
+            } else if (this.activeTarget && this.activeTarget._useServerCast) {
+                this._playFailCount = (this._playFailCount || 0) + 1;
+                if (this._playFailCount <= 3 && typeof Player !== 'undefined') {
+                    setTimeout(() => {
+                        if (this.activeTarget && this.activeTarget._useServerCast) {
+                            Player.onEnded();
+                        }
+                    }, 800);
+                } else {
+                    this.remoteState.isPlaying = false;
+                    if (typeof Player !== 'undefined') {
+                        Player.isPlaying = false;
+                        Player.onPlayState(false);
+                    }
+                }
+            }
+        } finally {
+            this._serverCastLoading = false;
+        }
+    },
+
+    syncQueue() {
+        if (!this.activeTarget || this.activeTarget.protocol !== 'wave_connect') return;
+        const queue = (typeof Player !== 'undefined' && Array.isArray(Player.queue)) ? Player.queue : [];
+        const queueIndex = (typeof Player !== 'undefined') ? Player.queueIndex : 0;
+        if (!queue.length) return;
+        this._sendTargetCommand('sync_queue', { queue, queue_index: queueIndex }).catch(() => {});
     },
 
     async togglePlay() {
@@ -1370,12 +1419,12 @@ const CastManager = {
                 this.remoteState.position += 1;
                 this._syncRemoteProgressToPlayer(this.remoteState.position, this.remoteState.duration);
             }
-            if (tickCount % 3 !== 0 || pollInFlight) return;
+            if (tickCount % 3 !== 0 || pollInFlight || this._serverCastLoading) return;
 
             pollInFlight = true;
             try {
                 const st = await this._sendTargetCommand('status', {});
-                if (!this.activeTarget || !this.activeTarget._useServerCast) return;
+                if (!this.activeTarget || !this.activeTarget._useServerCast || this._serverCastLoading) return;
 
                 if (!st || !st.ok) {
                     this._serverCastPollErrors += 1;
@@ -1405,7 +1454,17 @@ const CastManager = {
                 // Detect when the TV itself exited the Default Media Receiver (e.g. user pressed Home on TV remote)
                 if (st.connected === false || st.receiver_active === false) {
                     this._serverCastExitMisses += 1;
-                    if (this._serverCastExitMisses >= 2) {
+                    if (this._serverCastExitMisses === 2) {
+                        // Try silently re-attaching once before assuming the user exited on the TV
+                        await this._postCastCommand(
+                            this.activeTarget.id,
+                            'googlecast',
+                            'connect',
+                            { device: this._deviceHintPayload(this.activeTarget) }
+                        ).catch(() => {});
+                        return;
+                    }
+                    if (this._serverCastExitMisses >= 4) {
                         const exitedName = this.activeTarget.name;
                         await this.switchToLocalDevice({
                             silentRemoteStop: true,
@@ -1441,8 +1500,11 @@ const CastManager = {
                 }
 
                 if (this._serverCastStarted && state === 'IDLE') {
-                    this._serverCastStarted = false;
-                    if (typeof Player !== 'undefined') Player.onEnded();
+                    const reason = String(st.idle_reason || '').toUpperCase();
+                    if (reason !== 'CANCELLED' && reason !== 'INTERRUPTED') {
+                        this._serverCastStarted = false;
+                        if (typeof Player !== 'undefined') Player.onEnded();
+                    }
                 }
             } finally {
                 pollInFlight = false;
@@ -1594,9 +1656,17 @@ const CastManager = {
             this._syncRemoteProgressToPlayer(cur, dur);
         }
 
-        if (this._castHasStartedPlaying && state === 'IDLE' && this.remotePlayer.mediaInfo == null) {
-            this._castHasStartedPlaying = false;
-            if (typeof Player !== 'undefined') Player.onEnded();
+        if (this._castHasStartedPlaying && state === 'IDLE') {
+            let idleReason = '';
+            try {
+                const session = this.castContext?.getCurrentSession?.();
+                const mediaSess = session?.getMediaSession?.();
+                idleReason = String(mediaSess?.idleReason || '').toUpperCase();
+            } catch (e) {}
+            if (idleReason !== 'INTERRUPTED' && idleReason !== 'CANCELLED') {
+                this._castHasStartedPlaying = false;
+                if (typeof Player !== 'undefined') Player.onEnded();
+            }
         }
     },
 
@@ -1654,23 +1724,37 @@ const CastManager = {
 
             ws.onopen = () => {
                 this.wsConnected = true;
+                this._lastWsRxAt = Date.now();
                 const token = (typeof Auth !== 'undefined' && typeof Auth.getAccessToken === 'function')
                     ? Auth.getAccessToken()
                     : '';
                 if (token) {
                     try { ws.send(JSON.stringify({ type: 'auth', token })); } catch (e) {}
                 }
+                clearInterval(this._wsPingTimer);
+                this._wsPingTimer = setInterval(() => {
+                    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+                    if (Date.now() - this._lastWsRxAt > 55000) {
+                        try { this.ws.close(); } catch (e) {}
+                        return;
+                    }
+                    try { this.ws.send(JSON.stringify({ type: 'ping' })); } catch (e) {}
+                }, 20000);
             };
 
             ws.onmessage = (evt) => {
+                this._lastWsRxAt = Date.now();
                 try {
                     const msg = JSON.parse(evt.data);
+                    if (msg.type === 'pong') return;
                     this._handleWSMessage(msg);
                 } catch (e) {}
             };
 
             ws.onclose = () => {
                 this.wsConnected = false;
+                clearInterval(this._wsPingTimer);
+                this._wsPingTimer = null;
                 this.ws = null;
                 clearTimeout(this.reconnectTimer);
                 if (this._hasAuthSession()) {
@@ -1698,11 +1782,39 @@ const CastManager = {
                 this.remoteState.volume = Number(msg.device.volume ?? 80);
 
                 if (typeof Player !== 'undefined') {
+                    // If /tv advanced locally inside its synced queue, keep the controller track/index aligned
+                    const remoteTrack = msg.device.current_track;
+                    if (
+                        remoteTrack &&
+                        remoteTrack.video_id &&
+                        msg.event === 'track_changed' &&
+                        Player.currentTrack?.video_id !== remoteTrack.video_id
+                    ) {
+                        Player.currentTrack = remoteTrack;
+                        if (typeof msg.queue_index === 'number' && msg.queue_index >= 0) {
+                            Player.queueIndex = msg.queue_index;
+                        }
+                        Player.updateTrackUI(remoteTrack);
+                        Player.updateMediaSession(remoteTrack);
+                        Player.renderQueue();
+                        if (typeof Player.checkAndPrefetchRadio === 'function') {
+                            Player.checkAndPrefetchRadio(remoteTrack);
+                        }
+                    }
+
                     if (Player.isPlaying !== this.remoteState.isPlaying) {
                         Player.isPlaying = this.remoteState.isPlaying;
                         Player.onPlayState(this.remoteState.isPlaying);
                     }
                     this._syncRemoteProgressToPlayer(this.remoteState.position, this.remoteState.duration);
+
+                    if (msg.event === 'track_ended') {
+                        const endedId = msg.finished_track_id || Player.currentTrack?.video_id || '__ended__';
+                        if (this._lastEndedTrackId !== endedId) {
+                            this._lastEndedTrackId = endedId;
+                            Player.onEnded();
+                        }
+                    }
                 }
             }
         } else if (msg.type === 'command') {

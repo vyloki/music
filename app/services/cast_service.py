@@ -569,6 +569,7 @@ class GoogleCastClient:
         self._connected_transport_id: Optional[str] = None
         self.media_session_id: Optional[int] = None
         self.player_state: str = "IDLE"
+        self.idle_reason: Optional[str] = None
         self.current_time: float = 0.0
         self.duration: float = 0.0
         self.volume: float = 0.8
@@ -716,9 +717,12 @@ class GoogleCastClient:
 
         if ns == _CAST_NS_HEARTBEAT and msg_type == "PING":
             if self.writer and not self.writer.is_closing():
-                reply_target = msg.get("source_id") or "receiver-0"
-                frame = _encode_cast_message(self.source_id, reply_target, _CAST_NS_HEARTBEAT, {"type": "PONG"})
-                self.writer.write(frame)
+                try:
+                    reply_target = msg.get("source_id") or "receiver-0"
+                    frame = _encode_cast_message(self.source_id, reply_target, _CAST_NS_HEARTBEAT, {"type": "PONG"})
+                    self.writer.write(frame)
+                except Exception as exc:
+                    logger.debug(f"Google Cast PONG write failed for {self.name}: {exc}")
             return
 
         if ns == _CAST_NS_CONNECTION and msg_type == "CLOSE":
@@ -753,7 +757,12 @@ class GoogleCastClient:
                 if statuses:
                     st = statuses[0]
                     self.media_session_id = st.get("mediaSessionId", self.media_session_id)
-                    self.player_state = st.get("playerState", self.player_state)
+                    new_state = st.get("playerState", self.player_state)
+                    self.player_state = new_state
+                    if new_state == "IDLE":
+                        self.idle_reason = st.get("idleReason") or self.idle_reason
+                    else:
+                        self.idle_reason = None
                     if "currentTime" in st and st["currentTime"] is not None:
                         self.current_time = float(st["currentTime"])
                     media_obj = st.get("media") or {}
@@ -879,6 +888,7 @@ class GoogleCastClient:
                     pass
                 await self._close_socket()
                 self.player_state = "IDLE"
+                self.idle_reason = None
                 self.current_time = 0.0
                 self.duration = 0.0
                 self._last_status_ts = 0.0
@@ -930,6 +940,11 @@ class GoogleCastClient:
                         self._last_media_error = None
                         self._media_event.clear()
                         self.media_session_id = None
+                        self.player_state = "BUFFERING"
+                        self.idle_reason = None
+                        self.current_time = max(0.0, start_pos)
+                        self.duration = 0.0
+                        self._last_status_ts = time.time()
                         load_msg = {
                             "type": "LOAD",
                             "sessionId": self.session_id or "",
@@ -1073,6 +1088,7 @@ class GoogleCastClient:
                     "connected": self.is_connected,
                     "receiver_active": bool(self.transport_id),
                     "player_state": self.player_state,
+                    "idle_reason": self.idle_reason,
                     "is_playing": self.player_state in ("PLAYING", "BUFFERING"),
                     "position": round(pos, 2),
                     "duration": round(self.duration, 2),
@@ -1404,14 +1420,17 @@ class WaveConnectHub:
     ) -> WaveDeviceSession:
         async with self._lock:
             existing = self._sessions.get(device_id)
+            prev_code = existing.pair_code if existing else None
             if existing and existing.pair_code in self._code_index:
                 self._code_index.pop(existing.pair_code, None)
 
-            code = (
-                requested_code.strip()
-                if requested_code and requested_code.strip().isdigit() and requested_code.strip() not in self._code_index
-                else self._generate_pair_code()
-            )
+            if requested_code and requested_code.strip().isdigit() and requested_code.strip() not in self._code_index:
+                code = requested_code.strip()
+            elif prev_code and prev_code not in self._code_index:
+                code = prev_code
+            else:
+                code = self._generate_pair_code()
+
             session = WaveDeviceSession(
                 device_id=device_id,
                 name=(name or "Wave Device")[:48],
@@ -1420,6 +1439,11 @@ class WaveConnectHub:
                 room=room or "default",
                 pair_code=code,
                 websocket=websocket,
+                is_playing=existing.is_playing if existing else False,
+                current_track=existing.current_track if existing else None,
+                position=existing.position if existing else 0.0,
+                duration=existing.duration if existing else 0.0,
+                volume=existing.volume if existing else 80,
             )
             self._sessions[device_id] = session
             self._code_index[code] = device_id
@@ -1427,13 +1451,19 @@ class WaveConnectHub:
         await self.broadcast_room_devices(session.room, exclude_id=device_id)
         return session
 
-    async def unregister(self, device_id: str) -> None:
+    async def unregister(self, device_id: str, websocket: Optional[WebSocket] = None) -> None:
         room = None
         async with self._lock:
+            existing = self._sessions.get(device_id)
+            if not existing:
+                return
+            if websocket is not None and existing.websocket is not websocket:
+                return
             session = self._sessions.pop(device_id, None)
             if session:
                 room = session.room
-                self._code_index.pop(session.pair_code, None)
+                if self._code_index.get(session.pair_code) == device_id:
+                    self._code_index.pop(session.pair_code, None)
         if room:
             await self.broadcast_room_devices(room)
 
@@ -1483,12 +1513,20 @@ class WaveConnectHub:
         if "name" in state and state["name"]:
             sess.name = str(state["name"])[:48]
 
+        broadcast_msg: Dict[str, Any] = {
+            "type": "device_state",
+            "device": sess.to_lean_dict(),
+        }
+        if state.get("event"):
+            broadcast_msg["event"] = str(state["event"])[:64]
+        if state.get("finished_track_id"):
+            broadcast_msg["finished_track_id"] = str(state["finished_track_id"])[:128]
+        if isinstance(state.get("queue_index"), int):
+            broadcast_msg["queue_index"] = state["queue_index"]
+
         await self._broadcast_to_room(
             sess.room,
-            {
-                "type": "device_state",
-                "device": sess.to_lean_dict(),
-            },
+            broadcast_msg,
             exclude_id=device_id,
         )
 

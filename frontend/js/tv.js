@@ -40,6 +40,9 @@
         room: params.get('room') || 'default',
         ws: null,
         reconnectTimer: null,
+        pingTimer: null,
+        lastWsRxAt: 0,
+        pairCode: '',
         audio: new Audio(),
         ytPlayer: null,
         ytReady: false,
@@ -117,7 +120,7 @@
         return state.audio.duration || state.currentTrack?.duration || 0;
     }
 
-    function sendStateUpdate() {
+    function sendStateUpdate(extra = {}) {
         if (!state.ws || state.ws.readyState !== WebSocket.OPEN) return;
         state.ws.send(JSON.stringify({
             type: 'state_update',
@@ -128,6 +131,8 @@
                 position: getCurrentPosition(),
                 duration: getCurrentDuration(),
                 volume: state.volume,
+                queue_index: state.queueIndex,
+                ...extra,
             },
         }));
     }
@@ -300,6 +305,9 @@
                 updatePlayButtonUI();
                 sendStateUpdate();
             } catch (err) {
+                if (err && err.name === 'AbortError') {
+                    return;
+                }
                 if (err && err.name === 'NotAllowedError') {
                     els.enableBtn?.classList.remove('hidden');
                     state.isPlaying = false;
@@ -370,12 +378,14 @@
     }
 
     function handleEnded() {
+        const finishedId = state.currentTrack?.video_id || '';
         if (state.queueIndex + 1 < state.queue.length) {
             playQueueOffset(1);
+            sendStateUpdate({ event: 'track_changed', queue_index: state.queueIndex });
         } else {
             state.isPlaying = false;
             updatePlayButtonUI();
-            sendStateUpdate();
+            sendStateUpdate({ event: 'track_ended', finished_track_id: finishedId });
         }
     }
 
@@ -392,9 +402,12 @@
     });
     state.audio.addEventListener('ended', handleEnded);
     state.audio.addEventListener('error', () => {
+        if (!state.audio.getAttribute('src')) return;
         if (state.currentTrack && !state.useYT && !String(state.currentTrack.video_id).startsWith('ext_')) {
             state.useYT = true;
             ensureYT(state.currentTrack.video_id, 0);
+        } else if (state.currentTrack) {
+            handleEnded();
         }
     });
 
@@ -435,6 +448,21 @@
         }
     }
 
+    function startPingLoop() {
+        clearInterval(state.pingTimer);
+        state.lastWsRxAt = Date.now();
+        state.pingTimer = setInterval(() => {
+            if (!state.ws || state.ws.readyState !== WebSocket.OPEN) return;
+            if (Date.now() - state.lastWsRxAt > 55000) {
+                try { state.ws.close(); } catch (e) {}
+                return;
+            }
+            try {
+                state.ws.send(JSON.stringify({ type: 'ping' }));
+            } catch (e) {}
+        }, 20000);
+    }
+
     function connectWS() {
         const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
         const q = new URLSearchParams({
@@ -444,19 +472,28 @@
             role: 'receiver',
             room: state.room,
         });
+        if (state.pairCode) {
+            q.set('code', state.pairCode);
+        }
         const ws = new WebSocket(`${proto}//${window.location.host}/api/cast/ws?${q.toString()}`);
         state.ws = ws;
 
         ws.onopen = () => {
             if (els.connStatus) els.connStatus.textContent = 'Ready to cast';
             if (els.connDot) els.connDot.style.background = '#ff2e93';
+            startPingLoop();
         };
 
         ws.onmessage = (evt) => {
+            state.lastWsRxAt = Date.now();
             try {
                 const msg = JSON.parse(evt.data);
+                if (msg.type === 'pong') {
+                    return;
+                }
                 if (msg.type === 'registered' && msg.device) {
                     const code = msg.device.pair_code || '----';
+                    if (msg.device.pair_code) state.pairCode = msg.device.pair_code;
                     if (els.pairCode) els.pairCode.textContent = code;
                     if (els.idleCode) els.idleCode.textContent = code;
                     sendStateUpdate();
@@ -467,6 +504,8 @@
         };
 
         ws.onclose = () => {
+            clearInterval(state.pingTimer);
+            state.pingTimer = null;
             if (els.connStatus) els.connStatus.textContent = 'Reconnecting...';
             if (els.connDot) els.connDot.style.background = '#f59e0b';
             clearTimeout(state.reconnectTimer);

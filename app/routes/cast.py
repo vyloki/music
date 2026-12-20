@@ -262,4 +262,4 @@ async def cast_websocket(
     except Exception as e:
         logger.debug(f"Wave Connect WS closed for {resolved_id}: {e}")
     finally:
-        await connect_hub.unregister(resolved_id)
+        await connect_hub.unregister(resolved_id, websocket=websocket)

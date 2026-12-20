@@ -26,11 +26,14 @@ const PairManager = {
 
     _pendingScanCode: null,
     _applyingSync: false,
+    _applyingSyncDepth: 0,
     _syncApplyToken: 0,
     _lastSyncedTrackId: null,
     _prewarmedNextPairTrackId: null,
     _syncTarget: null,
     _lastUnbufferedSeekAt: 0,
+    _lastAutoResumeAt: 0,
+    _lastWsRxAt: 0,
     _serverPerfOffsetMs: null,
     _rttMs: null,
     _clockSamples: [],
@@ -913,6 +916,14 @@ const PairManager = {
 
         if (Player.activeEngine === 'audio') {
             const audio = Player.audio;
+            if (audio && audio.paused && !audio.seeking && !Player.isLoading && !Player._currentLoadingId) {
+                const nowMs = performance.now();
+                if (nowMs - this._lastAutoResumeAt > 1800) {
+                    this._lastAutoResumeAt = nowMs;
+                    this._setLocalPlayingState(true);
+                }
+                return;
+            }
             if (!audio || audio.paused || audio.seeking || audio.readyState < 2) {
                 return;
             }
@@ -1026,6 +1037,7 @@ const PairManager = {
             Player.activeEngine === 'audio' && Player.audio && !Player.audio.getAttribute('src')
         );
 
+        this._applyingSyncDepth += 1;
         this._applyingSync = true;
         try {
             if (needsTrackLoad) {
@@ -1086,7 +1098,8 @@ const PairManager = {
                 }
             }
         } finally {
-            this._applyingSync = false;
+            this._applyingSyncDepth = Math.max(0, this._applyingSyncDepth - 1);
+            this._applyingSync = this._applyingSyncDepth > 0;
         }
     },
 
@@ -1123,7 +1136,21 @@ const PairManager = {
                         Player.isPlaying = true;
                         Player.onPlayState(true);
                         this.onReceiverAudioPlaybackEvent();
-                    }).catch(() => {});
+                    }).catch((err) => {
+                        if (err && err.name === 'NotAllowedError') {
+                            Player.isPlaying = false;
+                            Player.onPlayState(false);
+                            return;
+                        }
+                        // Recover from transient AbortError / load race by re-triggering Player.play once
+                        if (this._syncTarget?.track && typeof Player.play === 'function') {
+                            const retryPos = this._getExpectedTargetPosition();
+                            Player.play(
+                                { ...this._syncTarget.track },
+                                { fromPairSync: true, startTime: retryPos, autoPlay: true }
+                            ).catch(() => {});
+                        }
+                    });
                 }
             } else if (!Player.audio.paused) {
                 this._resetReceiverPlaybackRate();
@@ -1685,6 +1712,7 @@ const PairManager = {
                     try { this.ws.send(JSON.stringify({ type: 'auth', token })); } catch (e) {}
                 }
                 this.wsConnected = true;
+                this._lastWsRxAt = Date.now();
                 if (this._reconnectTimer) {
                     clearTimeout(this._reconnectTimer);
                     this._reconnectTimer = null;
@@ -1693,6 +1721,7 @@ const PairManager = {
             };
 
             this.ws.onmessage = (event) => {
+                this._lastWsRxAt = Date.now();
                 try {
                     const msg = JSON.parse(event.data);
                     this._handleWsMessage(msg);
@@ -1742,6 +1771,10 @@ const PairManager = {
         this._calibrationTimers.push(setTimeout(() => this._sendClockPing(), 250));
         this._calibrationTimers.push(setTimeout(() => this._sendClockPing(), 650));
         this._pingTimer = setInterval(() => {
+            if (this.ws && this.ws.readyState === WebSocket.OPEN && this._lastWsRxAt > 0 && (Date.now() - this._lastWsRxAt) > 55000) {
+                try { this.ws.close(); } catch (e) {}
+                return;
+            }
             this._sendClockPing();
         }, 20000);
     },
