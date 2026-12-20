@@ -178,6 +178,7 @@ To ensure sub-100ms loading over 3G/4G networks, API endpoints must return stric
 - **MongoDB Collections**:
   - `cloud_tracks`: `user_id`, `object_key`, `bucket`, `sha256`, `filename`, `title`, `artist`, `content_type`, `size_bytes`, `created_at`.
   - `b2_track_cache`: `_id` (`video_id`), `object_key`, `bucket`, `content_type`, `size_bytes`, `title`, `artist`, `cached_at`, `last_accessed_at`.
+  - `b2_cache_jobs`: `_id` (`video_id`), `video_id`, `title`, `artist`, `status` (`pending` | `processing` | `failed`), `attempts`, `last_error`, `created_at`, `updated_at`. Persisted on every `enqueue_track_cache()` miss so external non-blocked workers (`scripts/b2_cache_worker.py`) can download/upload tracks even when Render's IP is blocked by YouTube.
 - **Routes (`app/routes/storage.py`)**:
   - `GET /api/storage/status?verify=false` — non-secret configuration status (optional live `head_bucket` check when `verify=true`).
   - `POST /api/storage/tracks` — authenticated multipart audio upload with SHA-256 deduplication. Returns track metadata + `deduplicated` flag + presigned HTTPS stream URL.

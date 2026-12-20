@@ -117,11 +117,16 @@ async def get_cache_stats(db) -> Dict[str, Any]:
     cap_bytes = _auto_cache_cap_bytes()
     total_bytes = cloud_bytes + cache_bytes
     cached_count = 0
+    pending_jobs = 0
     if db is not None:
         try:
             cached_count = int(await db.b2_track_cache.count_documents({}))
         except Exception:
             cached_count = 0
+        try:
+            pending_jobs = int(await db.b2_cache_jobs.count_documents({"status": "pending"}))
+        except Exception:
+            pending_jobs = 0
 
     async with _in_flight_lock:
         in_flight_count = len(_in_flight_ids)
@@ -137,6 +142,7 @@ async def get_cache_stats(db) -> Dict[str, Any]:
         "cap_gb": float(settings.b2_auto_cache_max_gb),
         "remaining_bytes": max(0, cap_bytes - total_bytes),
         "in_flight": in_flight_count,
+        "pending_jobs": pending_jobs,
         "recent_failures": _recent_failures,
         "last_failure_reason": _last_failure_reason,
         "last_failure_video_id": _last_failure_video_id,
@@ -399,6 +405,10 @@ async def _cache_single_track_task(db, video_id: str, title: str = "", artist: s
                 },
                 upsert=True,
             )
+            try:
+                await db.b2_cache_jobs.delete_one({"_id": video_id})
+            except Exception:
+                pass
             logger.info(f"Cached track {video_id} to B2 ({len(data) / (1024 * 1024):.2f} MB)")
     except (ClientError, BotoCoreError) as exc:
         logger.warning(f"B2 background upload failed for {video_id}: {type(exc).__name__}")
@@ -409,6 +419,32 @@ async def _cache_single_track_task(db, video_id: str, title: str = "", artist: s
     finally:
         async with _in_flight_lock:
             _in_flight_ids.discard(video_id)
+
+
+async def _enqueue_persistent_job(db, video_id: str, title: str = "", artist: str = "") -> None:
+    """Persist a pending B2 cache job in MongoDB so external non-blocked workers can fulfill it."""
+    if db is None:
+        return
+    now = datetime.now(timezone.utc)
+    try:
+        await db.b2_cache_jobs.update_one(
+            {"_id": video_id},
+            {
+                "$setOnInsert": {
+                    "video_id": video_id,
+                    "title": (title or "")[:200],
+                    "artist": (artist or "")[:200],
+                    "status": "pending",
+                    "attempts": 0,
+                    "last_error": None,
+                    "created_at": now,
+                    "updated_at": now,
+                }
+            },
+            upsert=True,
+        )
+    except Exception as exc:
+        logger.debug(f"Failed to persist b2_cache_job for {video_id}: {exc}")
 
 
 async def enqueue_track_cache(
@@ -432,6 +468,9 @@ async def enqueue_track_cache(
     existing = await db.b2_track_cache.find_one({"_id": vid}, {"_id": 1})
     if existing:
         return {"queued": False, "reason": "already_cached", "video_id": vid}
+
+    # Always persist job so external non-blocked worker can upload even if Render IP is blocked
+    await _enqueue_persistent_job(db, vid, title=title, artist=artist)
 
     async with _in_flight_lock:
         if vid in _in_flight_ids:
@@ -656,6 +695,10 @@ async def complete_cache_upload(
         },
         upsert=True,
     )
+    try:
+        await db.b2_cache_jobs.delete_one({"_id": vid})
+    except Exception:
+        pass
 
     expires_in = max(60, min(int(settings.b2_presign_ttl_seconds), 86400))
     stream_url = await asyncio.to_thread(_generate_presigned_get_url, key, expires_in)

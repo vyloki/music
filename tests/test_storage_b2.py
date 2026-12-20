@@ -113,10 +113,35 @@ class _FakeB2TrackCacheCollection:
         return _FakeAggCursor([{"_id": None, "total": total}] if total else [])
 
 
+class _FakeB2CacheJobsCollection:
+    def __init__(self):
+        self.docs = {}
+
+    async def update_one(self, query, update, upsert=False):
+        vid = query.get("_id")
+        doc = self.docs.get(vid)
+        if doc is None and upsert:
+            doc = {"_id": vid}
+            doc.update(update.get("$setOnInsert", {}))
+            self.docs[vid] = doc
+        elif doc is not None:
+            doc.update(update.get("$set", {}))
+
+    async def delete_one(self, query):
+        self.docs.pop(query.get("_id"), None)
+
+    async def count_documents(self, query):
+        status = query.get("status")
+        if status is None:
+            return len(self.docs)
+        return sum(1 for d in self.docs.values() if d.get("status") == status)
+
+
 class _FakeDB:
     def __init__(self):
         self.cloud_tracks = _FakeCloudTracksCollection()
         self.b2_track_cache = _FakeB2TrackCacheCollection()
+        self.b2_cache_jobs = _FakeB2CacheJobsCollection()
 
 
 def test_extract_b2_region():
@@ -486,3 +511,36 @@ def test_lyrics_auto_sync_no_blind_bumper_lag():
         lrc_dur=226.0,
         first_line_time=1.2,
     ) == 3.5
+
+
+def test_persistent_b2_cache_jobs_created_on_enqueue():
+    import asyncio
+    from app.services import b2_cache_service
+
+    fake_db = _FakeDB()
+    b2_cache_service._in_flight_ids.clear()
+
+    async def _noop_bg(*_args, **_kwargs):
+        return None
+
+    async def _run():
+        with patch.object(b2_cache_service, "is_b2_configured", return_value=True), \
+             patch.object(b2_cache_service.settings, "b2_auto_cache_enabled", True), \
+             patch.object(b2_cache_service, "run_background", side_effect=_noop_bg):
+            res = await b2_cache_service.enqueue_track_cache(
+                fake_db,
+                "raghukula01",
+                title="Raghukula Tilaka",
+                artist="Test Singer",
+            )
+            assert res["queued"] is True
+            assert "raghukula01" in fake_db.b2_cache_jobs.docs
+            assert fake_db.b2_cache_jobs.docs["raghukula01"]["status"] == "pending"
+
+            stats = await b2_cache_service.get_cache_stats(fake_db)
+            assert stats["pending_jobs"] == 1
+
+    try:
+        asyncio.run(_run())
+    finally:
+        b2_cache_service._in_flight_ids.clear()
