@@ -13,11 +13,13 @@ from botocore.exceptions import BotoCoreError, ClientError
 
 from app.database import get_db
 from app.services.b2_cache_service import (
+    complete_cache_upload,
     enqueue_batch_cache,
     enqueue_track_cache,
     get_cache_stats,
     get_cached_track_url,
     get_cached_track_urls_batch,
+    presign_cache_upload,
 )
 from app.services.storage_service import (
     StorageNotConfiguredError,
@@ -47,6 +49,22 @@ class CacheEnqueueRequest(BaseModel):
 
 class CacheResolveBatchRequest(BaseModel):
     video_ids: List[str] = Field(default_factory=list, max_length=50)
+
+
+class CachePresignUploadRequest(BaseModel):
+    video_id: str = Field(..., max_length=64)
+    ext: str = Field(default="m4a", max_length=10)
+    content_type: Optional[str] = Field(default=None, max_length=100)
+    expected_size_bytes: int = Field(default=0, ge=0)
+    title: str = Field(default="", max_length=200)
+    artist: str = Field(default="", max_length=200)
+
+
+class CacheCompleteUploadRequest(BaseModel):
+    video_id: str = Field(..., max_length=64)
+    object_key: str = Field(..., max_length=256)
+    title: str = Field(default="", max_length=200)
+    artist: str = Field(default="", max_length=200)
 
 
 @router.get("/status", summary="Check Backblaze B2 configuration status")
@@ -201,3 +219,63 @@ async def enqueue_cache_tracks(
     for vid in body.video_ids[:25]:
         combined.append({"video_id": validate_safe_id(vid, "video_id"), "title": "", "artist": ""})
     return await enqueue_batch_cache(db=db, items=combined, max_items=25)
+
+
+@router.post("/cache/presign-upload", summary="Get presigned B2 PUT URL for direct client cache upload")
+async def presign_cache_track_upload(
+    body: CachePresignUploadRequest,
+    current_user: dict = Depends(get_current_user),
+    db=Depends(get_db),
+):
+    """Issue a short-lived presigned Backblaze B2 PUT URL for a missing cache track."""
+    _ = current_user
+    safe_id = validate_safe_id(body.video_id, "video_id")
+    try:
+        return await presign_cache_upload(
+            db=db,
+            video_id=safe_id,
+            ext=body.ext,
+            content_type=body.content_type,
+            expected_size_bytes=body.expected_size_bytes,
+            title=body.title,
+            artist=body.artist,
+        )
+    except StorageNotConfiguredError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc))
+    except StorageValidationError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+    except (ClientError, BotoCoreError):
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Failed to generate Backblaze B2 upload URL.",
+        )
+
+
+@router.post("/cache/complete", summary="Finalize a client-uploaded track in Backblaze B2 cache")
+async def complete_cache_track_upload(
+    body: CacheCompleteUploadRequest,
+    current_user: dict = Depends(get_current_user),
+    db=Depends(get_db),
+):
+    """Verify a client-uploaded B2 cache object via head_object and register it in MongoDB."""
+    _ = current_user
+    safe_id = validate_safe_id(body.video_id, "video_id")
+    try:
+        return await complete_cache_upload(
+            db=db,
+            video_id=safe_id,
+            object_key=body.object_key,
+            title=body.title,
+            artist=body.artist,
+        )
+    except StorageNotConfiguredError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc))
+    except StorageValidationError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+    except StorageNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
+    except (ClientError, BotoCoreError):
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Failed to verify uploaded object in Backblaze B2.",
+        )

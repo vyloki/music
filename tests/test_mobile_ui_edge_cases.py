@@ -408,7 +408,7 @@ function createMobileEnv(sharedStorage, options = {}) {
         throw new Error(`Expected mobile loadTrackFromStart to skip premature audio.load(), got ${env1.elements['wave-native-audio'].loadCalls}`);
     }
 
-    // User taps Play -> Stage-1 retry fires at 2800ms and succeeds on native audio
+    // User taps Play -> Stage-1 retry fires at 6000ms and succeeds on native audio
     env1.Player.togglePlay();
     await new Promise(r => setTimeout(r, 80));
 
@@ -419,11 +419,11 @@ function createMobileEnv(sharedStorage, options = {}) {
     if (playCalls1.length < 2 || !playCalls1[1].includes('_r=')) {
         throw new Error(`Expected Stage-1 cache-busted _r= retry, got ${JSON.stringify(playCalls1)}`);
     }
-    if (!env1.timerDelays.includes(2800)) {
-        throw new Error(`Expected 2800ms mobile Stage-1 watchdog delay, got ${JSON.stringify(env1.timerDelays)}`);
+    if (!env1.timerDelays.includes(6000)) {
+        throw new Error(`Expected 6000ms mobile Stage-1 watchdog delay, got ${JSON.stringify(env1.timerDelays)}`);
     }
 
-    // Case 2: If both initial and Stage-1 retry stall on mobile, Stage-2 (3200ms) falls back to YTBridge automatically
+    // Case 2: If both initial and Stage-1 retry stall on mobile, Stage-2 (7500ms) falls back to YTBridge automatically
     const env2 = createMobileEnv({}, { stallAlways: true });
     let ytStartedId = null;
     env2.YTBridge.play = (id) => { ytStartedId = id; env2.YTBridge.active = true; };
@@ -434,8 +434,8 @@ function createMobileEnv(sharedStorage, options = {}) {
     if (env2.Player.activeEngine !== 'yt' || ytStartedId !== 'mobTrack001') {
         throw new Error(`Expected Stage-2 fallback to YTBridge for mobTrack001, got engine=${env2.Player.activeEngine}, yt=${ytStartedId}`);
     }
-    if (!env2.timerDelays.includes(2800) || !env2.timerDelays.includes(3200)) {
-        throw new Error(`Expected 2800ms Stage-1 and 3200ms Stage-2 delays, got ${JSON.stringify(env2.timerDelays)}`);
+    if (!env2.timerDelays.includes(6000) || !env2.timerDelays.includes(7500)) {
+        throw new Error(`Expected 6000ms Stage-1 and 7500ms Stage-2 delays, got ${JSON.stringify(env2.timerDelays)}`);
     }
 
     console.log(JSON.stringify({ ok: true }));

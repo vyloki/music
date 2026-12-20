@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, List, Optional
 
@@ -23,8 +24,13 @@ from app.config import settings
 from app.services.http_client import get_stream_client
 from app.services.storage_service import (
     ALLOWED_AUDIO_MIME_BY_EXT,
+    StorageNotConfiguredError,
+    StorageNotFoundError,
+    StorageValidationError,
     _generate_presigned_get_url,
+    _generate_presigned_put_url,
     _get_s3_client,
+    _head_object_metadata,
     is_b2_configured,
 )
 from app.services.youtube_service import get_stream_url
@@ -443,4 +449,190 @@ async def enqueue_batch_cache(
         "already_cached": skipped_cached,
         "in_flight": skipped_inflight,
         "skipped": skipped_other,
+    }
+
+
+def _is_valid_cache_object_key(video_id: str, object_key: str) -> bool:
+    """Strictly verify a client-supplied object key belongs to cache/tracks/{video_id}.{ext}."""
+    key = (object_key or "").strip()
+    pattern = rf"^cache/tracks/{re.escape(video_id)}\.[a-z0-9]{{2,5}}$"
+    return bool(re.match(pattern, key))
+
+
+async def presign_cache_upload(
+    db,
+    video_id: str,
+    ext: str = "m4a",
+    content_type: Optional[str] = None,
+    expected_size_bytes: int = 0,
+    title: str = "",
+    artist: str = "",
+) -> Dict[str, Any]:
+    """
+    Generate a short-lived presigned Backblaze B2 PUT URL so non-blocked clients
+    (e.g., iOS native extractor or external cache workers) can upload missing audio
+    tracks directly to B2 without streaming bytes through the Render server.
+    """
+    vid = (video_id or "").strip()
+    if not is_b2_configured():
+        raise StorageNotConfiguredError(
+            "Backblaze B2 is not configured. Set B2_ENDPOINT_URL, B2_BUCKET_NAME, "
+            "B2_KEY_ID, and B2_APPLICATION_KEY."
+        )
+    if not settings.b2_auto_cache_enabled:
+        return {"upload_required": False, "reason": "auto_cache_disabled", "video_id": vid}
+    if not is_cacheable_video_id(vid):
+        raise StorageValidationError("Track ID is not eligible for B2 caching.")
+    if db is None:
+        raise RuntimeError("Database is unavailable.")
+
+    size_int = int(expected_size_bytes or 0)
+    if size_int < 0:
+        raise StorageValidationError("expected_size_bytes cannot be negative.")
+    if size_int > _MAX_SINGLE_CACHE_BYTES:
+        raise StorageValidationError(
+            f"Track exceeds maximum cache size of {_MAX_SINGLE_CACHE_BYTES // (1024 * 1024)} MB."
+        )
+
+    existing = await db.b2_track_cache.find_one(
+        {"_id": vid},
+        {"_id": 1, "object_key": 1},
+    )
+    if existing and existing.get("object_key"):
+        return {
+            "upload_required": False,
+            "already_cached": True,
+            "reason": "already_cached",
+            "video_id": vid,
+            "object_key": existing["object_key"],
+        }
+
+    cloud_bytes, cache_bytes = await _get_total_b2_bytes(db)
+    cap_bytes = _auto_cache_cap_bytes()
+    if (cloud_bytes + cache_bytes + size_int) > cap_bytes:
+        return {
+            "upload_required": False,
+            "already_cached": False,
+            "reason": "cap_reached",
+            "video_id": vid,
+        }
+
+    dot_ext = _normalize_ext(ext)
+    canonical_mime = _mime_for_dot_ext(dot_ext)
+    provided_mime = (content_type or "").split(";")[0].strip().lower()
+    if provided_mime and provided_mime not in ("application/octet-stream", canonical_mime) and not provided_mime.startswith("audio/"):
+        raise StorageValidationError(f"Invalid content type '{provided_mime}' for cache upload.")
+
+    object_key = f"cache/tracks/{vid}{dot_ext}"
+    bucket = settings.b2_bucket_name.strip()
+    expires_in = max(60, min(int(settings.b2_presign_ttl_seconds), 300))
+
+    upload_url = await asyncio.to_thread(
+        _generate_presigned_put_url,
+        object_key,
+        canonical_mime,
+        expires_in,
+    )
+
+    return {
+        "upload_required": True,
+        "already_cached": False,
+        "video_id": vid,
+        "object_key": object_key,
+        "bucket": bucket,
+        "content_type": canonical_mime,
+        "method": "PUT",
+        "upload_url": upload_url,
+        "headers": {"Content-Type": canonical_mime},
+        "expires_in": expires_in,
+        "max_bytes": _MAX_SINGLE_CACHE_BYTES,
+        "title": (title or "")[:200],
+        "artist": (artist or "")[:200],
+    }
+
+
+async def complete_cache_upload(
+    db,
+    video_id: str,
+    object_key: str,
+    title: str = "",
+    artist: str = "",
+) -> Dict[str, Any]:
+    """
+    Verify a client-uploaded B2 cache object via head_object and atomically
+    register it in MongoDB `b2_track_cache`.
+    """
+    vid = (video_id or "").strip()
+    key = (object_key or "").strip()
+    if not is_b2_configured():
+        raise StorageNotConfiguredError(
+            "Backblaze B2 is not configured. Set B2_ENDPOINT_URL, B2_BUCKET_NAME, "
+            "B2_KEY_ID, and B2_APPLICATION_KEY."
+        )
+    if not settings.b2_auto_cache_enabled:
+        raise StorageValidationError("B2 auto-cache is disabled.")
+    if not is_cacheable_video_id(vid):
+        raise StorageValidationError("Track ID is not eligible for B2 caching.")
+    if not _is_valid_cache_object_key(vid, key):
+        raise StorageValidationError("Invalid object_key for cache track.")
+    if db is None:
+        raise RuntimeError("Database is unavailable.")
+
+    meta = await asyncio.to_thread(_head_object_metadata, key)
+    if not meta:
+        raise StorageNotFoundError("Uploaded object not found in Backblaze B2.")
+
+    size_bytes = int(meta.get("content_length") or 0)
+    if size_bytes <= 0:
+        raise StorageValidationError("Uploaded object is empty.")
+    if size_bytes > _MAX_SINGLE_CACHE_BYTES:
+        raise StorageValidationError(
+            f"Uploaded object exceeds maximum cache size of {_MAX_SINGLE_CACHE_BYTES // (1024 * 1024)} MB."
+        )
+
+    existing = await db.b2_track_cache.find_one({"_id": vid}, {"_id": 1, "object_key": 1, "size_bytes": 1, "content_type": 1})
+    if not existing:
+        cloud_bytes, cache_bytes = await _get_total_b2_bytes(db)
+        if (cloud_bytes + cache_bytes + size_bytes) > _auto_cache_cap_bytes():
+            logger.warning(f"B2 client cache finalize skipped for {vid}: would exceed safety cap.")
+            raise StorageValidationError("B2 cache safety cap reached.")
+
+    dot_ext = _normalize_ext(key.rsplit(".", 1)[-1] if "." in key else "m4a")
+    mime = meta.get("content_type") or ""
+    if not mime or mime == "application/octet-stream" or not mime.startswith("audio/"):
+        mime = _mime_for_dot_ext(dot_ext)
+
+    bucket = settings.b2_bucket_name.strip()
+    now = datetime.now(timezone.utc)
+    await db.b2_track_cache.update_one(
+        {"_id": vid},
+        {
+            "$setOnInsert": {
+                "object_key": key,
+                "bucket": bucket,
+                "content_type": mime,
+                "size_bytes": size_bytes,
+                "title": (title or "")[:200],
+                "artist": (artist or "")[:200],
+                "cached_at": now,
+                "last_accessed_at": now,
+                "source": "client_presigned",
+            }
+        },
+        upsert=True,
+    )
+
+    expires_in = max(60, min(int(settings.b2_presign_ttl_seconds), 86400))
+    stream_url = await asyncio.to_thread(_generate_presigned_get_url, key, expires_in)
+    logger.info(f"Registered client-uploaded B2 cache track {vid} ({size_bytes / (1024 * 1024):.2f} MB)")
+
+    return {
+        "cached": True,
+        "video_id": vid,
+        "object_key": key,
+        "content_type": mime,
+        "size_bytes": size_bytes,
+        "stream_url": stream_url,
+        "expires_in": expires_in,
+        "storage_provider": "backblaze_b2",
     }

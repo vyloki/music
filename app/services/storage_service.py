@@ -218,6 +218,38 @@ def _generate_presigned_get_url(object_key: str, expires_in: int) -> str:
     )
 
 
+def _generate_presigned_put_url(object_key: str, content_type: str, expires_in: int) -> str:
+    client = _get_s3_client()
+    return client.generate_presigned_url(
+        ClientMethod="put_object",
+        Params={
+            "Bucket": settings.b2_bucket_name.strip(),
+            "Key": object_key,
+            "ContentType": content_type,
+        },
+        ExpiresIn=expires_in,
+    )
+
+
+def _head_object_metadata(object_key: str) -> Optional[Dict[str, Any]]:
+    """Return authoritative S3/B2 object metadata or None if the object does not exist."""
+    client = _get_s3_client()
+    try:
+        meta = client.head_object(
+            Bucket=settings.b2_bucket_name.strip(),
+            Key=object_key,
+        )
+        return {
+            "content_length": int(meta.get("ContentLength") or 0),
+            "content_type": str(meta.get("ContentType") or "").split(";")[0].strip().lower(),
+        }
+    except ClientError as exc:
+        code = str((exc.response or {}).get("Error", {}).get("Code") or "")
+        if code in ("404", "NoSuchKey", "NotFound"):
+            return None
+        raise
+
+
 async def check_storage_health(verify: bool = False) -> Dict[str, Any]:
     """
     Return Backblaze B2 configuration status without leaking secrets.

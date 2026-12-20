@@ -331,3 +331,103 @@ def test_b2_cache_lookup_and_enqueue_dedup():
     finally:
         b2_cache_service._in_flight_ids.clear()
         app.dependency_overrides.clear()
+
+
+def test_presign_and_complete_client_cache_upload():
+    from app.services import b2_cache_service
+
+    fake_db = _FakeDB()
+    fake_db.b2_track_cache.docs["already1111"] = {
+        "_id": "already1111",
+        "object_key": "cache/tracks/already1111.m4a",
+        "bucket": "wave-test-bucket",
+        "content_type": "audio/mp4",
+        "size_bytes": 1200000,
+    }
+    fake_user = {"_id": ObjectId("507f1f77bcf86cd799439011"), "username": "tester"}
+    fake_s3 = MagicMock()
+    fake_s3.generate_presigned_url.side_effect = [
+        "https://s3.us-east-005.backblazeb2.com/wave-test-bucket/cache/tracks/newvid12345.m4a?sig=put",
+        "https://s3.us-east-005.backblazeb2.com/wave-test-bucket/cache/tracks/newvid12345.m4a?sig=get",
+    ]
+    fake_s3.head_object.return_value = {
+        "ContentLength": 2400000,
+        "ContentType": "audio/mp4",
+    }
+
+    app.dependency_overrides[get_db] = lambda: fake_db
+    client = TestClient(app)
+
+    try:
+        # Unauthenticated requests rejected
+        assert client.post("/api/storage/cache/presign-upload", json={"video_id": "newvid12345"}).status_code == 401
+        assert client.post(
+            "/api/storage/cache/complete",
+            json={"video_id": "newvid12345", "object_key": "cache/tracks/newvid12345.m4a"},
+        ).status_code == 401
+
+        app.dependency_overrides[get_current_user] = lambda: fake_user
+
+        with patch.object(storage_service.settings, "b2_endpoint_url", "https://s3.us-east-005.backblazeb2.com"), \
+             patch.object(storage_service.settings, "b2_bucket_name", "wave-test-bucket"), \
+             patch.object(storage_service.settings, "b2_key_id", "test-key-id"), \
+             patch.object(storage_service.settings, "b2_application_key", "test-app-key"), \
+             patch.object(storage_service, "_get_s3_client", return_value=fake_s3), \
+             patch.object(b2_cache_service, "_get_s3_client", return_value=fake_s3):
+
+            # Already cached skips upload
+            already = client.post("/api/storage/cache/presign-upload", json={"video_id": "already1111"})
+            assert already.status_code == 200
+            assert already.json()["upload_required"] is False
+            assert already.json()["already_cached"] is True
+
+            # Oversized track rejected
+            too_big = client.post(
+                "/api/storage/cache/presign-upload",
+                json={"video_id": "newvid12345", "expected_size_bytes": 30 * 1024 * 1024},
+            )
+            assert too_big.status_code == 400
+
+            # Happy path presign PUT URL
+            presign = client.post(
+                "/api/storage/cache/presign-upload",
+                json={
+                    "video_id": "newvid12345",
+                    "ext": "m4a",
+                    "expected_size_bytes": 2400000,
+                    "title": "Client Uploaded",
+                    "artist": "Wave Artist",
+                },
+            )
+            assert presign.status_code == 200
+            pbody = presign.json()
+            assert pbody["upload_required"] is True
+            assert pbody["object_key"] == "cache/tracks/newvid12345.m4a"
+            assert pbody["method"] == "PUT"
+            assert "sig=put" in pbody["upload_url"]
+
+            # Invalid object_key rejected (prevents overwriting user library / path traversal)
+            bad_key = client.post(
+                "/api/storage/cache/complete",
+                json={"video_id": "newvid12345", "object_key": "audio/other-user/secret.mp3"},
+            )
+            assert bad_key.status_code == 400
+
+            # Happy path complete registers doc in MongoDB and returns presigned GET URL
+            done = client.post(
+                "/api/storage/cache/complete",
+                json={
+                    "video_id": "newvid12345",
+                    "object_key": "cache/tracks/newvid12345.m4a",
+                    "title": "Client Uploaded",
+                    "artist": "Wave Artist",
+                },
+            )
+            assert done.status_code == 200
+            dbody = done.json()
+            assert dbody["cached"] is True
+            assert dbody["size_bytes"] == 2400000
+            assert "sig=get" in dbody["stream_url"]
+            assert fake_db.b2_track_cache.docs["newvid12345"]["source"] == "client_presigned"
+    finally:
+        app.dependency_overrides.clear()

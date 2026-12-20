@@ -2117,6 +2117,44 @@ const Player = {
         } catch (e) {}
     },
 
+    async uploadBlobToB2Cache(videoId, blob, { ext = 'm4a', title = '', artist = '' } = {}) {
+        if (!videoId || !blob || /^(am_|ext_|sub_|jf_|plex_)/.test(videoId)) return '';
+        if (typeof API === 'undefined' || typeof API.post !== 'function') return '';
+        const sizeBytes = Number(blob.size || 0);
+        if (sizeBytes <= 0 || sizeBytes > 25 * 1024 * 1024) return '';
+        try {
+            const presign = await API.post('/api/storage/cache/presign-upload', {
+                video_id: String(videoId).trim(),
+                ext: String(ext || 'm4a').replace(/^\./, '').toLowerCase(),
+                content_type: blob.type || undefined,
+                expected_size_bytes: sizeBytes,
+                title: String(title || '').slice(0, 200),
+                artist: String(artist || '').slice(0, 200),
+            });
+            if (!presign || !presign.upload_required || !presign.upload_url || !presign.object_key) {
+                return '';
+            }
+            const putRes = await fetch(presign.upload_url, {
+                method: presign.method || 'PUT',
+                headers: presign.headers || { 'Content-Type': presign.content_type || 'audio/mp4' },
+                body: blob,
+            });
+            if (!putRes.ok) return '';
+            const done = await API.post('/api/storage/cache/complete', {
+                video_id: String(videoId).trim(),
+                object_key: presign.object_key,
+                title: String(title || '').slice(0, 200),
+                artist: String(artist || '').slice(0, 200),
+            });
+            if (done && done.cached && done.stream_url) {
+                const ttlMs = Math.max(60, (Number(done.expires_in) || 3600) - 60) * 1000;
+                this._b2CacheUrls.set(videoId, { url: done.stream_url, expiresAt: Date.now() + ttlMs });
+                return done.stream_url;
+            }
+        } catch (e) {}
+        return '';
+    },
+
     async buildStreamUrl(track) {
         const syncUrl = this.buildStreamUrlSync(track);
         if (syncUrl) return syncUrl;
