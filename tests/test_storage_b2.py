@@ -431,3 +431,58 @@ def test_presign_and_complete_client_cache_upload():
             assert fake_db.b2_track_cache.docs["newvid12345"]["source"] == "client_presigned"
     finally:
         app.dependency_overrides.clear()
+
+
+def test_b2_cache_worker_failure_visibility_and_retry():
+    import asyncio
+    from unittest.mock import AsyncMock
+    from app.services import b2_cache_service
+
+    fake_db = _FakeDB()
+    b2_cache_service._in_flight_ids.clear()
+    b2_cache_service._recent_failures = 0
+    b2_cache_service._last_failure_reason = None
+    b2_cache_service._last_failure_video_id = None
+
+    async def _run():
+        mock_get_stream = AsyncMock(return_value=None)
+        with patch.object(b2_cache_service, "is_b2_configured", return_value=True), \
+             patch.object(b2_cache_service.settings, "b2_auto_cache_enabled", True), \
+             patch.object(b2_cache_service, "get_stream_url", mock_get_stream), \
+             patch.object(b2_cache_service, "_get_total_b2_bytes", AsyncMock(return_value=(0, 0))):
+            b2_cache_service._in_flight_ids.add("failvid001")
+            await b2_cache_service._cache_single_track_task(fake_db, "failvid001", "New Song", "Artist")
+
+            # Must retry once with prefer_alternate=True
+            assert mock_get_stream.await_count == 2
+            assert mock_get_stream.await_args_list[0].kwargs.get("prefer_alternate") is False
+            assert mock_get_stream.await_args_list[1].kwargs.get("prefer_alternate") is True
+            assert "failvid001" not in b2_cache_service._in_flight_ids
+
+            stats = await b2_cache_service.get_cache_stats(fake_db)
+            assert stats["recent_failures"] >= 1
+            assert stats["last_failure_reason"] == "stream_unavailable"
+            assert stats["last_failure_video_id"] == "failvid001"
+
+    asyncio.run(_run())
+
+
+def test_lyrics_auto_sync_no_blind_bumper_lag():
+    from app.services.lyrics_service import calculate_auto_sync_offset
+
+    # When video duration is <= studio duration (delta <= 0) and lyrics don't start < 3s,
+    # NO blind bumper lag should be added
+    assert calculate_auto_sync_offset(
+        channel="Aditya Music",
+        video_dur=226.0,
+        lrc_dur=226.0,
+        first_line_time=5.0,
+    ) == 0.0
+
+    # Early overlap (< 3s) still compensates for known channel bumper
+    assert calculate_auto_sync_offset(
+        channel="Aditya Music",
+        video_dur=226.0,
+        lrc_dur=226.0,
+        first_line_time=1.2,
+    ) == 3.5

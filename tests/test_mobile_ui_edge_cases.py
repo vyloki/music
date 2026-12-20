@@ -429,7 +429,7 @@ function createMobileEnv(sharedStorage, options = {}) {
     env2.YTBridge.play = (id) => { ytStartedId = id; env2.YTBridge.active = true; };
     env2.triggerDomReady();
     env2.Player.play(track1);
-    await new Promise(r => setTimeout(r, 120));
+    await new Promise(r => setTimeout(r, 200));
 
     if (env2.Player.activeEngine !== 'yt' || ytStartedId !== 'mobTrack001') {
         throw new Error(`Expected Stage-2 fallback to YTBridge for mobTrack001, got engine=${env2.Player.activeEngine}, yt=${ytStartedId}`);

@@ -399,10 +399,10 @@ def calculate_auto_sync_offset(
             return delta
 
     # 2. Known Channel Bumper Profiles
-    # These channels prepend an animated logo / audio fanfare before every single song upload
+    # These channels prepend an animated logo / audio fanfare before video uploads
     for ch_key, bumper_time in CHANNEL_BUMPER_PROFILES.items():
         if ch_key in text:
-            # If the lyrics start very early (< 3.0s), they definitely overlap with the logo ad
+            # If the lyrics start very early (< 3.0s), they overlap with the logo ad
             if first_line_time < 3.0:
                 logger.info(f"⏱️ Auto-Sync: Detected early lyric overlap with {ch_key.title()} bumper ad ({bumper_time}s offset applied)")
                 return bumper_time
@@ -410,8 +410,8 @@ def calculate_auto_sync_offset(
                 chosen = max(bumper_time, min(delta, 10.0))
                 logger.info(f"⏱️ Auto-Sync: Applied {chosen}s bumper offset for {ch_key.title()}")
                 return chosen
-            logger.info(f"⏱️ Auto-Sync: Applied default {bumper_time}s bumper offset for {ch_key.title()}")
-            return bumper_time
+            # Do not blindly shift lyrics forward when video duration matches studio track
+            return 0.0
 
     return 0.0
 

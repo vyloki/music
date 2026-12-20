@@ -527,9 +527,9 @@ const Lyrics = {
                 }
                 this.renderSynced();
 
-                // Initial sync to current playback position
-                const curTime = (Player?.activeEngine === 'yt' && Player.YTBridge?.player?.getCurrentTime)
-                    ? Player.YTBridge.player.getCurrentTime()
+                // Initial sync to current playback position (works across audio, native, and YTBridge)
+                const curTime = (typeof Player?.getEffectiveTime === 'function')
+                    ? Player.getEffectiveTime()
                     : (Player?.audio?.currentTime || 0);
                 this.syncToTime(curTime);
             } else if (res && res.plain) {
@@ -574,8 +574,8 @@ const Lyrics = {
 
     adjustOffset(delta) {
         this.syncOffset = Math.round((this.syncOffset + delta) * 10) / 10;
-        const curTime = (Player?.activeEngine === 'yt' && Player.YTBridge?.player?.getCurrentTime)
-            ? Player.YTBridge.player.getCurrentTime()
+        const curTime = (typeof Player?.getEffectiveTime === 'function')
+            ? Player.getEffectiveTime()
             : (Player?.audio?.currentTime || 0);
         this.syncToTime(curTime);
         if (typeof showToast === 'function') {
@@ -585,8 +585,8 @@ const Lyrics = {
     },
     resetOffset() {
         this.syncOffset = 0.0;
-        const curTime = (Player?.activeEngine === 'yt' && Player.YTBridge?.player?.getCurrentTime)
-            ? Player.YTBridge.player.getCurrentTime()
+        const curTime = (typeof Player?.getEffectiveTime === 'function')
+            ? Player.getEffectiveTime()
             : (Player?.audio?.currentTime || 0);
         this.syncToTime(curTime);
         if (typeof showToast === 'function') {

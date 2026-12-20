@@ -194,8 +194,9 @@ To ensure sub-100ms loading over 3G/4G networks, API endpoints must return stric
   - **Cache hit (replays / pre-cached queue):** `buildStreamUrlSync()` returns the cached presigned B2 URL from `_b2CacheUrls` in 0 ms.
   - **Proxy-degraded protection (cloud hosts like Render):** B2 streams **always** bypass `_fastRouteToYT()` so mobile lock-screen / background playback uses native HTML5 `<audio>` instead of the hidden `YTBridge` iframe. When `_isProxyDegraded()` is true and a track isn't in `_b2CacheUrls` yet, `play()` resolves B2 first before falling back to `YTBridge`.
   - **Cache miss (first play):** streams live from `/api/stream/{video_id}` immediately and triggers non-blocking `GET /api/storage/cache/{video_id}?enqueue=true` to cache in B2 in the background.
-  - **Queue pre-cache:** `prewarmStreams()` triggers `POST /api/storage/cache/enqueue` and batch-warms `_b2CacheUrls` via `POST /api/storage/cache/resolve`.
+  - **Queue pre-cache:** `prewarmStreams()` always runs `POST /api/storage/cache/enqueue` (sending `title`/`artist` with 5-min retry TTL via `_enqueuedB2Ids`) and batch-warms `_b2CacheUrls` via `POST /api/storage/cache/resolve`, even when `_isProxyDegraded()` or `_hasNativePlayer()` is active. `addToQueue()` also triggers `prewarmStreams([track])`.
   - **Direct client B2 upload helper:** `uploadBlobToB2Cache()` orchestrates `presign-upload` → direct B2 `PUT` → `complete`, then caches the returned presigned `GET` URL in `_b2CacheUrls`.
+  - **Failure visibility & bounded streaming:** `b2_cache_service` streams downloads via `client.stream()` (aborting >25 MB without RAM spikes), retries once with `prefer_alternate=True`, logs failures at `WARNING`, and surfaces `recent_failures`, `last_failure_reason`, and `last_failure_video_id` in `GET /api/storage/cache-stats`.
   - **Error/stall recovery:** `_handleAudioPlaybackFailed()` checks B2 and resumes at `currentTime` if the live YouTube stream fails and a B2 copy is available, before falling back to `YTBridge`.
 
 ---

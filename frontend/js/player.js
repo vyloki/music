@@ -2035,6 +2035,7 @@ const Player = {
     },
 
     _b2CacheUrls: new Map(),
+    _enqueuedB2Ids: new Map(),
 
     _getCachedB2UrlSync(videoId) {
         if (!videoId || !this._b2CacheUrls) return '';
@@ -2060,7 +2061,7 @@ const Player = {
             if (artist) params.set('artist', String(artist).slice(0, 200));
             const qs = params.toString();
             const controller = new AbortController();
-            const timer = setTimeout(() => controller.abort(), 900);
+            const timer = setTimeout(() => controller.abort(), 2500);
             const res = await fetch(`${apiBase}/api/storage/cache/${encodeURIComponent(videoId)}${qs ? `?${qs}` : ''}`, {
                 signal: controller.signal,
             });
@@ -2991,28 +2992,74 @@ const Player = {
 
     prewarmStreams(tracksOrIds) {
         if (!Array.isArray(tracksOrIds) || tracksOrIds.length === 0) return;
-        if (!this._hasNativePlayer() && (this._isProxyDegraded() || typeof API === 'undefined')) return;
+        if (typeof API === 'undefined') return;
         const ids = [];
+        const b2Items = [];
+        const b2IdsToWarm = [];
+        const now = Date.now();
+        const B2_ENQUEUE_RETRY_MS = 5 * 60 * 1000;
+
         for (const item of tracksOrIds) {
             if (!item) continue;
             if (typeof item === 'object' && item.isLocal) continue;
             const rawId = typeof item === 'string' ? item : (item.video_id || item.id);
             if (!rawId || typeof rawId !== 'string') continue;
             if (/^(am_|ext_|sub_|jf_|plex_)/.test(rawId)) continue;
+
+            // Always allow B2 URL warming for uncached tracks (independent of proxy degradation / native player)
+            if (!this._getCachedB2UrlSync(rawId) && b2IdsToWarm.length < 15) {
+                b2IdsToWarm.push(rawId);
+            }
+            const lastEnqueuedAt = this._enqueuedB2Ids ? (this._enqueuedB2Ids.get(rawId) || 0) : 0;
+            if (!this._getCachedB2UrlSync(rawId) && (now - lastEnqueuedAt > B2_ENQUEUE_RETRY_MS) && b2Items.length < 10) {
+                b2Items.push({
+                    video_id: rawId,
+                    title: typeof item === 'object' ? String(item.title || item.track_name || '').slice(0, 200) : '',
+                    artist: typeof item === 'object' ? String(item.artist || '').slice(0, 200) : '',
+                });
+                if (this._enqueuedB2Ids) {
+                    this._enqueuedB2Ids.set(rawId, now);
+                    if (this._enqueuedB2Ids.size > 250) {
+                        const first = this._enqueuedB2Ids.keys().next().value;
+                        this._enqueuedB2Ids.delete(first);
+                    }
+                }
+            }
+
             if (this._prewarmedStreamIds.has(rawId)) continue;
             this._prewarmedStreamIds.add(rawId);
             if (this._prewarmedStreamIds.size > 200) {
                 const first = this._prewarmedStreamIds.values().next().value;
                 this._prewarmedStreamIds.delete(first);
             }
-            ids.push(rawId);
-            if (ids.length >= 5) break;
+            if (ids.length < 5) {
+                ids.push(rawId);
+            }
         }
+
+        // Always warm & enqueue B2 cache regardless of proxy degradation or native iOS player
+        if (b2IdsToWarm.length > 0) {
+            this.warmB2Urls(b2IdsToWarm).catch(() => {});
+        }
+        if (b2Items.length > 0) {
+            API.post('/api/storage/cache/enqueue', {
+                items: b2Items,
+            }).catch(() => {
+                // Allow retry on next prewarm if enqueue failed over mobile network
+                if (this._enqueuedB2Ids) {
+                    for (const it of b2Items) {
+                        this._enqueuedB2Ids.delete(it.video_id);
+                    }
+                }
+            });
+        }
+
         if (ids.length === 0) return;
         if (this._hasNativePlayer()) {
             window.WaveNativePlayer.prewarm(ids);
             return;
         }
+        if (this._isProxyDegraded()) return;
         API.post('/api/stream/prewarm', {
             video_ids: ids,
             codec: this.getPreferredStreamCodec(),
@@ -3021,12 +3068,6 @@ const Player = {
                 this._recordProxyFailure(true);
             }
         }).catch(() => {});
-
-        // Pre-cache upcoming queue tracks in Backblaze B2 and batch-warm local B2 presigned URL map
-        API.post('/api/storage/cache/enqueue', {
-            video_ids: ids,
-        }).catch(() => {});
-        this.warmB2Urls(ids).catch(() => {});
     },
 
     unlockAudioFromUserGesture() {
@@ -4064,6 +4105,9 @@ const Player = {
         track.isAutoPlaySuggested = false;
         this.queue.splice(insertIndex, 0, track);
         this.renderQueue();
+        if (track && !track.isLocal) {
+            this.prewarmStreams([track]);
+        }
         if (this.currentTrack) {
             this.savePlaybackState();
         }

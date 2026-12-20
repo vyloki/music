@@ -45,6 +45,16 @@ _SKIP_ID_PREFIXES = ("am_", "ext_", "sub_", "jf_", "plex_")
 
 _in_flight_ids: set[str] = set()
 _in_flight_lock = asyncio.Lock()
+_recent_failures = 0
+_last_failure_reason: Optional[str] = None
+_last_failure_video_id: Optional[str] = None
+
+
+def _record_cache_failure(video_id: str, reason: str) -> None:
+    global _recent_failures, _last_failure_reason, _last_failure_video_id
+    _recent_failures += 1
+    _last_failure_reason = reason
+    _last_failure_video_id = video_id
 
 
 def _normalize_ext(raw_ext: Optional[str]) -> str:
@@ -127,6 +137,9 @@ async def get_cache_stats(db) -> Dict[str, Any]:
         "cap_gb": float(settings.b2_auto_cache_max_gb),
         "remaining_bytes": max(0, cap_bytes - total_bytes),
         "in_flight": in_flight_count,
+        "recent_failures": _recent_failures,
+        "last_failure_reason": _last_failure_reason,
+        "last_failure_video_id": _last_failure_video_id,
     }
 
 
@@ -225,14 +238,16 @@ async def get_cached_track_urls_batch(db, video_ids: Iterable[str]) -> Dict[str,
     return await asyncio.to_thread(_sign_all)
 
 
-async def _download_audio_bytes(video_id: str) -> Optional[tuple[bytes, str, str]]:
+async def _download_audio_bytes(video_id: str, prefer_alternate: bool = False) -> Optional[tuple[bytes, str, str]]:
     """
     Resolve stream URL via existing YouTube service and download bytes using
-    bounded HTTP Range chunks (1 MB each). This bypasses YouTube's real-time
-    CDN throttling (turning ~106s downloads into ~2s downloads) and avoids 403s.
+    bounded streaming HTTP Range chunks (1 MB each). This bypasses YouTube's real-time
+    CDN throttling, prevents RAM over-buffering on HTTP 200, and avoids 403s.
     """
-    stream_info = await get_stream_url(video_id, codec="auto")
+    stream_info = await get_stream_url(video_id, codec="auto", prefer_alternate=prefer_alternate)
     if not stream_info or not stream_info.get("url"):
+        logger.warning(f"B2 cache download skipped for {video_id}: stream URL unavailable (prefer_alternate={prefer_alternate})")
+        _record_cache_failure(video_id, "stream_unavailable")
         return None
 
     url = stream_info["url"]
@@ -254,6 +269,7 @@ async def _download_audio_bytes(video_id: str) -> Optional[tuple[bytes, str, str
 
     if total_size and total_size > _MAX_SINGLE_CACHE_BYTES:
         logger.info(f"Skipping B2 cache for {video_id}: exceeds 25 MB limit ({total_size} bytes)")
+        _record_cache_failure(video_id, "exceeds_25mb")
         return None
 
     buf = bytearray()
@@ -267,42 +283,54 @@ async def _download_audio_bytes(video_id: str) -> Optional[tuple[bytes, str, str
         headers = dict(base_headers)
         headers["Range"] = f"bytes={offset}-{end}"
 
-        resp = await client.get(url, headers=headers, timeout=25.0)
-        if resp.status_code not in (200, 206):
-            logger.debug(f"B2 cache download HTTP {resp.status_code} for {video_id} at offset {offset}")
-            if offset == 0:
-                return None
-            break
-
-        chunk = resp.content
-        if not chunk:
-            break
-
-        if len(buf) + len(chunk) > _MAX_SINGLE_CACHE_BYTES:
-            logger.info(f"Aborting B2 cache for {video_id}: stream exceeded 25 MB")
-            return None
-
-        buf.extend(chunk)
-        offset += len(chunk)
-
-        # Parse authoritative total size from Content-Range: bytes start-end/total
-        cr = resp.headers.get("content-range", "")
-        if "/" in cr:
-            total_part = cr.rsplit("/", 1)[-1].strip()
-            if total_part.isdigit():
-                total_size = int(total_part)
-                if total_size > _MAX_SINGLE_CACHE_BYTES:
-                    logger.info(f"Skipping B2 cache for {video_id}: total {total_size} > 25 MB")
+        async with client.stream("GET", url, headers=headers, timeout=25.0) as resp:
+            if resp.status_code not in (200, 206):
+                logger.warning(
+                    f"B2 cache download HTTP {resp.status_code} for {video_id} "
+                    f"at offset {offset} (prefer_alternate={prefer_alternate})"
+                )
+                if offset == 0:
+                    _record_cache_failure(video_id, f"http_{resp.status_code}")
                     return None
+                break
 
-        if resp.status_code == 200:
-            break
-        if total_size is not None and offset >= total_size:
-            break
-        if len(chunk) < (end - (offset - len(chunk)) + 1):
-            break
+            # Parse authoritative total size from Content-Range: bytes start-end/total
+            cr = resp.headers.get("content-range", "")
+            if "/" in cr:
+                total_part = cr.rsplit("/", 1)[-1].strip()
+                if total_part.isdigit():
+                    total_size = int(total_part)
+                    if total_size > _MAX_SINGLE_CACHE_BYTES:
+                        logger.info(f"Skipping B2 cache for {video_id}: total {total_size} > 25 MB")
+                        _record_cache_failure(video_id, "exceeds_25mb")
+                        return None
+
+            chunk_bytes = 0
+            async for part in resp.aiter_bytes(chunk_size=65536):
+                if not part:
+                    continue
+                if len(buf) + len(part) > _MAX_SINGLE_CACHE_BYTES:
+                    logger.warning(f"Aborting B2 cache for {video_id}: stream exceeded 25 MB")
+                    _record_cache_failure(video_id, "exceeds_25mb")
+                    return None
+                buf.extend(part)
+                chunk_bytes += len(part)
+
+            if chunk_bytes == 0:
+                break
+
+            expected_len = end - offset + 1
+            offset += chunk_bytes
+
+            if resp.status_code == 200:
+                break
+            if total_size is not None and offset >= total_size:
+                break
+            if chunk_bytes < expected_len:
+                break
 
     if not buf:
+        _record_cache_failure(video_id, "empty_body")
         return None
     return bytes(buf), dot_ext, mime
 
@@ -323,15 +351,20 @@ async def _cache_single_track_task(db, video_id: str, title: str = "", artist: s
             cloud_bytes, cache_bytes = await _get_total_b2_bytes(db)
             if (cloud_bytes + cache_bytes) >= _auto_cache_cap_bytes():
                 logger.warning("B2 auto-cache skipped: reached configured free-tier safety cap.")
+                _record_cache_failure(video_id, "cap_reached")
                 return
 
-            downloaded = await _download_audio_bytes(video_id)
+            downloaded = await _download_audio_bytes(video_id, prefer_alternate=False)
+            if not downloaded:
+                # Single retry with alternate extractor profile on transient 403 / empty extraction
+                downloaded = await _download_audio_bytes(video_id, prefer_alternate=True)
             if not downloaded:
                 return
             data, dot_ext, mime = downloaded
 
             if (cloud_bytes + cache_bytes + len(data)) > _auto_cache_cap_bytes():
                 logger.warning(f"B2 auto-cache skipped for {video_id}: would exceed safety cap.")
+                _record_cache_failure(video_id, "cap_reached")
                 return
 
             bucket = settings.b2_bucket_name.strip()
@@ -369,8 +402,10 @@ async def _cache_single_track_task(db, video_id: str, title: str = "", artist: s
             logger.info(f"Cached track {video_id} to B2 ({len(data) / (1024 * 1024):.2f} MB)")
     except (ClientError, BotoCoreError) as exc:
         logger.warning(f"B2 background upload failed for {video_id}: {type(exc).__name__}")
+        _record_cache_failure(video_id, f"b2_error:{type(exc).__name__}")
     except Exception as exc:
-        logger.debug(f"B2 background cache error for {video_id}: {exc}")
+        logger.warning(f"B2 background cache error for {video_id}: {type(exc).__name__}: {exc}")
+        _record_cache_failure(video_id, f"error:{type(exc).__name__}")
     finally:
         async with _in_flight_lock:
             _in_flight_ids.discard(video_id)
