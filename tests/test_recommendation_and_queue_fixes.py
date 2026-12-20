@@ -477,5 +477,89 @@ Player.play = async (track) => { Player.currentTrack = track; };
         self.assertIn('"ok":true', proc.stdout.strip())
 
 
+class TestMadeForYouAntiClone(unittest.IsolatedAsyncioTestCase):
+    """Ensure Made For You never duplicates Trending Hits or poisons the 12-hour cache."""
+
+    def test_extract_primary_artist(self):
+        from app.services.recommendation_service import _extract_primary_artist
+        self.assertEqual(_extract_primary_artist("Anirudh Ravichander, Tippu & Jonita"), "Anirudh Ravichander")
+        self.assertEqual(_extract_primary_artist("Sai Abhyankkar feat. Sai Smriti"), "Sai Abhyankkar")
+        self.assertEqual(_extract_primary_artist("Unknown Artist"), "")
+        self.assertEqual(_extract_primary_artist("Wave Music"), "")
+
+    def test_is_complete_home_feed_rejects_trending_clone(self):
+        from app.services.recommendation_service import _is_complete_home_feed, _is_duplicate_of_trending
+        trending = [{"id": f"tr_{i}", "title": f"Trend {i}", "subtitle": "Hit"} for i in range(10)]
+        distinct = [{"id": f"fy_{i}", "title": f"For You {i}", "subtitle": "Mix"} for i in range(8)]
+        base_feed = {
+            "mood_mix": distinct,
+            "trending": trending,
+            "telugu": distinct,
+            "hindi": distinct,
+            "english": distinct,
+            "lofi": distinct,
+        }
+        cloned = {**base_feed, "for_you": trending[:6]}
+        self.assertTrue(_is_duplicate_of_trending(trending[:6], trending))
+        self.assertFalse(_is_complete_home_feed(cloned))
+
+        valid = {**base_feed, "for_you": distinct}
+        self.assertFalse(_is_duplicate_of_trending(distinct, trending))
+        self.assertTrue(_is_complete_home_feed(valid))
+
+    async def test_personalized_feed_never_copies_trending_head_on_empty_search(self):
+        from unittest.mock import AsyncMock, patch
+        import app.services.recommendation_service as rec_svc
+
+        def _make_track(vid, title, artist="Sid Sriram", lang="Telugu"):
+            return {
+                "video_id": vid,
+                "id": vid,
+                "title": title,
+                "artist": artist,
+                "channel": f"{artist} - Topic",
+                "duration": 210,
+                "language": lang,
+                "is_official": True,
+                "thumbnail": "https://example.com/art.jpg",
+            }
+
+        trending_pool = [_make_track(f"tr{i}", f"Trend {i}", "Various", "Hindi") for i in range(10)]
+        telugu_pool = [_make_track(f"te{i}", f"Telugu Hit {i}", "Sid Sriram", "Telugu") for i in range(10)]
+        lofi_pool = [_make_track(f"lf{i}", f"Chill {i}", "Arijit Singh", "Hindi") for i in range(8)]
+
+        async def _fake_trending(category="trending", limit=15):
+            if category == "trending":
+                return trending_pool[:limit]
+            if category == "telugu":
+                return telugu_pool[:limit]
+            if category == "lofi":
+                return lofi_pool[:limit]
+            return [_make_track(f"{category}{i}", f"{category} {i}", "Artist", category.title()) for i in range(6)]
+
+        rec_svc.home_feed_cache.clear()
+        with patch.object(rec_svc, "search_youtube", new=AsyncMock(return_value=[])), \
+             patch.object(rec_svc, "get_trending_tracks", new=AsyncMock(side_effect=_fake_trending)), \
+             patch.object(rec_svc.database, "db", None):
+            feed = await rec_svc.get_personalized_home_feed(user_id="test_user_clone_guard", hour=22)
+
+        fy_ids = [t["id"] for t in feed.get("for_you", [])]
+        tr_head_ids = {t["id"] for t in feed.get("trending", [])[:6]}
+        self.assertGreaterEqual(len(fy_ids), 6, "Made For You should be filled with distinct tracks")
+        self.assertFalse(set(fy_ids) & tr_head_ids, f"Made For You overlapped Trending[:6]: {fy_ids}")
+        self.assertFalse(rec_svc._is_duplicate_of_trending(feed.get("for_you"), feed.get("trending")))
+
+    def test_home_feed_uses_v3_cache_key_and_history_persists_inline(self):
+        rec_src = (ROOT_DIR / "app" / "services" / "recommendation_service.py").read_text(encoding="utf-8")
+        hist_src = (ROOT_DIR / "app" / "routes" / "history.py").read_text(encoding="utf-8")
+        app_js = (ROOT_DIR / "frontend" / "js" / "app.js").read_text(encoding="utf-8")
+        self.assertIn("feed_doc_v3_", rec_src)
+        self.assertNotIn("feed_doc_v2_", rec_src)
+        self.assertIn("await _record_history(db, user_id, data)", hist_src)
+        self.assertNotIn("logger.debug(f\"History background record error", hist_src)
+        self.assertIn("pendingOptimistic", app_js)
+        self.assertIn("_optimistic: true", app_js)
+
+
 if __name__ == "__main__":
     unittest.main()

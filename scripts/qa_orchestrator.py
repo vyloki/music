@@ -239,7 +239,9 @@ class QAOrchestrator:
             str(VENV_PYTHON), "-m", "unittest",
             "tests/test_senior_qa_adversarial.py",
             "tests/test_official_music_filter.py",
-            "tests/test_lyrics_auto_sync.py"
+            "tests/test_lyrics_auto_sync.py",
+            "tests/test_recommendation_and_queue_fixes.py",
+            "tests/test_history_cross_device_sync.py",
         ]
         res = subprocess.run(cmd, cwd=str(ROOT_DIR), capture_output=True, text=True)
 

@@ -1058,6 +1058,7 @@ function addRecentlyPlayedOptimistic(track) {
         language: (meta?.language) || track.language || '',
         subtitle: (meta?.subtitle) || track.subtitle || '',
         played_at: new Date().toISOString(),
+        _optimistic: true,
     };
 
     const existing = (homeRecentlyPlayedCache && homeRecentlyPlayedCacheScope === scope)
@@ -1132,7 +1133,7 @@ async function loadHomeRecentlyPlayed(forceRefresh = false) {
                     return;
                 }
                 if (data && Array.isArray(data.history)) {
-                    tracks = data.history.map(h => {
+                    const serverTracks = data.history.map(h => {
                         const cleanArt = getProfessionalTrackArtwork(h);
                         return {
                             video_id: h.video_id,
@@ -1148,6 +1149,15 @@ async function loadHomeRecentlyPlayed(forceRefresh = false) {
                             played_at: h.played_at || '',
                         };
                     });
+                    // Preserve any brand-new optimistic local plays (< 5 min old) not yet visible in the server response
+                    const serverIds = new Set(serverTracks.map(t => t.video_id));
+                    const cutoffMs = Date.now() - 5 * 60 * 1000;
+                    const pendingOptimistic = (Array.isArray(tracks) ? tracks : []).filter(t => {
+                        if (!t || !t.video_id || serverIds.has(t.video_id) || !t._optimistic) return false;
+                        const ts = Date.parse(t.played_at || '');
+                        return Number.isFinite(ts) && ts >= cutoffMs;
+                    });
+                    tracks = [...pendingOptimistic, ...serverTracks].slice(0, 30);
                     writeStoredRecentlyPlayed(tracks, scope);
                 }
             } catch (e) {

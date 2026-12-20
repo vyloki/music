@@ -47,9 +47,9 @@ async def _record_history(db, user_id: ObjectId, data: HistoryEntry) -> None:
                 upsert=True,
             )
         except Exception as te:
-            logger.debug(f"Daily tracking update note: {te}")
+            logger.warning(f"Daily tracking update error: {te}")
     except Exception as e:
-        logger.debug(f"History background record error: {e}")
+        logger.warning(f"History record error: {e}")
 
 
 async def _record_history_batch(db, user_id: ObjectId, entries: list[HistoryEntry]) -> None:
@@ -85,22 +85,21 @@ async def _record_history_batch(db, user_id: ObjectId, entries: list[HistoryEntr
                     upsert=True,
                 )
             except Exception as te:
-                logger.debug(f"Daily tracking batch update note: {te}")
+                logger.warning(f"Daily tracking batch update error: {te}")
     except Exception as e:
-        logger.debug(f"History batch background record error: {e}")
+        logger.warning(f"History batch record error: {e}")
 
 
 @router.post("", summary="Record a play event")
 async def record_play(
     data: HistoryEntry,
-    background_tasks: BackgroundTasks,
     user: dict = Depends(get_optional_user_or_401),
     db=Depends(get_db),
 ):
-    """Record that a track was played. Works for both authenticated users and guests."""
+    """Record that a track was played. Persists inline for authenticated users to avoid GET races."""
     if user and db is not None:
         user_id = ObjectId(user["_id"]) if ObjectId.is_valid(user["_id"]) else user["_id"]
-        background_tasks.add_task(_record_history, db, user_id, data)
+        await _record_history(db, user_id, data)
 
     return {"status": "recorded"}
 

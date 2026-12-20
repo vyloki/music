@@ -804,11 +804,49 @@ def _is_valid_feed_track(track: Any) -> bool:
     return is_valid_single_song(track, strict_official=True)
 
 
+def _extract_primary_artist(artist: str) -> str:
+    """Extract the clean primary artist name from multi-artist strings."""
+    if not artist:
+        return ""
+    cleaned = str(artist).strip()
+    if cleaned.lower() in ("unknown", "unknown artist", "wave music", ""):
+        return ""
+    parts = re.split(r"\s*(?:,|&|\bfeat\.?|\bft\.?|\bx\b|\|)\s*", cleaned, maxsplit=1, flags=re.IGNORECASE)
+    primary = parts[0].strip() if parts else cleaned
+    return primary if len(primary) >= 2 else ""
+
+
+def _track_id(track: Any) -> str:
+    if not isinstance(track, dict):
+        return ""
+    return str(track.get("id") or track.get("video_id") or "").strip()
+
+
+def _is_duplicate_of_trending(for_you: Any, trending: Any) -> bool:
+    """Return True if for_you is a copy or heavy overlap of trending hits."""
+    if not isinstance(for_you, list) or not isinstance(trending, list):
+        return False
+    fy_ids = [_track_id(t) for t in for_you if _track_id(t)]
+    tr_ids = [_track_id(t) for t in trending if _track_id(t)]
+    if not fy_ids or not tr_ids:
+        return False
+    prefix_len = min(len(fy_ids), len(tr_ids), 4)
+    if prefix_len >= 2 and fy_ids[:prefix_len] == tr_ids[:prefix_len]:
+        return True
+    tr_set = set(tr_ids[:10])
+    overlap = sum(1 for tid in fy_ids if tid in tr_set)
+    return len(fy_ids) >= 3 and (overlap / len(fy_ids)) >= 0.7
+
+
 def _is_complete_home_feed(feed_data: Optional[Dict[str, Any]]) -> bool:
-    """Return True only when all core home feed shelves contain at least one track."""
+    """Return True only when all core home feed shelves are populated and for_you is distinct from trending."""
     if not isinstance(feed_data, dict):
         return False
-    return all(bool(feed_data.get(sec)) for sec in CORE_FEED_SECTIONS)
+    if not all(bool(feed_data.get(sec)) for sec in CORE_FEED_SECTIONS):
+        return False
+    if _is_duplicate_of_trending(feed_data.get("for_you"), feed_data.get("trending")):
+        return False
+    return True
 
 
 # =====================================================================
@@ -869,7 +907,8 @@ async def get_personalized_home_feed(user_id: Optional[str] = None, hour: Option
                     if lang_counts:
                         preferred_lang = max(lang_counts.keys(), key=lambda k: lang_counts[k])
                     if artist_counts:
-                        top_artist = max(artist_counts.keys(), key=lambda k: artist_counts[k])
+                        raw_top_artist = max(artist_counts.keys(), key=lambda k: artist_counts[k])
+                        top_artist = _extract_primary_artist(raw_top_artist)
         except Exception as e:
             logger.debug(f"User profile inference error: {e}")
 
@@ -899,7 +938,7 @@ async def get_personalized_home_feed(user_id: Optional[str] = None, hour: Option
         try:
             return await asyncio.wait_for(
                 search_youtube(query, max_results=max_results, filter_mode="song", expand_albums=False),
-                timeout=4.5
+                timeout=6.5
             )
         except Exception as e:
             logger.debug(f"Home feed section search timeout/error for '{query}': {e}")
@@ -934,11 +973,48 @@ async def get_personalized_home_feed(user_id: Optional[str] = None, hour: Option
     english_tracks = [t for t in results[5] if _is_valid_feed_track(t)] if isinstance(results[5], list) else []
     lofi_tracks = [t for t in results[6] if _is_valid_feed_track(t)] if isinstance(results[6], list) else []
 
-    # Fallback to regional hits if personalized mood/for_you query timed out
+    # Build a distinct, well-filled Made For You shelf that never duplicates Trending Hits[:6].
+    for_you_is_fallback = False
+    trending_head_ids = {_track_id(t) for t in trending_tracks[:6] if _track_id(t)}
+    seen_fy_ids = set()
+    distinct_for_you = []
+    for t in for_you_tracks:
+        tid = _track_id(t)
+        if tid and tid not in seen_fy_ids and tid not in trending_head_ids:
+            seen_fy_ids.add(tid)
+            distinct_for_you.append(t)
+
+    if len(distinct_for_you) < 6:
+        for_you_is_fallback = len(distinct_for_you) == 0
+        lang_pool_map = {
+            "telugu": [telugu_tracks, mood_tracks, lofi_tracks, hindi_tracks, english_tracks],
+            "hindi": [hindi_tracks, mood_tracks, lofi_tracks, telugu_tracks, english_tracks],
+            "english": [english_tracks, lofi_tracks, mood_tracks, hindi_tracks, telugu_tracks],
+            "tamil": [mood_tracks, lofi_tracks, telugu_tracks, hindi_tracks, english_tracks],
+        }
+        pools = lang_pool_map.get(
+            pref_cat,
+            [mood_tracks, telugu_tracks, lofi_tracks, hindi_tracks, english_tracks],
+        )
+        for pool in pools:
+            for t in pool:
+                tid = _track_id(t)
+                if tid and tid not in seen_fy_ids and tid not in trending_head_ids:
+                    seen_fy_ids.add(tid)
+                    distinct_for_you.append(t)
+                if len(distinct_for_you) >= 10:
+                    break
+            if len(distinct_for_you) >= 10:
+                break
+
+    for_you_tracks = distinct_for_you[:12]
+
+    # Fallback for mood_mix if personalized mood query timed out
     if not mood_tracks:
-        mood_tracks = telugu_tracks[:6] or trending_tracks[:6]
+        mood_tracks = telugu_tracks[:10] or lofi_tracks[:10] or trending_tracks[:10]
     if not for_you_tracks:
-        for_you_tracks = trending_tracks[:6] or telugu_tracks[:6]
+        for_you_is_fallback = True
+        for_you_tracks = telugu_tracks[:10] or hindi_tracks[:10] or trending_tracks[6:10] or trending_tracks[:6]
 
     feed_data = to_lean_feed({
         "time_context": time_ctx,
@@ -952,7 +1028,8 @@ async def get_personalized_home_feed(user_id: Optional[str] = None, hour: Option
         "categories": CATEGORIES,
         "preferred_language": preferred_lang,
     })
-    ttl = 1800.0 if _is_complete_home_feed(feed_data) else 60.0
+    cacheable = _is_complete_home_feed(feed_data) and not for_you_is_fallback
+    ttl = 1800.0 if cacheable else 60.0
     home_feed_cache.set(cache_key, feed_data, ttl=ttl)
     return feed_data
 
@@ -1046,8 +1123,8 @@ async def get_home_feed(user_id: Optional[str] = None, hour: Optional[int] = Non
         return refreshed
 
     db = database.db
-    # 2. Check persistent MongoDB cache (< 15ms)
-    doc_key = f"feed_doc_v2_{user_id or 'anon'}_{slot}"
+    # 2. Check persistent MongoDB cache (< 15ms) — v3 skips any poisoned v2 trending-clone entries
+    doc_key = f"feed_doc_v3_{user_id or 'anon'}_{slot}"
     if db is not None:
         try:
             cached_doc = await db.recommendation_cache.find_one({
