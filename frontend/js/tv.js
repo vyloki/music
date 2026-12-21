@@ -54,12 +54,22 @@
         isPlaying: false,
         volume: 80,
         lyrics: [],
+        activeLyricIndex: -1,
+        lyricsRequestToken: 0,
+        playbackToken: 0,
+        stateSeq: 0,
+        syncRafId: null,
+        preloadAudio: new Audio(),
+        preloadedTrackId: null,
         audioUnlocked: false,
     };
 
     state.audio.crossOrigin = 'anonymous';
     state.audio.preload = 'auto';
     state.audio.volume = state.volume / 100;
+    state.preloadAudio.crossOrigin = 'anonymous';
+    state.preloadAudio.preload = 'auto';
+    state.preloadAudio.volume = 0;
 
     const els = {
         backdrop: document.getElementById('tv-backdrop'),
@@ -75,6 +85,7 @@
         title: document.getElementById('tv-title'),
         artist: document.getElementById('tv-artist'),
         lyricsBox: document.getElementById('tv-lyrics-box'),
+        lyricsBadge: document.getElementById('tv-lyrics-badge'),
         progressTrack: document.getElementById('tv-progress-track'),
         progressFill: document.getElementById('tv-progress-fill'),
         timeCurrent: document.getElementById('tv-time-current'),
@@ -122,14 +133,20 @@
 
     function sendStateUpdate(extra = {}) {
         if (!state.ws || state.ws.readyState !== WebSocket.OPEN) return;
+        state.stateSeq += 1;
+        const pos = Number(extra.position !== undefined ? extra.position : getCurrentPosition()) || 0;
+        const dur = Number(extra.duration !== undefined ? extra.duration : getCurrentDuration()) || 0;
+        const trackId = state.currentTrack?.video_id ? String(state.currentTrack.video_id) : '';
         state.ws.send(JSON.stringify({
             type: 'state_update',
             state: {
                 name: state.deviceName,
                 is_playing: state.isPlaying,
                 current_track: state.currentTrack,
-                position: getCurrentPosition(),
-                duration: getCurrentDuration(),
+                track_id: trackId,
+                state_seq: state.stateSeq,
+                position: Math.max(0, pos),
+                duration: Math.max(0, dur),
                 volume: state.volume,
                 queue_index: state.queueIndex,
                 ...extra,
@@ -137,16 +154,53 @@
         }));
     }
 
+    function resetProgressUI(track = null, startPos = 0) {
+        const dur = Number(track?.duration || 0);
+        const pos = Math.max(0, Number(startPos) || 0);
+        if (els.timeCurrent) els.timeCurrent.textContent = formatTime(pos);
+        if (els.timeDuration) els.timeDuration.textContent = formatTime(dur);
+        if (els.progressFill) {
+            const pct = dur > 0 ? Math.min(100, Math.max(0, (pos / dur) * 100)) : 0;
+            els.progressFill.style.width = `${pct}%`;
+        }
+    }
+
     function updateProgressUI() {
         const pos = getCurrentPosition();
         const dur = getCurrentDuration();
-        if (els.timeCurrent) els.timeCurrent.textContent = formatTime(pos);
-        if (els.timeDuration) els.timeDuration.textContent = formatTime(dur);
+        if (els.timeCurrent) {
+            const formatted = formatTime(pos);
+            if (els.timeCurrent.textContent !== formatted) els.timeCurrent.textContent = formatted;
+        }
+        if (els.timeDuration) {
+            const formattedDur = formatTime(dur);
+            if (els.timeDuration.textContent !== formattedDur) els.timeDuration.textContent = formattedDur;
+        }
         if (els.progressFill && dur > 0) {
             const pct = Math.min(100, Math.max(0, (pos / dur) * 100));
             els.progressFill.style.width = `${pct}%`;
         }
         syncLyricsToTime(pos);
+    }
+
+    function startSyncLoop() {
+        if (state.syncRafId !== null) return;
+        const tick = () => {
+            if (!state.isPlaying) {
+                state.syncRafId = null;
+                return;
+            }
+            updateProgressUI();
+            state.syncRafId = window.requestAnimationFrame(tick);
+        };
+        state.syncRafId = window.requestAnimationFrame(tick);
+    }
+
+    function stopSyncLoop() {
+        if (state.syncRafId !== null) {
+            window.cancelAnimationFrame(state.syncRafId);
+            state.syncRafId = null;
+        }
     }
 
     function updatePlayButtonUI() {
@@ -173,53 +227,150 @@
         document.title = `${title} — Wave TV`;
     }
 
+    function scrollLyricIntoCenter(node) {
+        if (!els.lyricsBox || !node) return;
+        const container = els.lyricsBox;
+        const targetTop = node.offsetTop - (container.clientHeight / 2) + (node.offsetHeight / 2);
+        container.scrollTo({
+            top: Math.max(0, targetTop),
+            behavior: 'smooth',
+        });
+    }
+
     async function loadLyrics(track) {
+        const reqToken = ++state.lyricsRequestToken;
         state.lyrics = [];
+        state.activeLyricIndex = -1;
         if (!els.lyricsBox) return;
-        els.lyricsBox.innerHTML = '';
-        if (!track || !track.video_id) return;
+        if (els.lyricsBadge) els.lyricsBadge.textContent = 'Loading';
+        els.lyricsBox.innerHTML = '<div class="tv-lyric-empty">Loading lyrics...</div>';
+        if (!track || !track.video_id) {
+            if (els.lyricsBadge) els.lyricsBadge.textContent = '';
+            els.lyricsBox.innerHTML = '<div class="tv-lyric-empty">No lyrics available</div>';
+            return;
+        }
+        const trackId = String(track.video_id);
         try {
             const q = new URLSearchParams({
-                title: track.title || track.track_name || '',
+                title: track.track_name || track.title || '',
                 artist: track.artist || '',
-                duration: String(track.duration || 0),
+                movie: track.movie || track.album || '',
+                duration: String(Math.round(Number(track.duration || 0))),
+                language: track.language || '',
+                channel: track.channel || track.uploader || track.artist || '',
             });
-            const res = await fetch(`/api/lyrics/${encodeURIComponent(track.video_id)}?${q.toString()}`);
-            if (!res.ok) return;
-            const data = await res.json();
-            if (Array.isArray(data.synced_lyrics) && data.synced_lyrics.length > 0) {
-                state.lyrics = data.synced_lyrics;
-                els.lyricsBox.innerHTML = state.lyrics
-                    .map((l, idx) => `<div class="tv-lyric-line" data-idx="${idx}">${escapeHtml(l.text || '')}</div>`)
-                    .join('');
-            } else if (data.plain_lyrics) {
-                els.lyricsBox.innerHTML = data.plain_lyrics
-                    .split('\n')
-                    .slice(0, 20)
-                    .map(line => `<div class="tv-lyric-line">${escapeHtml(line)}</div>`)
-                    .join('');
+            if (track.track_type) q.set('track_type', track.track_type);
+            if (
+                track.is_art_track ||
+                track.source === 'ytmusic' ||
+                track.source === 'ytmusic_related' ||
+                /^(sub_|jf_|plex_|am_)/.test(trackId)
+            ) {
+                q.set('art_track', 'true');
             }
-        } catch (e) {}
+            const res = await fetch(`/api/lyrics/${encodeURIComponent(trackId)}?${q.toString()}`);
+            // Guard against rapid skips: ignore stale responses from previous songs
+            if (reqToken !== state.lyricsRequestToken || String(state.currentTrack?.video_id || '') !== trackId) return;
+            if (!res.ok) {
+                if (els.lyricsBadge) els.lyricsBadge.textContent = '';
+                els.lyricsBox.innerHTML = '<div class="tv-lyric-empty">Could not load lyrics</div>';
+                return;
+            }
+            const data = await res.json();
+            if (reqToken !== state.lyricsRequestToken || String(state.currentTrack?.video_id || '') !== trackId) return;
+
+            // Match /api/lyrics/{video_id} contract: primary keys are `synced` & `plain` (fallback legacy names)
+            const syncedList = Array.isArray(data.synced)
+                ? data.synced
+                : (Array.isArray(data.synced_lyrics) ? data.synced_lyrics : []);
+            const plainText = typeof data.plain === 'string'
+                ? data.plain
+                : (typeof data.plain_lyrics === 'string' ? data.plain_lyrics : '');
+
+            if (syncedList.length > 0) {
+                state.lyrics = syncedList
+                    .map((l) => ({
+                        time: Number(l.time ?? l.start ?? 0),
+                        text: String(l.text || ''),
+                    }))
+                    .filter((l) => Number.isFinite(l.time) && l.text.trim().length > 0)
+                    .sort((a, b) => a.time - b.time);
+                if (els.lyricsBadge) els.lyricsBadge.textContent = 'Synced';
+                els.lyricsBox.innerHTML = state.lyrics
+                    .map((l, idx) => `<div class="tv-lyric-line" data-idx="${idx}">${escapeHtml(l.text)}</div>`)
+                    .join('');
+                els.lyricsBox.querySelectorAll('.tv-lyric-line').forEach((node) => {
+                    node.addEventListener('click', () => {
+                        const idx = Number(node.dataset.idx);
+                        if (Number.isInteger(idx) && state.lyrics[idx]) {
+                            seekPlayback(state.lyrics[idx].time);
+                        }
+                    });
+                });
+                // Sync immediately to current playback position without waiting for next tick
+                state.activeLyricIndex = -1;
+                syncLyricsToTime(getCurrentPosition());
+            } else if (plainText.trim()) {
+                if (els.lyricsBadge) els.lyricsBadge.textContent = 'Lyrics';
+                els.lyricsBox.innerHTML = `<div class="tv-lyric-plain">${escapeHtml(plainText.trim())}</div>`;
+            } else {
+                if (els.lyricsBadge) els.lyricsBadge.textContent = '';
+                const emptyMsg = data.source === 'instrumental'
+                    ? 'Instrumental — no lyrics'
+                    : 'No lyrics available for this song';
+                els.lyricsBox.innerHTML = `<div class="tv-lyric-empty">${emptyMsg}</div>`;
+            }
+        } catch (e) {
+            if (reqToken !== state.lyricsRequestToken || String(state.currentTrack?.video_id || '') !== trackId) return;
+            if (els.lyricsBadge) els.lyricsBadge.textContent = '';
+            els.lyricsBox.innerHTML = '<div class="tv-lyric-empty">Could not load lyrics</div>';
+        }
     }
 
     function syncLyricsToTime(sec) {
         if (!state.lyrics.length || !els.lyricsBox) return;
+        // Anticipatory 0.22s lead aligns visual highlight tightly with vocal onset
+        const target = (Number(sec) || 0) + 0.22;
+        let low = 0;
+        let high = state.lyrics.length - 1;
         let activeIdx = -1;
-        for (let i = 0; i < state.lyrics.length; i++) {
-            const lineTime = Number(state.lyrics[i].time ?? state.lyrics[i].start ?? 0);
-            if (sec + 0.25 >= lineTime) activeIdx = i;
-            else break;
-        }
-        const nodes = els.lyricsBox.querySelectorAll('.tv-lyric-line');
-        nodes.forEach((n, idx) => {
-            const isAct = idx === activeIdx;
-            if (n.classList.contains('active') !== isAct) {
-                n.classList.toggle('active', isAct);
-                if (isAct) {
-                    n.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                }
+        while (low <= high) {
+            const mid = (low + high) >> 1;
+            if (state.lyrics[mid].time <= target) {
+                activeIdx = mid;
+                low = mid + 1;
+            } else {
+                high = mid - 1;
             }
-        });
+        }
+        if (activeIdx === state.activeLyricIndex) return;
+        state.activeLyricIndex = activeIdx;
+        const nodes = els.lyricsBox.querySelectorAll('.tv-lyric-line');
+        for (let i = 0; i < nodes.length; i++) {
+            const n = nodes[i];
+            n.classList.toggle('active', i === activeIdx);
+            n.classList.toggle('is-past', activeIdx >= 0 && i < activeIdx);
+        }
+        if (activeIdx >= 0 && nodes[activeIdx]) {
+            scrollLyricIntoCenter(nodes[activeIdx]);
+        }
+    }
+
+    function prebufferNextTrack() {
+        const nextIdx = state.queueIndex + 1;
+        if (!Array.isArray(state.queue) || nextIdx < 0 || nextIdx >= state.queue.length) return;
+        const nextTrack = state.queue[nextIdx];
+        if (!nextTrack || !nextTrack.video_id) return;
+        const nextId = String(nextTrack.video_id);
+        if (state.preloadedTrackId === nextId) return;
+        state.preloadedTrackId = nextId;
+        const nextSrc = nextTrack.is_extracted || nextId.startsWith('ext_')
+            ? `/api/extract/stream/${encodeURIComponent(nextId)}`
+            : `/api/stream/${encodeURIComponent(nextId)}`;
+        try {
+            state.preloadAudio.src = nextSrc;
+            state.preloadAudio.load();
+        } catch (e) {}
     }
 
     function ensureYT(videoId, startPos) {
@@ -278,13 +429,18 @@
 
     async function playTrack(track, startPosition = 0) {
         if (!track || !track.video_id) return;
+        const token = ++state.playbackToken;
+        const startPos = Math.max(0, Number(startPosition) || 0);
         state.currentTrack = track;
         state.useYT = false;
+        stopSyncLoop();
         clearInterval(state.ytPollTimer);
         if (state.ytPlayer && typeof state.ytPlayer.stopVideo === 'function') {
             try { state.ytPlayer.stopVideo(); } catch (e) {}
         }
 
+        // Reset progress bar immediately before starting audio so it never flashes in the middle
+        resetProgressUI(track, startPos);
         renderTrackUI(track);
         loadLyrics(track);
 
@@ -294,17 +450,25 @@
 
         try { state.audio.pause(); } catch (e) {}
         state.audio.src = src;
+        state.audio.load();
+        // Announce new track immediately with clean 0 position
+        sendStateUpdate({ position: startPos, duration: Number(track.duration || 0) });
 
         const seekAndPlay = async () => {
-            if (startPosition > 0) {
-                try { state.audio.currentTime = startPosition; } catch (e) {}
+            if (token !== state.playbackToken) return;
+            if (startPos > 0) {
+                try { state.audio.currentTime = startPos; } catch (e) {}
             }
             try {
                 await state.audio.play();
+                if (token !== state.playbackToken) return;
                 state.isPlaying = true;
                 updatePlayButtonUI();
+                startSyncLoop();
                 sendStateUpdate();
+                prebufferNextTrack();
             } catch (err) {
+                if (token !== state.playbackToken) return;
                 if (err && err.name === 'AbortError') {
                     return;
                 }
@@ -312,10 +476,11 @@
                     els.enableBtn?.classList.remove('hidden');
                     state.isPlaying = false;
                     updatePlayButtonUI();
+                    stopSyncLoop();
                     sendStateUpdate();
                 } else {
                     state.useYT = true;
-                    ensureYT(track.video_id, startPosition);
+                    ensureYT(track.video_id, startPos);
                 }
             }
         };
@@ -329,6 +494,7 @@
             state.audio.pause();
         }
         state.isPlaying = false;
+        stopSyncLoop();
         updatePlayButtonUI();
         sendStateUpdate();
     }
@@ -337,11 +503,13 @@
         if (state.useYT && state.ytPlayer) {
             try { state.ytPlayer.playVideo(); } catch (e) {}
             state.isPlaying = true;
+            startSyncLoop();
             updatePlayButtonUI();
             sendStateUpdate();
         } else if (state.audio.src) {
             state.audio.play().then(() => {
                 state.isPlaying = true;
+                startSyncLoop();
                 updatePlayButtonUI();
                 sendStateUpdate();
             }).catch(() => {});
@@ -379,9 +547,10 @@
 
     function handleEnded() {
         const finishedId = state.currentTrack?.video_id || '';
+        stopSyncLoop();
         if (state.queueIndex + 1 < state.queue.length) {
             playQueueOffset(1);
-            sendStateUpdate({ event: 'track_changed', queue_index: state.queueIndex });
+            sendStateUpdate({ event: 'track_changed', queue_index: state.queueIndex, position: 0 });
         } else {
             state.isPlaying = false;
             updatePlayButtonUI();
@@ -392,11 +561,13 @@
     state.audio.addEventListener('timeupdate', updateProgressUI);
     state.audio.addEventListener('play', () => {
         state.isPlaying = true;
+        startSyncLoop();
         updatePlayButtonUI();
         sendStateUpdate();
     });
     state.audio.addEventListener('pause', () => {
         state.isPlaying = false;
+        stopSyncLoop();
         updatePlayButtonUI();
         sendStateUpdate();
     });
@@ -415,6 +586,9 @@
         const cmd = msg.command;
         const p = msg.payload || {};
         if (cmd === 'play_track') {
+            if (Number.isFinite(Number(p.state_seq)) && Number(p.state_seq) > state.stateSeq) {
+                state.stateSeq = Number(p.state_seq);
+            }
             if (Array.isArray(p.queue)) {
                 state.queue = p.queue;
                 state.queueIndex = Number.isInteger(p.queue_index) ? p.queue_index : 0;
@@ -426,6 +600,7 @@
             if (Array.isArray(p.queue)) {
                 state.queue = p.queue;
                 if (Number.isInteger(p.queue_index)) state.queueIndex = p.queue_index;
+                prebufferNextTrack();
             }
         } else if (cmd === 'pause') {
             pausePlayback();

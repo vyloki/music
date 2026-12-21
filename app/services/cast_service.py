@@ -568,6 +568,7 @@ class GoogleCastClient:
         self.session_id: Optional[str] = None
         self._connected_transport_id: Optional[str] = None
         self.media_session_id: Optional[int] = None
+        self.current_track_id: Optional[str] = None
         self.player_state: str = "IDLE"
         self.idle_reason: Optional[str] = None
         self.current_time: float = 0.0
@@ -889,6 +890,7 @@ class GoogleCastClient:
                 await self._close_socket()
                 self.player_state = "IDLE"
                 self.idle_reason = None
+                self.current_track_id = None
                 self.current_time = 0.0
                 self.duration = 0.0
                 self._last_status_ts = 0.0
@@ -922,7 +924,10 @@ class GoogleCastClient:
                 artist = str(payload.get("artist") or "Wave Music")
                 album = str(payload.get("album") or "Wave")
                 thumbnail = str(payload.get("thumbnail") or "")
+                track_obj = payload.get("track") if isinstance(payload.get("track"), dict) else {}
+                track_id = str(payload.get("track_id") or track_obj.get("video_id") or "")
                 start_pos = float(payload.get("position") or 0.0)
+                self.current_track_id = track_id or None
 
                 metadata: Dict[str, Any] = {
                     "metadataType": 3,
@@ -1093,6 +1098,7 @@ class GoogleCastClient:
                     "position": round(pos, 2),
                     "duration": round(self.duration, 2),
                     "volume": round(self.volume * 100),
+                    "track_id": self.current_track_id,
                 }
 
             return {"ok": False, "error": f"Unsupported Google Cast command: {action}"}
@@ -1368,6 +1374,8 @@ class WaveDeviceSession:
     websocket: WebSocket
     is_playing: bool = False
     current_track: Optional[Dict[str, Any]] = None
+    track_id: Optional[str] = None
+    state_seq: int = 0
     position: float = 0.0
     duration: float = 0.0
     volume: int = 80
@@ -1386,6 +1394,8 @@ class WaveDeviceSession:
             "status": "playing" if self.is_playing else "available",
             "is_playing": self.is_playing,
             "current_track": self.current_track,
+            "track_id": self.track_id or (self.current_track.get("video_id") if isinstance(self.current_track, dict) else None),
+            "state_seq": self.state_seq,
             "position": round(self.position, 2),
             "duration": round(self.duration, 2),
             "volume": self.volume,
@@ -1491,18 +1501,53 @@ class WaveConnectHub:
         if not sess:
             return
         sess.last_seen = time.time()
+
+        # Guard against out-of-order stale state frames from a previous track
+        incoming_track_id = None
+        if isinstance(state.get("current_track"), dict) and state["current_track"].get("video_id"):
+            incoming_track_id = str(state["current_track"]["video_id"])
+        elif state.get("track_id"):
+            incoming_track_id = str(state["track_id"])
+
+        incoming_seq_raw = state.get("state_seq")
+        incoming_seq: Optional[int] = None
+        if incoming_seq_raw is not None:
+            try:
+                incoming_seq = int(incoming_seq_raw)
+            except (TypeError, ValueError):
+                incoming_seq = None
+
+        is_track_event = state.get("event") in ("track_changed", "track_ended")
+        if incoming_seq is not None and incoming_seq < sess.state_seq and not is_track_event:
+            return
+        if (
+            sess.track_id
+            and incoming_track_id
+            and incoming_track_id != sess.track_id
+            and not is_track_event
+            and (incoming_seq is None or incoming_seq <= sess.state_seq)
+        ):
+            # Ignore delayed updates still referencing the previous track
+            return
+
+        if incoming_seq is not None and incoming_seq >= sess.state_seq:
+            sess.state_seq = incoming_seq
         if "is_playing" in state:
             sess.is_playing = bool(state["is_playing"])
         if "current_track" in state:
             sess.current_track = state["current_track"]
+            if incoming_track_id:
+                sess.track_id = incoming_track_id
+        elif incoming_track_id:
+            sess.track_id = incoming_track_id
         if "position" in state and state["position"] is not None:
             try:
-                sess.position = float(state["position"])
+                sess.position = max(0.0, float(state["position"]))
             except (TypeError, ValueError):
                 pass
         if "duration" in state and state["duration"] is not None:
             try:
-                sess.duration = float(state["duration"])
+                sess.duration = max(0.0, float(state["duration"]))
             except (TypeError, ValueError):
                 pass
         if "volume" in state and state["volume"] is not None:
@@ -1540,10 +1585,29 @@ class WaveConnectHub:
         sess = self._sessions.get(target_device_id)
         if not sess:
             return {"ok": False, "error": "Target Wave device is offline"}
+        cmd_payload = dict(payload or {})
+        if command == "play_track" and isinstance(cmd_payload.get("track"), dict):
+            track = cmd_payload["track"]
+            new_tid = str(track.get("video_id") or "")
+            start_pos = 0.0
+            try:
+                start_pos = max(0.0, float(cmd_payload.get("position") or 0.0))
+            except (TypeError, ValueError):
+                start_pos = 0.0
+            sess.state_seq += 1
+            sess.track_id = new_tid or None
+            sess.current_track = track
+            sess.position = start_pos
+            try:
+                sess.duration = max(0.0, float(track.get("duration") or 0.0))
+            except (TypeError, ValueError):
+                sess.duration = 0.0
+            sess.is_playing = True
+            cmd_payload.setdefault("state_seq", sess.state_seq)
         msg = {
             "type": "command",
             "command": command,
-            "payload": payload or {},
+            "payload": cmd_payload,
             "from_device_id": sender_device_id,
         }
         try:

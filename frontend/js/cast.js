@@ -52,6 +52,9 @@ const CastManager = {
     _serverCastLoading: false,
     _serverCastPollErrors: 0,
     _serverCastExitMisses: 0,
+    _activeTrackId: null,
+    _stateSeq: 0,
+    _pollGeneration: 0,
     _wsPingTimer: null,
     _lastWsRxAt: 0,
     _lastEndedTrackId: null,
@@ -932,6 +935,8 @@ const CastManager = {
         this._serverCastExitMisses = 0;
         this._lastEndedTrackId = null;
         this._playFailCount = 0;
+        this._activeTrackId = null;
+        this._pollGeneration += 1;
         this.activeTarget = null;
         this.updateDeviceIndicator();
         this.renderDevices();
@@ -1059,14 +1064,22 @@ const CastManager = {
         const streamUrl = this.getStreamUrl(track, this.activeTarget.protocol);
         const queue = (typeof Player !== 'undefined' && Array.isArray(Player.queue)) ? Player.queue : [];
         const queueIndex = (typeof Player !== 'undefined') ? Player.queueIndex : 0;
+        const trackId = String(track.video_id || track.id || '');
+        const startPos = Math.max(0, Number(startPosition) || 0);
+
+        this._activeTrackId = trackId || null;
+        this._pollGeneration += 1;
+        this._stateSeq += 1;
 
         this.remoteState.isPlaying = true;
-        this.remoteState.position = startPosition || 0;
-        this.remoteState.duration = track.duration || 0;
+        this.remoteState.position = startPos;
+        this.remoteState.duration = Number(track.duration || 0);
         this._serverCastStarted = false;
         this._serverCastLoading = true;
         this._lastEndedTrackId = null;
         this._saveActiveTarget(this.activeTarget, track);
+        // Snap timeline bar immediately to the new track's start position
+        this._syncRemoteProgressToPlayer(startPos, this.remoteState.duration);
 
         if (typeof Player !== 'undefined') {
             Player.isPlaying = true;
@@ -1076,12 +1089,14 @@ const CastManager = {
 
         const payload = {
             track,
+            track_id: trackId,
+            state_seq: this._stateSeq,
             stream_url: streamUrl,
             title: track.title || track.track_name || 'Song',
             artist: track.artist || 'Wave Music',
             album: track.movie || 'Wave',
             thumbnail: track.thumbnail || track.album_art || '',
-            position: startPosition || 0,
+            position: startPos,
             queue,
             queue_index: queueIndex,
         };
@@ -1247,18 +1262,23 @@ const CastManager = {
 
     _syncRemoteProgressToPlayer(pos, dur) {
         if (typeof Player === 'undefined') return;
-        const duration = dur || Player.currentTrack?.duration || 0;
+        const duration = Number(dur || Player.currentTrack?.duration || 0);
+        const safePos = Math.max(0, duration > 0 ? Math.min(Number(pos) || 0, duration) : (Number(pos) || 0));
         if (duration > 0) {
-            const pct = Math.min(100, Math.max(0, (pos / duration) * 100));
+            const pct = Math.min(100, Math.max(0, (safePos / duration) * 100));
             if (Player.elements.progressFill) Player.elements.progressFill.style.width = `${pct}%`;
             if (Player.elements.lyricsProgressFill) Player.elements.lyricsProgressFill.style.width = `${pct}%`;
             if (Player.elements.timeDuration) Player.elements.timeDuration.textContent = formatDuration(duration);
             if (Player.elements.lyricsTimeDuration) Player.elements.lyricsTimeDuration.textContent = formatDuration(duration);
+        } else {
+            if (Player.elements.progressFill) Player.elements.progressFill.style.width = '0%';
+            if (Player.elements.lyricsProgressFill) Player.elements.lyricsProgressFill.style.width = '0%';
         }
-        if (Player.elements.timeCurrent) Player.elements.timeCurrent.textContent = formatDuration(pos);
-        if (Player.elements.lyricsTimeCurrent) Player.elements.lyricsTimeCurrent.textContent = formatDuration(pos);
-        if (typeof Lyrics !== 'undefined') {
-            Lyrics.syncToTime(pos);
+        if (Player.elements.timeCurrent) Player.elements.timeCurrent.textContent = formatDuration(safePos);
+        if (Player.elements.lyricsTimeCurrent) Player.elements.lyricsTimeCurrent.textContent = formatDuration(safePos);
+        const curTid = Player.currentTrack?.video_id || Player.currentTrack?.id || '';
+        if (typeof Lyrics !== 'undefined' && (!Lyrics.currentTrackId || Lyrics.currentTrackId === curTid)) {
+            Lyrics.syncToTime(safePos);
         }
     },
 
@@ -1422,9 +1442,14 @@ const CastManager = {
             if (tickCount % 3 !== 0 || pollInFlight || this._serverCastLoading) return;
 
             pollInFlight = true;
+            const pollGen = this._pollGeneration;
+            const expectedTrackId = this._activeTrackId;
             try {
                 const st = await this._sendTargetCommand('status', {});
                 if (!this.activeTarget || !this.activeTarget._useServerCast || this._serverCastLoading) return;
+                // Drop stale status responses that belong to a previous track
+                if (pollGen !== this._pollGeneration) return;
+                if (st && st.track_id && expectedTrackId && String(st.track_id) !== String(expectedTrackId)) return;
 
                 if (!st || !st.ok) {
                     this._serverCastPollErrors += 1;
@@ -1776,20 +1801,41 @@ const CastManager = {
             const idx = this.devices.findIndex(d => d.id === msg.device.id);
             if (idx >= 0) this.devices[idx] = msg.device;
             if (this.activeTarget && this.activeTarget.id === msg.device.id) {
+                const remoteTrack = msg.device.current_track;
+                const incomingTrackId = String(msg.device.track_id || remoteTrack?.video_id || '');
+                const incomingSeq = Number.isFinite(Number(msg.device.state_seq)) ? Number(msg.device.state_seq) : null;
+                const localTrackId = String(this._activeTrackId || (typeof Player !== 'undefined' ? (Player.currentTrack?.video_id || '') : ''));
+                const isTrackChangedEvent = msg.event === 'track_changed';
+                const isTrackEndedEvent = msg.event === 'track_ended';
+
+                // Drop delayed/out-of-order state frames referencing a previous song so the timeline bar never jumps to the middle
+                if (!isTrackChangedEvent && !isTrackEndedEvent) {
+                    if (incomingSeq !== null && incomingSeq < this._stateSeq) {
+                        return;
+                    }
+                    if (localTrackId && incomingTrackId && incomingTrackId !== localTrackId) {
+                        return;
+                    }
+                }
+                if (incomingSeq !== null && incomingSeq > this._stateSeq) {
+                    this._stateSeq = incomingSeq;
+                }
+
                 this.remoteState.isPlaying = Boolean(msg.device.is_playing);
                 this.remoteState.position = Number(msg.device.position || 0);
                 this.remoteState.duration = Number(msg.device.duration || 0);
                 this.remoteState.volume = Number(msg.device.volume ?? 80);
 
                 if (typeof Player !== 'undefined') {
-                    // If /tv advanced locally inside its synced queue, keep the controller track/index aligned
-                    const remoteTrack = msg.device.current_track;
+                    // If /tv advanced locally inside its synced queue, keep the controller track/index and lyrics aligned
                     if (
                         remoteTrack &&
                         remoteTrack.video_id &&
-                        msg.event === 'track_changed' &&
+                        isTrackChangedEvent &&
                         Player.currentTrack?.video_id !== remoteTrack.video_id
                     ) {
+                        this._activeTrackId = String(remoteTrack.video_id);
+                        this._pollGeneration += 1;
                         Player.currentTrack = remoteTrack;
                         if (typeof msg.queue_index === 'number' && msg.queue_index >= 0) {
                             Player.queueIndex = msg.queue_index;
@@ -1797,6 +1843,16 @@ const CastManager = {
                         Player.updateTrackUI(remoteTrack);
                         Player.updateMediaSession(remoteTrack);
                         Player.renderQueue();
+                        // Keep lyrics overlay strictly aligned when TV auto-advances to the next song
+                        const lyricsOverlayEl = document.getElementById('lyrics-overlay');
+                        if (
+                            lyricsOverlayEl &&
+                            !lyricsOverlayEl.classList.contains('hidden') &&
+                            typeof Lyrics !== 'undefined' &&
+                            Lyrics.currentTrackId !== remoteTrack.video_id
+                        ) {
+                            Lyrics.loadLyrics(remoteTrack);
+                        }
                         if (typeof Player.checkAndPrefetchRadio === 'function') {
                             Player.checkAndPrefetchRadio(remoteTrack);
                         }
@@ -1808,7 +1864,7 @@ const CastManager = {
                     }
                     this._syncRemoteProgressToPlayer(this.remoteState.position, this.remoteState.duration);
 
-                    if (msg.event === 'track_ended') {
+                    if (isTrackEndedEvent) {
                         const endedId = msg.finished_track_id || Player.currentTrack?.video_id || '__ended__';
                         if (this._lastEndedTrackId !== endedId) {
                             this._lastEndedTrackId = endedId;

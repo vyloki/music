@@ -147,16 +147,24 @@
         .tv-enable-btn.hidden { display: none; }
         .tv-stage {
             width: 100%;
+            height: 100%;
+            min-height: 0;
             display: grid;
-            grid-template-columns: minmax(240px, 420px) 1fr;
-            gap: clamp(24px, 5vw, 64px);
+            grid-template-columns: minmax(260px, 400px) minmax(0, 1fr);
+            gap: clamp(28px, 5vw, 72px);
             align-items: center;
         }
         .tv-stage.hidden, .tv-idle.hidden { display: none; }
+        .tv-left-col {
+            display: flex;
+            flex-direction: column;
+            gap: 20px;
+            min-width: 0;
+        }
         .tv-art-wrap {
             width: 100%;
             aspect-ratio: 1;
-            border-radius: 16px;
+            border-radius: 18px;
             overflow: hidden;
             background: #181818;
             box-shadow: 0 24px 64px rgba(0, 0, 0, 0.65);
@@ -167,42 +175,105 @@
             object-fit: cover;
             display: block;
         }
-        .tv-meta-col {
+        .tv-meta-block {
             min-width: 0;
             display: flex;
             flex-direction: column;
-            gap: 18px;
+            gap: 6px;
         }
         .tv-track-title {
-            font-size: clamp(26px, 3.6vw, 48px);
+            font-size: clamp(24px, 2.8vw, 38px);
             font-weight: 800;
-            line-height: 1.12;
+            line-height: 1.15;
             letter-spacing: -0.025em;
             word-break: break-word;
+            display: -webkit-box;
+            -webkit-line-clamp: 2;
+            -webkit-box-orient: vertical;
+            overflow: hidden;
         }
         .tv-track-artist {
-            font-size: clamp(16px, 1.8vw, 22px);
+            font-size: clamp(15px, 1.5vw, 20px);
             color: #b3b3b3;
             font-weight: 500;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+        .tv-lyrics-panel {
+            height: 100%;
+            max-height: min(68vh, 640px);
+            min-height: 0;
+            display: flex;
+            flex-direction: column;
+            gap: 12px;
+            background: rgba(255, 255, 255, 0.04);
+            border: 1px solid rgba(255, 255, 255, 0.08);
+            border-radius: 22px;
+            padding: 20px clamp(20px, 3vw, 36px);
+            backdrop-filter: blur(18px);
+            -webkit-backdrop-filter: blur(18px);
+        }
+        .tv-lyrics-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            font-size: 12px;
+            font-weight: 700;
+            letter-spacing: 0.1em;
+            text-transform: uppercase;
+            color: rgba(255, 255, 255, 0.55);
+            flex-shrink: 0;
         }
         .tv-lyrics-box {
-            margin-top: 8px;
-            max-height: 220px;
+            flex: 1;
+            min-height: 0;
             overflow-y: auto;
             display: flex;
             flex-direction: column;
-            gap: 8px;
-            padding-right: 8px;
+            gap: 16px;
+            padding: 18vh 8px 22vh 0;
+            scrollbar-width: none;
+            -ms-overflow-style: none;
+            mask-image: linear-gradient(to bottom, transparent 0%, black 14%, black 86%, transparent 100%);
+            -webkit-mask-image: linear-gradient(to bottom, transparent 0%, black 14%, black 86%, transparent 100%);
         }
+        .tv-lyrics-box::-webkit-scrollbar { display: none; }
         .tv-lyric-line {
-            font-size: clamp(16px, 1.8vw, 22px);
-            font-weight: 600;
-            color: rgba(255, 255, 255, 0.38);
-            transition: color 0.2s ease;
+            font-size: clamp(20px, 2.3vw, 32px);
+            line-height: 1.32;
+            font-weight: 700;
+            color: rgba(255, 255, 255, 0.32);
+            transform-origin: left center;
+            transform: scale(0.97);
+            transition: color 0.18s ease, transform 0.18s ease, opacity 0.18s ease;
+            cursor: pointer;
+            will-change: color, transform;
+        }
+        .tv-lyric-line:hover {
+            color: rgba(255, 255, 255, 0.65);
+        }
+        .tv-lyric-line.is-past {
+            color: rgba(255, 255, 255, 0.45);
         }
         .tv-lyric-line.active {
             color: #ffffff;
-            font-weight: 700;
+            font-weight: 800;
+            transform: scale(1.02);
+        }
+        .tv-lyric-plain {
+            font-size: clamp(18px, 1.9vw, 24px);
+            line-height: 1.55;
+            font-weight: 600;
+            color: rgba(255, 255, 255, 0.86);
+            white-space: pre-wrap;
+        }
+        .tv-lyric-empty {
+            margin: auto 0;
+            font-size: clamp(16px, 1.6vw, 22px);
+            font-weight: 600;
+            color: rgba(255, 255, 255, 0.42);
+            text-align: center;
         }
         .tv-controls-bar {
             padding-top: 12px;
@@ -220,7 +291,7 @@
             height: 100%;
             width: 0%;
             background: linear-gradient(90deg, #e11d89 0%, #ff2e93 100%);
-            transition: width 0.2s linear;
+            will-change: width;
         }
         .tv-controls-row {
             display: flex;
@@ -260,14 +331,33 @@
             font-weight: 700;
             padding: 0 24px;
         }
-        @media (max-width: 820px) {
+        @media (max-width: 900px) {
             .tv-stage {
                 grid-template-columns: 1fr;
+                grid-template-rows: auto 1fr;
+                gap: 18px;
                 text-align: center;
                 justify-items: center;
             }
-            .tv-art-wrap { max-width: 260px; }
-            .tv-lyrics-box { max-height: 120px; }
+            .tv-left-col {
+                align-items: center;
+                width: 100%;
+                gap: 10px;
+            }
+            .tv-art-wrap { max-width: 200px; }
+            .tv-lyrics-panel {
+                width: 100%;
+                max-height: 38vh;
+                padding: 14px 18px;
+            }
+            .tv-lyrics-box {
+                padding: 8vh 0 12vh 0;
+                align-items: center;
+            }
+            .tv-lyric-line {
+                transform-origin: center center;
+                font-size: clamp(18px, 4.2vw, 24px);
+            }
         }
     </style>
 </head>
@@ -297,16 +387,24 @@
             </section>
 
             <section class="tv-stage hidden" id="tv-stage">
-                <div class="tv-art-wrap">
-                    <img id="tv-art" src="/static/icons/icon-512.png" alt="Album Artwork">
-                </div>
-                <div class="tv-meta-col">
-                    <div>
+                <div class="tv-left-col">
+                    <div class="tv-art-wrap">
+                        <img id="tv-art" src="/static/icons/icon-512.png" alt="Album Artwork">
+                    </div>
+                    <div class="tv-meta-block">
                         <h1 class="tv-track-title" id="tv-title">Select a song</h1>
                         <p class="tv-track-artist" id="tv-artist">Wave Music</p>
                     </div>
-                    <div class="tv-lyrics-box" id="tv-lyrics-box"></div>
                 </div>
+                <aside class="tv-lyrics-panel" aria-label="Synced Lyrics">
+                    <div class="tv-lyrics-header">
+                        <span>Lyrics</span>
+                        <span id="tv-lyrics-badge"></span>
+                    </div>
+                    <div class="tv-lyrics-box" id="tv-lyrics-box">
+                        <div class="tv-lyric-empty">Synced lyrics will appear here</div>
+                    </div>
+                </aside>
             </section>
         </main>
 
@@ -326,6 +424,6 @@
         </footer>
     </div>
 
-    <script src="/static/js/tv.js?v=14.0"></script>
+    <script src="/static/js/tv.js?v=15.0"></script>
 </body>
 </html>

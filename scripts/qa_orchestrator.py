@@ -242,6 +242,7 @@ class QAOrchestrator:
             "tests/test_lyrics_auto_sync.py",
             "tests/test_recommendation_and_queue_fixes.py",
             "tests/test_history_cross_device_sync.py",
+            "tests/test_cast_connect.py",
         ]
         res = subprocess.run(cmd, cwd=str(ROOT_DIR), capture_output=True, text=True)
 

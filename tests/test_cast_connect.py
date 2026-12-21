@@ -432,6 +432,91 @@ class TestCastAndConnect(unittest.TestCase):
         self.assertIn("_lastAutoResumeAt", pair_js)
         self.assertIn("_lastWsRxAt", pair_js)
 
+    def test_wave_connect_hub_drops_stale_track_state(self):
+        """Delayed state_update frames from a previous song must never clobber the new song's timeline."""
+        import asyncio
+        from app.services.cast_service import WaveConnectHub
+
+        async def _run():
+            hub = WaveConnectHub()
+            tv_ws = AsyncMock()
+            ctrl_ws = AsyncMock()
+
+            tv = await hub.register(tv_ws, "tv-stale-test", "Test TV", device_type="tv", role="receiver", room="room-stale")
+            await hub.register(ctrl_ws, "ctrl-stale-test", "Controller", device_type="computer", role="both", room="room-stale")
+            ctrl_ws.send_json.reset_mock()
+
+            # Controller starts Song B at position 0 -> hub bumps state_seq and sets track_id = song-b
+            res = await hub.send_command(
+                "tv-stale-test",
+                "play_track",
+                {"track": {"video_id": "song-b", "title": "Song B", "duration": 210}, "position": 0},
+                sender_device_id="ctrl-stale-test",
+            )
+            self.assertTrue(res["ok"])
+            self.assertEqual(tv.track_id, "song-b")
+            self.assertEqual(tv.position, 0.0)
+            self.assertEqual(tv.state_seq, 1)
+
+            # Delayed frame from Song A stuck in the middle (pos=115s, old seq=0) must be dropped
+            await hub.update_state("tv-stale-test", {
+                "track_id": "song-a",
+                "current_track": {"video_id": "song-a", "title": "Song A"},
+                "state_seq": 0,
+                "position": 115.0,
+                "duration": 200.0,
+                "is_playing": True,
+            })
+            self.assertEqual(tv.track_id, "song-b")
+            self.assertEqual(tv.position, 0.0)
+            ctrl_ws.send_json.assert_not_awaited()
+
+            # Fresh frame from Song B with matching track_id and seq >= current is accepted
+            await hub.update_state("tv-stale-test", {
+                "track_id": "song-b",
+                "current_track": {"video_id": "song-b", "title": "Song B"},
+                "state_seq": 2,
+                "position": 4.5,
+                "duration": 210.0,
+                "is_playing": True,
+            })
+            self.assertEqual(tv.position, 4.5)
+            self.assertEqual(tv.state_seq, 2)
+            ctrl_ws.send_json.assert_awaited()
+
+        asyncio.run(_run())
+
+    def test_tv_side_by_side_lyrics_and_sync_contracts(self):
+        """Ensure /tv reads exact /api/lyrics contract keys, uses rAF zero-delay sync, and prevents race conditions."""
+        root = Path(__file__).resolve().parent.parent
+        tv_html = (root / "frontend" / "tv.html").read_text(encoding="utf-8")
+        tv_js = (root / "frontend" / "js" / "tv.js").read_text(encoding="utf-8")
+        cast_js = (root / "frontend" / "js" / "cast.js").read_text(encoding="utf-8")
+        player_js = (root / "frontend" / "js" / "player.js").read_text(encoding="utf-8")
+
+        # Side-by-side TV layout: artwork + metadata left, synced lyrics panel right
+        self.assertIn('class="tv-left-col"', tv_html)
+        self.assertIn('class="tv-lyrics-panel"', tv_html)
+        self.assertIn('id="tv-lyrics-box"', tv_html)
+        self.assertIn('id="tv-lyrics-badge"', tv_html)
+
+        # /api/lyrics/{video_id} contract keys (`synced` and `plain`) must be read by tv.js
+        self.assertIn("data.synced", tv_js)
+        self.assertIn("data.plain", tv_js)
+        self.assertIn("lyricsRequestToken", tv_js)
+        self.assertIn("playbackToken", tv_js)
+        self.assertIn("requestAnimationFrame", tv_js)
+        self.assertIn("resetProgressUI", tv_js)
+        self.assertIn("prebufferNextTrack", tv_js)
+        self.assertIn("state_seq", tv_js)
+
+        # Controller reloads lyrics and guards timeline against stale previous-track frames
+        self.assertIn("_pollGeneration", cast_js)
+        self.assertIn("_activeTrackId", cast_js)
+        self.assertIn("_stateSeq", cast_js)
+        self.assertIn("Lyrics.loadLyrics(remoteTrack)", cast_js)
+        self.assertIn("Lyrics.loadLyrics(track)", player_js)
+
 
 if __name__ == "__main__":
     unittest.main()

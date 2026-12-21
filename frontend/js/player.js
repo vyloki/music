@@ -2353,6 +2353,17 @@ const Player = {
             try { this.audio.pause(); } catch (e) {}
             this.activeEngine = 'cast';
             this._currentLoadingId = null;
+            // Immediately reset progress bar to 0 so the previous song's position never flashes
+            if (this.elements.progressFill) this.elements.progressFill.style.width = '0%';
+            if (this.elements.lyricsProgressFill) this.elements.lyricsProgressFill.style.width = '0%';
+            if (this.elements.timeCurrent) this.elements.timeCurrent.textContent = '0:00';
+            if (this.elements.lyricsTimeCurrent) this.elements.lyricsTimeCurrent.textContent = '0:00';
+            // Keep lyrics overlay strictly synced to the newly playing track while casting
+            const lyricsOverlayEl = document.getElementById('lyrics-overlay');
+            if (lyricsOverlayEl && !lyricsOverlayEl.classList.contains('hidden') &&
+                typeof Lyrics !== 'undefined' && Lyrics.currentTrackId !== trackId) {
+                Lyrics.loadLyrics(track);
+            }
             this.saveToLocalHistory(track);
             this.postPlayTracking(track, prevTrackId);
             this.checkAndPrefetchRadio(track);

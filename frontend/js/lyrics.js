@@ -528,9 +528,15 @@ const Lyrics = {
                 this.renderSynced();
 
                 // Initial sync to current playback position (works across audio, native, and YTBridge)
-                const curTime = (typeof Player?.getEffectiveTime === 'function')
-                    ? Player.getEffectiveTime()
-                    : (Player?.audio?.currentTime || 0);
+                let curTime = 0;
+                if (Player?.activeEngine === 'cast' && typeof CastManager !== 'undefined') {
+                    const castTrackId = CastManager._activeTrackId || Player.currentTrack?.video_id;
+                    curTime = (castTrackId === track.video_id) ? (CastManager.remoteState.position || 0) : 0;
+                } else {
+                    curTime = (typeof Player?.getEffectiveTime === 'function')
+                        ? Player.getEffectiveTime()
+                        : (Player?.audio?.currentTime || 0);
+                }
                 this.syncToTime(curTime);
             } else if (res && res.plain) {
                 if (badgeEl) {
@@ -546,6 +552,7 @@ const Lyrics = {
                 if (contentEl) contentEl.innerHTML = `<p class="lyrics-placeholder">${emptyMsg}</p>`;
             }
         } catch (error) {
+            if (this.currentTrackId !== track.video_id) return;
             loadingEl?.classList.add('hidden');
             if (contentEl) contentEl.innerHTML = `<p class="lyrics-placeholder">Could not load lyrics</p>`;
         }
