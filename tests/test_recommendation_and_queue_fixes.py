@@ -549,16 +549,54 @@ class TestMadeForYouAntiClone(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(set(fy_ids) & tr_head_ids, f"Made For You overlapped Trending[:6]: {fy_ids}")
         self.assertFalse(rec_svc._is_duplicate_of_trending(feed.get("for_you"), feed.get("trending")))
 
-    def test_home_feed_uses_v3_cache_key_and_history_persists_inline(self):
+    def test_home_feed_uses_v4_cache_key_and_history_persists_inline(self):
         rec_src = (ROOT_DIR / "app" / "services" / "recommendation_service.py").read_text(encoding="utf-8")
         hist_src = (ROOT_DIR / "app" / "routes" / "history.py").read_text(encoding="utf-8")
         app_js = (ROOT_DIR / "frontend" / "js" / "app.js").read_text(encoding="utf-8")
-        self.assertIn("feed_doc_v3_", rec_src)
+        auth_js = (ROOT_DIR / "frontend" / "js" / "auth.js").read_text(encoding="utf-8")
+        self.assertIn("feed_doc_v4_", rec_src)
+        self.assertNotIn("feed_doc_v3_", rec_src)
         self.assertNotIn("feed_doc_v2_", rec_src)
+        self.assertIn("def _split_artists", rec_src)
+        self.assertIn("artist_cap = 5", rec_src)
         self.assertIn("await _record_history(db, user_id, data)", hist_src)
+        self.assertIn("x-wave-auth-expected", hist_src)
+        self.assertIn("HTTP_401_UNAUTHORIZED", hist_src)
         self.assertNotIn("logger.debug(f\"History background record error", hist_src)
         self.assertIn("pendingOptimistic", app_js)
         self.assertIn("_optimistic: true", app_js)
+        self.assertIn("X-Wave-Auth-Expected", app_js)
+        self.assertIn("needsCookieRefresh", auth_js)
+
+    def test_history_returns_401_when_auth_expected_and_cookie_missing(self):
+        from fastapi.testclient import TestClient
+        from app.main import app
+        client = TestClient(app)
+        # Unauthenticated guest still gets 200 {"history": []}
+        guest_res = client.get("/api/history?limit=15")
+        self.assertEqual(guest_res.status_code, 200)
+        self.assertEqual(guest_res.json(), {"history": []})
+        # Browser session whose access cookie expired sends X-Wave-Auth-Expected: 1 -> 401 triggers refresh
+        expired_get = client.get("/api/history?limit=15", headers={"X-Wave-Auth-Expected": "1"})
+        self.assertEqual(expired_get.status_code, 401)
+        expired_post = client.post(
+            "/api/history",
+            json={"video_id": "abc123", "title": "Test Song"},
+            headers={"X-Wave-Auth-Expected": "1"},
+        )
+        self.assertEqual(expired_post.status_code, 401)
+
+    def test_split_artists_counts_individual_credits(self):
+        from app.services.recommendation_service import _split_artists
+        self.assertEqual(
+            _split_artists("Kondala Swamy, Bheems Ceciroleo"),
+            ["Kondala Swamy", "Bheems Ceciroleo"],
+        )
+        self.assertEqual(
+            _split_artists("Shweta Mohan, Jubin Nautiyal & Thaman S"),
+            ["Shweta Mohan", "Jubin Nautiyal", "Thaman S"],
+        )
+        self.assertEqual(_split_artists("Various Artists"), [])
 
 
 if __name__ == "__main__":

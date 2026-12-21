@@ -804,16 +804,21 @@ def _is_valid_feed_track(track: Any) -> bool:
     return is_valid_single_song(track, strict_official=True)
 
 
+def _split_artists(artist: str) -> List[str]:
+    """Split a multi-artist credit string into clean individual artist names."""
+    if not artist:
+        return []
+    cleaned = str(artist).strip()
+    if cleaned.lower() in ("unknown", "unknown artist", "wave music", "various artists", ""):
+        return []
+    parts = re.split(r"\s*(?:,|&|\bfeat\.?|\bft\.?|\bx\b|\|)\s*", cleaned, flags=re.IGNORECASE)
+    return [p.strip() for p in parts if len(p.strip()) >= 2 and p.strip().lower() not in ("unknown", "unknown artist", "wave music", "various artists")]
+
+
 def _extract_primary_artist(artist: str) -> str:
     """Extract the clean primary artist name from multi-artist strings."""
-    if not artist:
-        return ""
-    cleaned = str(artist).strip()
-    if cleaned.lower() in ("unknown", "unknown artist", "wave music", ""):
-        return ""
-    parts = re.split(r"\s*(?:,|&|\bfeat\.?|\bft\.?|\bx\b|\|)\s*", cleaned, maxsplit=1, flags=re.IGNORECASE)
-    primary = parts[0].strip() if parts else cleaned
-    return primary if len(primary) >= 2 else ""
+    artists = _split_artists(artist)
+    return artists[0] if artists else ""
 
 
 def _track_id(track: Any) -> str:
@@ -901,14 +906,13 @@ async def get_personalized_home_feed(user_id: Optional[str] = None, hour: Option
                         if l:
                             lang_counts[l] = lang_counts.get(l, 0) + 1
                         a = h.get("artist")
-                        if a and a.lower() not in ["unknown", "wave music", ""]:
-                            artist_counts[a] = artist_counts.get(a, 0) + 1
+                        for single_artist in _split_artists(a):
+                            artist_counts[single_artist] = artist_counts.get(single_artist, 0) + 1
 
                     if lang_counts:
                         preferred_lang = max(lang_counts.keys(), key=lambda k: lang_counts[k])
                     if artist_counts:
-                        raw_top_artist = max(artist_counts.keys(), key=lambda k: artist_counts[k])
-                        top_artist = _extract_primary_artist(raw_top_artist)
+                        top_artist = max(artist_counts.keys(), key=lambda k: artist_counts[k])
         except Exception as e:
             logger.debug(f"User profile inference error: {e}")
 
@@ -973,18 +977,21 @@ async def get_personalized_home_feed(user_id: Optional[str] = None, hour: Option
     english_tracks = [t for t in results[5] if _is_valid_feed_track(t)] if isinstance(results[5], list) else []
     lofi_tracks = [t for t in results[6] if _is_valid_feed_track(t)] if isinstance(results[6], list) else []
 
-    # Build a distinct, well-filled Made For You shelf that never duplicates Trending Hits[:6].
+    # Build a distinct, diverse Made For You mix (cap single-artist hits at 5 so one query never dominates).
     for_you_is_fallback = False
     trending_head_ids = {_track_id(t) for t in trending_tracks[:6] if _track_id(t)}
     seen_fy_ids = set()
     distinct_for_you = []
+    artist_cap = 5 if top_artist else 10
     for t in for_you_tracks:
         tid = _track_id(t)
         if tid and tid not in seen_fy_ids and tid not in trending_head_ids:
             seen_fy_ids.add(tid)
             distinct_for_you.append(t)
+            if len(distinct_for_you) >= artist_cap:
+                break
 
-    if len(distinct_for_you) < 6:
+    if len(distinct_for_you) < 10:
         for_you_is_fallback = len(distinct_for_you) == 0
         lang_pool_map = {
             "telugu": [telugu_tracks, mood_tracks, lofi_tracks, hindi_tracks, english_tracks],
@@ -1002,9 +1009,9 @@ async def get_personalized_home_feed(user_id: Optional[str] = None, hour: Option
                 if tid and tid not in seen_fy_ids and tid not in trending_head_ids:
                     seen_fy_ids.add(tid)
                     distinct_for_you.append(t)
-                if len(distinct_for_you) >= 10:
+                if len(distinct_for_you) >= 12:
                     break
-            if len(distinct_for_you) >= 10:
+            if len(distinct_for_you) >= 12:
                 break
 
     for_you_tracks = distinct_for_you[:12]
@@ -1123,8 +1130,8 @@ async def get_home_feed(user_id: Optional[str] = None, hour: Optional[int] = Non
         return refreshed
 
     db = database.db
-    # 2. Check persistent MongoDB cache (< 15ms) — v3 skips any poisoned v2 trending-clone entries
-    doc_key = f"feed_doc_v3_{user_id or 'anon'}_{slot}"
+    # 2. Check persistent MongoDB cache (< 15ms) — v4 skips any poisoned/single-artist v2/v3 entries
+    doc_key = f"feed_doc_v4_{user_id or 'anon'}_{slot}"
     if db is not None:
         try:
             cached_doc = await db.recommendation_cache.find_one({

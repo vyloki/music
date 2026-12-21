@@ -54,11 +54,30 @@ const Auth = {
                 AppState.isAuthenticated = true;
                 this.showApp();
                 this.updateUI();
-                this.syncAndRefreshRecentlyPlayed();
-                if (typeof Lyrics !== 'undefined' && typeof Lyrics.syncWithCurrentUser === 'function') {
-                    Lyrics.syncWithCurrentUser();
+                const needsCookieRefresh = (
+                    !this._accessToken &&
+                    !localStorage.getItem('wave_access_token') &&
+                    localStorage.getItem('wave_session_active') === '1'
+                );
+                if (needsCookieRefresh) {
+                    this.refreshToken().then((ok) => {
+                        if (!ok) return;
+                        this.syncAndRefreshRecentlyPlayed();
+                        if (typeof initHomeFeed === 'function') {
+                            initHomeFeed();
+                        }
+                        if (typeof Lyrics !== 'undefined' && typeof Lyrics.syncWithCurrentUser === 'function') {
+                            Lyrics.syncWithCurrentUser();
+                        }
+                        this.refreshUserProfile();
+                    }).catch(() => {});
+                } else {
+                    this.syncAndRefreshRecentlyPlayed();
+                    if (typeof Lyrics !== 'undefined' && typeof Lyrics.syncWithCurrentUser === 'function') {
+                        Lyrics.syncWithCurrentUser();
+                    }
+                    this.refreshUserProfile();
                 }
-                this.refreshUserProfile();
             } catch {
                 this.showAuthModal();
             }

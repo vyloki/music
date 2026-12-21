@@ -101,13 +101,22 @@ const API = {
         return true;
     },
 
-    getHeaders() {
+    getHeaders(url = '') {
         const headers = { 'Content-Type': 'application/json' };
         const token = (typeof Auth !== 'undefined' && typeof Auth.getAccessToken === 'function')
             ? Auth.getAccessToken()
             : localStorage.getItem('wave_access_token');
         if (token) {
             headers['Authorization'] = `Bearer ${token}`;
+        }
+        if (
+            url &&
+            url.includes('/api/history') &&
+            typeof Auth !== 'undefined' &&
+            typeof Auth.hasSession === 'function' &&
+            Auth.hasSession()
+        ) {
+            headers['X-Wave-Auth-Expected'] = '1';
         }
         return headers;
     },
@@ -116,7 +125,7 @@ const API = {
         const options = {
             method,
             credentials: this.baseUrl ? 'include' : 'same-origin',
-            headers: this.getHeaders(),
+            headers: this.getHeaders(url),
             ...fetchOptions,
         };
         if (body) {
@@ -138,7 +147,7 @@ const API = {
                 if (hasSessionToken) {
                     const refreshed = await Auth.refreshToken();
                     if (refreshed) {
-                        options.headers = this.getHeaders();
+                        options.headers = this.getHeaders(url);
                         response = await fetch(`${this.baseUrl}${url}`, options);
                     } else {
                         Auth.logout();

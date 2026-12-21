@@ -3,7 +3,7 @@ Wave - Listening History Routes
 Track what the user listens to with MongoDB storage and optional authentication.
 """
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Response, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, Response, status
 from app.database import get_db
 from app.utils.security import get_optional_user_or_401
 from app.models.playlist import HistoryEntry, HistoryBatchRequest
@@ -93,10 +93,16 @@ async def _record_history_batch(db, user_id: ObjectId, entries: list[HistoryEntr
 @router.post("", summary="Record a play event")
 async def record_play(
     data: HistoryEntry,
+    request: Request,
     user: dict = Depends(get_optional_user_or_401),
     db=Depends(get_db),
 ):
     """Record that a track was played. Persists inline for authenticated users to avoid GET races."""
+    if not user and request.headers.get("x-wave-auth-expected") == "1":
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Authentication expired; please refresh session",
+        )
     if user and db is not None:
         user_id = ObjectId(user["_id"]) if ObjectId.is_valid(user["_id"]) else user["_id"]
         await _record_history(db, user_id, data)
@@ -122,6 +128,7 @@ async def record_play_batch(
 @router.get("", summary="Get recent listening history")
 async def get_history(
     response: Response,
+    request: Request = None,
     limit: int = Query(default=30, ge=1, le=100),
     user: dict = Depends(get_optional_user_or_401),
     db=Depends(get_db),
@@ -129,6 +136,11 @@ async def get_history(
     """Get the user's recent listening history."""
     response.headers["Cache-Control"] = "no-store"
     if not user:
+        if request is not None and request.headers.get("x-wave-auth-expected") == "1":
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Authentication expired; please refresh session",
+            )
         return {"history": []}
     if db is None:
         raise HTTPException(
