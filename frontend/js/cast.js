@@ -78,6 +78,43 @@ const CastManager = {
         if (savedActive) {
             this._restorePersistedConnection(savedActive);
         }
+
+        // Immediately stop connected /tv receiver when user closes this tab, browser, or app
+        const stopOnLeave = () => {
+            if (!this.activeTarget || this.activeTarget.protocol !== 'wave_connect') return;
+            const targetId = this.activeTarget.id;
+            try {
+                if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+                    this.ws.send(JSON.stringify({
+                        type: 'command',
+                        target_device_id: targetId,
+                        command: 'stop',
+                        payload: { clear_queue: true, reason: 'controller_closed' },
+                    }));
+                }
+            } catch (e) {}
+            try {
+                const apiBase = (typeof API !== 'undefined' && API.baseUrl) ? API.baseUrl : '';
+                const headers = (typeof API !== 'undefined' && typeof API.getHeaders === 'function')
+                    ? API.getHeaders()
+                    : { 'Content-Type': 'application/json' };
+                fetch(`${apiBase}/api/cast/command`, {
+                    method: 'POST',
+                    keepalive: true,
+                    credentials: (typeof API !== 'undefined' && API.baseUrl) ? 'include' : 'same-origin',
+                    headers,
+                    body: JSON.stringify({
+                        device_id: targetId,
+                        protocol: 'wave_connect',
+                        command: 'stop',
+                        payload: { clear_queue: true, reason: 'controller_closed' },
+                        sender_device_id: this.deviceId,
+                    }),
+                }).catch(() => {});
+            } catch (e) {}
+        };
+        window.addEventListener('pagehide', stopOnLeave);
+        window.addEventListener('beforeunload', stopOnLeave);
     },
 
     _hasAuthSession() {
@@ -954,7 +991,9 @@ const CastManager = {
                         if (session) session.endSession(true);
                     } catch (e) {}
                 }
-            } else if (prevTarget.protocol === 'dlna' || prevTarget.protocol === 'wave_connect') {
+            } else if (prevTarget.protocol === 'wave_connect') {
+                this._postCastCommand(prevTarget.id, 'wave_connect', 'stop', { clear_queue: true, reason: 'user_disconnected' }).catch(() => {});
+            } else if (prevTarget.protocol === 'dlna') {
                 this._postCastCommand(prevTarget.id, prevTarget.protocol, 'pause', {}).catch(() => {});
             }
         }
@@ -1274,8 +1313,9 @@ const CastManager = {
             if (Player.elements.progressFill) Player.elements.progressFill.style.width = '0%';
             if (Player.elements.lyricsProgressFill) Player.elements.lyricsProgressFill.style.width = '0%';
         }
-        if (Player.elements.timeCurrent) Player.elements.timeCurrent.textContent = formatDuration(safePos);
-        if (Player.elements.lyricsTimeCurrent) Player.elements.lyricsTimeCurrent.textContent = formatDuration(safePos);
+        const curTimeText = safePos > 0 ? formatDuration(safePos) : '0:00';
+        if (Player.elements.timeCurrent) Player.elements.timeCurrent.textContent = curTimeText;
+        if (Player.elements.lyricsTimeCurrent) Player.elements.lyricsTimeCurrent.textContent = curTimeText;
         const curTid = Player.currentTrack?.video_id || Player.currentTrack?.id || '';
         if (typeof Lyrics !== 'undefined' && (!Lyrics.currentTrackId || Lyrics.currentTrackId === curTid)) {
             Lyrics.syncToTime(safePos);
@@ -1792,90 +1832,113 @@ const CastManager = {
     },
 
     _handleWSMessage(msg) {
-        if (msg.type === 'devices_updated' && Array.isArray(msg.devices)) {
+        if ((msg.type === 'devices_updated' || msg.type === 'registered') && Array.isArray(msg.devices)) {
             const filtered = msg.devices.filter(d => d.id !== this.deviceId);
             const nonConnect = this.devices.filter(d => d.protocol !== 'wave_connect' && d.protocol !== 'remote_playback');
             this._mergeDiscoveredDevices([...filtered, ...nonConnect]);
             this.renderDevices();
+            // Self-heal controller track/timeline immediately on reconnect if /tv moved ahead
+            if (this.activeTarget && this.activeTarget.protocol === 'wave_connect') {
+                const liveTarget = filtered.find(d => d.id === this.activeTarget.id);
+                if (liveTarget) {
+                    this._reconcileRemoteDeviceState(liveTarget, { force: true });
+                }
+            }
         } else if (msg.type === 'device_state' && msg.device) {
             const idx = this.devices.findIndex(d => d.id === msg.device.id);
             if (idx >= 0) this.devices[idx] = msg.device;
             if (this.activeTarget && this.activeTarget.id === msg.device.id) {
-                const remoteTrack = msg.device.current_track;
-                const incomingTrackId = String(msg.device.track_id || remoteTrack?.video_id || '');
-                const incomingSeq = Number.isFinite(Number(msg.device.state_seq)) ? Number(msg.device.state_seq) : null;
-                const localTrackId = String(this._activeTrackId || (typeof Player !== 'undefined' ? (Player.currentTrack?.video_id || '') : ''));
-                const isTrackChangedEvent = msg.event === 'track_changed';
-                const isTrackEndedEvent = msg.event === 'track_ended';
-
-                // Drop delayed/out-of-order state frames referencing a previous song so the timeline bar never jumps to the middle
-                if (!isTrackChangedEvent && !isTrackEndedEvent) {
-                    if (incomingSeq !== null && incomingSeq < this._stateSeq) {
-                        return;
-                    }
-                    if (localTrackId && incomingTrackId && incomingTrackId !== localTrackId) {
-                        return;
-                    }
-                }
-                if (incomingSeq !== null && incomingSeq > this._stateSeq) {
-                    this._stateSeq = incomingSeq;
-                }
-
-                this.remoteState.isPlaying = Boolean(msg.device.is_playing);
-                this.remoteState.position = Number(msg.device.position || 0);
-                this.remoteState.duration = Number(msg.device.duration || 0);
-                this.remoteState.volume = Number(msg.device.volume ?? 80);
-
-                if (typeof Player !== 'undefined') {
-                    // If /tv advanced locally inside its synced queue, keep the controller track/index and lyrics aligned
-                    if (
-                        remoteTrack &&
-                        remoteTrack.video_id &&
-                        isTrackChangedEvent &&
-                        Player.currentTrack?.video_id !== remoteTrack.video_id
-                    ) {
-                        this._activeTrackId = String(remoteTrack.video_id);
-                        this._pollGeneration += 1;
-                        Player.currentTrack = remoteTrack;
-                        if (typeof msg.queue_index === 'number' && msg.queue_index >= 0) {
-                            Player.queueIndex = msg.queue_index;
-                        }
-                        Player.updateTrackUI(remoteTrack);
-                        Player.updateMediaSession(remoteTrack);
-                        Player.renderQueue();
-                        // Keep lyrics overlay strictly aligned when TV auto-advances to the next song
-                        const lyricsOverlayEl = document.getElementById('lyrics-overlay');
-                        if (
-                            lyricsOverlayEl &&
-                            !lyricsOverlayEl.classList.contains('hidden') &&
-                            typeof Lyrics !== 'undefined' &&
-                            Lyrics.currentTrackId !== remoteTrack.video_id
-                        ) {
-                            Lyrics.loadLyrics(remoteTrack);
-                        }
-                        if (typeof Player.checkAndPrefetchRadio === 'function') {
-                            Player.checkAndPrefetchRadio(remoteTrack);
-                        }
-                    }
-
-                    if (Player.isPlaying !== this.remoteState.isPlaying) {
-                        Player.isPlaying = this.remoteState.isPlaying;
-                        Player.onPlayState(this.remoteState.isPlaying);
-                    }
-                    this._syncRemoteProgressToPlayer(this.remoteState.position, this.remoteState.duration);
-
-                    if (isTrackEndedEvent) {
-                        const endedId = msg.finished_track_id || Player.currentTrack?.video_id || '__ended__';
-                        if (this._lastEndedTrackId !== endedId) {
-                            this._lastEndedTrackId = endedId;
-                            Player.onEnded();
-                        }
-                    }
-                }
+                this._reconcileRemoteDeviceState(msg.device, {
+                    event: msg.event,
+                    queueIndex: msg.queue_index,
+                    finishedTrackId: msg.finished_track_id,
+                });
             }
         } else if (msg.type === 'command') {
             // Another Wave controller handed off playback TO this browser!
             this._handleIncomingCommand(msg);
+        }
+    },
+
+    _reconcileRemoteDeviceState(device, opts = {}) {
+        if (!device) return;
+        const event = opts.event || '';
+        const isTrackChangedEvent = event === 'track_changed';
+        const isTrackEndedEvent = event === 'track_ended';
+        const force = Boolean(opts.force);
+
+        const remoteTrack = device.current_track;
+        const incomingTrackId = String(device.track_id || remoteTrack?.video_id || '');
+        const incomingSeq = (device.state_seq !== undefined && device.state_seq !== null && Number.isFinite(Number(device.state_seq)))
+            ? Number(device.state_seq)
+            : null;
+        const localTrackId = String(this._activeTrackId || (typeof Player !== 'undefined' ? (Player.currentTrack?.video_id || '') : ''));
+
+        // Drop strictly older out-of-order frames (monotonic state_seq guard)
+        if (!force && !isTrackChangedEvent && !isTrackEndedEvent && incomingSeq !== null && incomingSeq < this._stateSeq) {
+            return;
+        }
+        if (incomingSeq !== null && incomingSeq > this._stateSeq) {
+            this._stateSeq = incomingSeq;
+        }
+
+        // Self-healing: whenever /tv is on a different track at an equal-or-newer sequence (even if a track_changed event was missed!),
+        // immediately reconcile the controller's track, queue index, UI, and lyrics so they NEVER drift 3 songs apart.
+        const shouldReconcileTrack = Boolean(
+            remoteTrack &&
+            remoteTrack.video_id &&
+            incomingTrackId &&
+            incomingTrackId !== localTrackId &&
+            (force || isTrackChangedEvent || incomingSeq === null || incomingSeq >= this._stateSeq)
+        );
+
+        this.remoteState.isPlaying = Boolean(device.is_playing);
+        this.remoteState.position = Number(device.position || 0);
+        this.remoteState.duration = Number(device.duration || remoteTrack?.duration || 0);
+        this.remoteState.volume = Number(device.volume ?? 80);
+
+        if (typeof Player !== 'undefined') {
+            if (shouldReconcileTrack) {
+                this._activeTrackId = incomingTrackId;
+                this._pollGeneration += 1;
+                Player.currentTrack = remoteTrack;
+                if (typeof opts.queueIndex === 'number' && opts.queueIndex >= 0) {
+                    Player.queueIndex = opts.queueIndex;
+                } else if (Array.isArray(Player.queue)) {
+                    const qMatch = Player.queue.findIndex(t => String(t?.video_id || t?.id || '') === incomingTrackId);
+                    if (qMatch >= 0) Player.queueIndex = qMatch;
+                }
+                Player.updateTrackUI(remoteTrack);
+                Player.updateMediaSession(remoteTrack);
+                Player.renderQueue();
+                this._saveActiveTarget(this.activeTarget, remoteTrack);
+                const lyricsOverlayEl = document.getElementById('lyrics-overlay');
+                if (
+                    lyricsOverlayEl &&
+                    !lyricsOverlayEl.classList.contains('hidden') &&
+                    typeof Lyrics !== 'undefined' &&
+                    Lyrics.currentTrackId !== remoteTrack.video_id
+                ) {
+                    Lyrics.loadLyrics(remoteTrack);
+                }
+                if (typeof Player.checkAndPrefetchRadio === 'function') {
+                    Player.checkAndPrefetchRadio(remoteTrack);
+                }
+            }
+
+            if (Player.isPlaying !== this.remoteState.isPlaying) {
+                Player.isPlaying = this.remoteState.isPlaying;
+                Player.onPlayState(this.remoteState.isPlaying);
+            }
+            this._syncRemoteProgressToPlayer(this.remoteState.position, this.remoteState.duration);
+
+            if (isTrackEndedEvent) {
+                const endedId = opts.finishedTrackId || Player.currentTrack?.video_id || '__ended__';
+                if (this._lastEndedTrackId !== endedId) {
+                    this._lastEndedTrackId = endedId;
+                    Player.onEnded();
+                }
+            }
         }
     },
 

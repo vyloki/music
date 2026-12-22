@@ -423,8 +423,9 @@ async def get_song_radio(
     excl_id_set = {str(x).strip() for x in (exclude_ids or []) if x and str(x).strip()}
     excl_title_list = [str(x).strip() for x in (exclude_titles or []) if x and str(x).strip()]
 
-    # Check v2 cache (stores up to 30 scored candidates; filtered dynamically per session)
-    cache_key = f"radio_v2:{video_id}:{target_lang or 'auto'}"
+    # Check v3 cache (stores up to 30 scored candidates; filtered dynamically per session).
+    # v3 skips degraded/poisoned v2 docs that cached generic trending dumps when YTMusic timed out.
+    cache_key = f"radio_v3:{video_id}:{target_lang or 'auto'}"
     if db is not None and video_id:
         try:
             cached = await db.recommendation_cache.find_one({
@@ -457,9 +458,9 @@ async def get_song_radio(
         if not video_id:
             return {"watch_tracks": [], "you_might_like": [], "similar_artists": []}
         try:
-            return await asyncio.wait_for(get_radio_cluster(video_id, max_results=25), timeout=4.5)
+            return await asyncio.wait_for(get_radio_cluster(video_id, max_results=25), timeout=8.0)
         except Exception as e:
-            logger.debug(f"Radio cluster timeout/error for {video_id}: {e}")
+            logger.warning(f"Radio cluster timeout/error for {video_id}: {e}")
             return {"watch_tracks": [], "you_might_like": [], "similar_artists": []}
 
     async def _safe_yt_search(q: str, max_res: int) -> List[dict]:
@@ -468,7 +469,7 @@ async def get_song_radio(
         try:
             return await asyncio.wait_for(
                 search_youtube(q, max_results=max_res, filter_mode="song", expand_albums=False),
-                timeout=4.5,
+                timeout=6.0,
             )
         except Exception as e:
             logger.debug(f"Radio search timeout/error for '{q}': {e}")
@@ -600,13 +601,16 @@ async def get_song_radio(
             continue
         sub = str(lt.get("subtitle") or "")
         sub_parts = [p.strip() for p in sub.split("•")] if "•" in sub else [sub]
+        raw_artist = str(lt.get("artist") or "").strip()
+        if not raw_artist and len(sub_parts) == 1:
+            raw_artist = sub_parts[0]
         normalized_trending.append({
             "video_id": vid,
             "title": lt.get("title") or "",
             "track_name": lt.get("title") or "",
-            "movie": sub_parts[0] if len(sub_parts) > 1 else "",
+            "movie": lt.get("movie") or (sub_parts[0] if len(sub_parts) > 1 else ""),
             "language": resolved_lang or (sub_parts[1] if len(sub_parts) > 1 else ""),
-            "artist": sub_parts[0] if len(sub_parts) == 1 else "",
+            "artist": raw_artist,
             "subtitle": sub,
             "thumbnail": "" if ("ytimg.com" in (lt.get("thumbnail") or "").lower() or "img.youtube.com" in (lt.get("thumbnail") or "").lower()) else (lt.get("thumbnail") or ""),
             "is_official": True,
@@ -617,9 +621,19 @@ async def get_song_radio(
     candidates: Dict[str, dict] = {}
     scores: Dict[str, float] = {}
     lang_confirmed: Dict[str, bool] = {}
+    has_song_specific_signal: Dict[str, bool] = {}
 
     allow_non_orig_seed = _is_non_original_version(track_name)
     is_regional_indian = target_lang in _REGIONAL_INDIAN_LANGUAGES
+
+    def _rotate_for_seed(items: List[dict]) -> List[dict]:
+        """Deterministically rotate fallback pools per seed song so different songs never get identical order."""
+        if not items or len(items) <= 1 or not video_id:
+            return list(items)
+        import hashlib
+        digest = hashlib.blake2b(video_id.encode("utf-8", errors="ignore"), digest_size=4).digest()
+        offset = int.from_bytes(digest, "big") % len(items)
+        return list(items[offset:]) + list(items[:offset])
 
     def _process_track(
         t: dict,
@@ -627,6 +641,7 @@ async def get_song_radio(
         reason: str,
         language_corroborated: bool = False,
         rank_bonus: float = 0.0,
+        is_generic_fallback: bool = False,
     ) -> None:
         if not t or not isinstance(t, dict):
             return
@@ -685,8 +700,17 @@ async def get_song_radio(
             candidates[vid] = entry
             scores[vid] = base_score + rank_bonus
             lang_confirmed[vid] = is_confirmed
+            has_song_specific_signal[vid] = not is_generic_fallback
         else:
-            scores[vid] += base_score * 0.65 + 15.0  # Consensus boost across signals
+            # Never double-score generic fallback sources (vibe + trending) against each other
+            # or let them inflate themselves above song-specific tracks.
+            if not is_generic_fallback and has_song_specific_signal.get(vid):
+                scores[vid] += base_score * 0.65 + 15.0  # Consensus boost across song-specific signals
+            elif not is_generic_fallback and not has_song_specific_signal.get(vid):
+                # Promote previously generic candidate to song-specific
+                scores[vid] = max(scores[vid], base_score + rank_bonus) + 12.0
+                candidates[vid]["vibe_reason"] = reason
+                has_song_specific_signal[vid] = True
             if is_confirmed:
                 lang_confirmed[vid] = True
                 if target_lang and not candidates[vid].get("language"):
@@ -713,54 +737,79 @@ async def get_song_radio(
         if movie and movie.lower() != track_name.lower() and movie.lower() in f"{album} {title}".lower():
             scores[vid] += 12.0
 
+    # --- Tier 1: Song-specific signals (always preferred) ---
     for idx, t in enumerate(you_might_like):
-        _process_track(t, 52.0, "You Might Also Like", language_corroborated=False, rank_bonus=max(0.0, 12.0 - idx * 0.8))
+        _process_track(t, 62.0, "You Might Also Like", language_corroborated=False, rank_bonus=max(0.0, 12.0 - idx * 0.8))
 
     for idx, t in enumerate(watch_tracks):
-        _process_track(t, 42.0, "Similar Vibe", language_corroborated=False, rank_bonus=max(0.0, 10.0 - idx * 0.5))
+        _process_track(t, 52.0, "Similar Vibe", language_corroborated=False, rank_bonus=max(0.0, 10.0 - idx * 0.5))
 
     for idx, t in enumerate(peer_artist_tracks):
-        _process_track(t, 38.0, "Similar Artist", language_corroborated=(target_lang == "english"), rank_bonus=max(0.0, 6.0 - idx * 0.5))
+        _process_track(t, 46.0, "Similar Artist", language_corroborated=(target_lang == "english"), rank_bonus=max(0.0, 6.0 - idx * 0.5))
 
     for t in graph_tracks:
-        _process_track(t, 38.0, "Listeners Also Played", language_corroborated=False)
-
-    for idx, t in enumerate(vibe_tracks):
-        _process_track(t, 30.0, f"{resolved_lang or 'Top'} Vibe Mix", language_corroborated=True, rank_bonus=max(0.0, 6.0 - idx * 0.4))
-
-    for idx, t in enumerate(normalized_trending):
-        _process_track(t, 28.0, f"Trending in {resolved_lang or 'Music'}", language_corroborated=True, rank_bonus=max(0.0, 6.0 - idx * 0.4))
+        _process_track(t, 44.0, "Listeners Also Played", language_corroborated=False)
 
     for t in artist_tracks:
-        _process_track(t, 26.0, f"More by {clean_artist or 'Artist'}", language_corroborated=bool(resolved_lang))
+        _process_track(t, 38.0, f"More by {clean_artist or 'Artist'}", language_corroborated=bool(resolved_lang))
 
     for t in movie_tracks:
-        _process_track(t, 24.0, f"From {movie}", language_corroborated=bool(resolved_lang))
+        _process_track(t, 36.0, f"From {movie}", language_corroborated=bool(resolved_lang))
 
     for t in affinity_tracks:
-        _process_track(t, 20.0, "From Your Likes", language_corroborated=False)
+        _process_track(t, 28.0, "From Your Likes", language_corroborated=False)
 
-    # For regional Indian radio, keep only language-confirmed candidates whenever >= 6 confirmed tracks exist
+    # --- Tier 2: Generic fallback pools (demoted & seed-rotated so they never replicate identically) ---
+    song_specific_count = sum(1 for ok in has_song_specific_signal.values() if ok)
+    min_desired_pool = max(limit, 12)
+
+    if song_specific_count < min_desired_pool:
+        for idx, t in enumerate(_rotate_for_seed(vibe_tracks)):
+            _process_track(
+                t,
+                16.0,
+                f"{resolved_lang or 'Top'} Vibe Mix",
+                language_corroborated=True,
+                rank_bonus=max(0.0, 5.0 - idx * 0.4),
+                is_generic_fallback=True,
+            )
+
+    if len(candidates) < min_desired_pool:
+        for idx, t in enumerate(_rotate_for_seed(normalized_trending)):
+            _process_track(
+                t,
+                8.0,
+                f"Trending in {resolved_lang or 'Music'}",
+                language_corroborated=True,
+                rank_bonus=max(0.0, 4.0 - idx * 0.3),
+                is_generic_fallback=True,
+            )
+
+    # Keep song-specific candidates strictly ahead of generic fallbacks unless confirmed filtering requires fallback
     confirmed_vids = [vid for vid, ok in lang_confirmed.items() if ok]
     if is_regional_indian and len(confirmed_vids) >= min(limit, 6):
         eligible_vids = confirmed_vids
     else:
         eligible_vids = list(scores.keys())
 
+    # Sort by (is_song_specific desc, score desc) so generic trending/vibe tracks never overtake song-specific picks
     pool_pairs = sorted(
         [(scores[vid], candidates[vid]) for vid in eligible_vids],
-        key=lambda x: x[0],
+        key=lambda x: (1 if has_song_specific_signal.get(x[1]["video_id"]) else 0, x[0]),
         reverse=True,
     )
 
-    # Save enriched candidate pool (up to 30 tracks) to MongoDB cache before dynamic exclusion
+    # Save enriched candidate pool (up to 30 tracks) to MongoDB cache ONLY when healthy song-specific radio data exists
     cached_pool: List[dict] = []
     for sc, trk in pool_pairs[:30]:
         entry = dict(trk)
         entry["_radio_score"] = round(sc, 2)
         cached_pool.append(entry)
 
-    if db is not None and video_id and cached_pool:
+    cluster_source_count = len(watch_tracks) + len(you_might_like) + len(peer_artist_tracks) + len(graph_tracks)
+    is_cacheable_radio = cluster_source_count >= 4 and len(cached_pool) >= 6
+
+    if db is not None and video_id and is_cacheable_radio:
         try:
             await db.recommendation_cache.update_one(
                 {"_id": cache_key},

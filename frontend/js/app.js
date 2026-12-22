@@ -416,10 +416,15 @@ async function initHomeFeed() {
     const browserCtx = updateGreeting();
     AppState.homeFeedSlot = browserCtx.slot;
     loadHomeRecentlyPlayed();
-    loadFeaturedArtists();
 
     try {
-        const feed = await API.get(`/api/recommendations/feed?hour=${encodeURIComponent(browserCtx.hour)}`);
+        // Wait briefly for initial cookie refresh so Home Feed fetches personalized data in one shot
+        if (typeof Auth !== 'undefined' && Auth._initRefreshPromise) {
+            await Auth._initRefreshPromise.catch(() => {});
+        }
+        const feedPromise = API.get(`/api/recommendations/feed?hour=${encodeURIComponent(browserCtx.hour)}`);
+        loadFeaturedArtists();
+        const feed = await feedPromise;
         if (feed) {
             AppState.homeFeed = feed;
             // Always keep hero greeting, CTA, and mood header synced to the user's browser clock
@@ -1136,6 +1141,12 @@ async function loadHomeRecentlyPlayed(forceRefresh = false) {
         // If authenticated, fetch authoritative listening history from MongoDB Atlas
         if (isAuthed) {
             try {
+                if (typeof Auth !== 'undefined' && Auth._initRefreshPromise) {
+                    await Auth._initRefreshPromise.catch(() => {});
+                }
+                if (requestSeq !== homeRecentlyPlayedRequestSeq || getRecentlyPlayedUserScope() !== scope) {
+                    return;
+                }
                 lastCrossDeviceHistorySyncTime = Date.now();
                 const data = await API.get('/api/history?limit=15', { cache: 'no-store' });
                 if (requestSeq !== homeRecentlyPlayedRequestSeq || getRecentlyPlayedUserScope() !== scope) {

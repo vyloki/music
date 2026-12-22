@@ -151,7 +151,9 @@ async def verify_password_async(plain_password: str, hashed_password: str) -> bo
 def create_access_token(
     user_id: str,
     username: str,
-    expires_delta: Optional[timedelta] = None
+    expires_delta: Optional[timedelta] = None,
+    session_id: Optional[str] = None,
+    token_version: int = 0,
 ) -> str:
     """Create a JWT access token."""
     expire = datetime.now(timezone.utc) + (
@@ -163,9 +165,12 @@ def create_access_token(
         "username": username,
         "type": "access",
         "jti": uuid.uuid4().hex,
+        "tv": int(token_version or 0),
         "exp": expire,
         "iat": datetime.now(timezone.utc),
     }
+    if session_id:
+        payload["sid"] = session_id
     return jwt.encode(
         payload,
         settings.jwt_secret_key,
@@ -175,7 +180,10 @@ def create_access_token(
 
 def create_refresh_token(
     user_id: str,
-    expires_delta: Optional[timedelta] = None
+    expires_delta: Optional[timedelta] = None,
+    session_id: Optional[str] = None,
+    token_version: int = 0,
+    jti: Optional[str] = None,
 ) -> str:
     """Create a JWT refresh token (longer lived)."""
     expire = datetime.now(timezone.utc) + (
@@ -185,10 +193,13 @@ def create_refresh_token(
     payload = {
         "sub": user_id,
         "type": "refresh",
-        "jti": uuid.uuid4().hex,
+        "jti": jti or uuid.uuid4().hex,
+        "tv": int(token_version or 0),
         "exp": expire,
         "iat": datetime.now(timezone.utc),
     }
+    if session_id:
+        payload["sid"] = session_id
     return jwt.encode(
         payload,
         settings.jwt_secret_key,
@@ -314,6 +325,30 @@ async def revoke_token(token: str, payload: Optional[dict] = None, db=None) -> N
             logger.debug(f"Revoke token DB note: {e}")
 
 
+def mark_session_revoked_cache(session_id: Optional[str], ttl: float = 86400.0 * 30) -> None:
+    """Mark a session ID as revoked in L1 cache for fast rejection across requests."""
+    if session_id:
+        revoked_jti_cache.set(f"sid_revoked:{session_id}", True, ttl=max(60.0, float(ttl)))
+
+
+async def is_session_revoked(session_id: Optional[str], db=None) -> bool:
+    """Return True if a per-device session ID has been revoked."""
+    if not session_id:
+        return False
+    if revoked_jti_cache.get(f"sid_revoked:{session_id}"):
+        return True
+    sessions_col = getattr(db, "user_sessions", None) if db is not None else None
+    if sessions_col is not None:
+        try:
+            doc = await sessions_col.find_one({"_id": session_id}, {"revoked_at": 1})
+            if doc and doc.get("revoked_at") is not None:
+                mark_session_revoked_cache(session_id)
+                return True
+        except Exception as e:
+            logger.debug(f"Session revocation check DB note: {e}")
+    return False
+
+
 async def is_token_revoked(payload: Optional[dict], token: str, db=None) -> bool:
     """Return True if a JWT has been revoked by jti or raw token."""
     if not token:
@@ -393,6 +428,14 @@ async def get_current_user(
             headers={"WWW-Authenticate": "Bearer"},
         )
 
+    session_id = payload.get("sid")
+    if session_id and await is_session_revoked(session_id, db=db):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Session has been revoked",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
     user_id = payload.get("sub")
     if not user_id or not ObjectId.is_valid(user_id):
         raise HTTPException(
@@ -414,8 +457,19 @@ async def get_current_user(
             detail="User not found",
         )
 
+    if "tv" in payload:
+        expected_tv = int(user.get("token_version") or 0)
+        if int(payload.get("tv") or 0) != expected_tv:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Session invalidated; please sign in again",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+
     # Convert ObjectId to string for serialization
     user["_id"] = str(user["_id"])
+    if session_id:
+        user["_session_id"] = session_id
     if request is not None:
         try:
             request.state.telemetry_user_id = user["_id"]

@@ -892,7 +892,8 @@
     flex: 1;
     min-height: 0;
     overflow: hidden;
-    padding: 8px var(--space-2xl) 32px;
+    /* Clear floating #player-bar (bottom: 14px + height) plus indicator pill & breathing room */
+    padding: 8px var(--space-2xl) calc(var(--player-height) + 46px);
     display: flex;
     justify-content: center;
     align-items: stretch;
@@ -911,7 +912,7 @@
     z-index: 6;
     color: var(--text-secondary);
     pointer-events: none;
-    padding-bottom: calc(var(--player-height) + 24px);
+    padding-bottom: calc(var(--player-height) + 46px);
 }
 
 .lyrics-content {
@@ -925,14 +926,13 @@
     -ms-overflow-style: none;
     position: relative;
     text-align: left;
-    padding: var(--space-xl) var(--space-xl) calc(var(--player-height) + 18px) var(--space-xl);
-    scroll-padding-bottom: calc(var(--player-height) + 18px);
+    padding: var(--space-xl);
+    scroll-padding-bottom: var(--space-xl);
     background: var(--glass-bg);
     backdrop-filter: blur(18px);
     -webkit-backdrop-filter: blur(18px);
     border: var(--glass-border);
-    border-bottom: none;
-    border-radius: var(--radius-xl) var(--radius-xl) 0 0;
+    border-radius: var(--radius-xl);
     box-shadow: var(--glass-shadow);
 }
 

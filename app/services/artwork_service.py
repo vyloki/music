@@ -8,7 +8,9 @@ only professional song covers are displayed, never YouTube video thumbnails.
 import asyncio
 import logging
 import re
+from datetime import datetime, timedelta, timezone
 from typing import Optional
+from app.database import database
 from app.utils.cache import TTLCache
 from app.services.http_client import get_http_client
 from app.utils.serializers import clean_spotify_title
@@ -335,23 +337,65 @@ async def get_official_artwork(
         if not vid:
             return None
 
-    inflight_key = f"{cache_key}|{vid}"
-    task = _artwork_inflight.get(inflight_key)
+    # L2 MongoDB cache check (survives restarts/deploys, eliminates cold iTunes/Deezer storms)
+    db = database.db
+    if db is not None:
+        try:
+            doc = await db.artwork_cache.find_one({"_id": cache_key})
+            if doc:
+                cached_at = doc.get("cached_at")
+                art_val = sanitize_artwork_url(doc.get("artwork_url") or "")
+                now_utc = datetime.now(timezone.utc)
+                if isinstance(cached_at, datetime) and cached_at.tzinfo is None:
+                    cached_at = cached_at.replace(tzinfo=timezone.utc)
+                if art_val and (not isinstance(cached_at, datetime) or cached_at > now_utc - timedelta(days=30)):
+                    artwork_l1_cache.set(cache_key, art_val, ttl=86400.0)
+                    return art_val
+                if not art_val and not vid and isinstance(cached_at, datetime) and cached_at > now_utc - timedelta(hours=6):
+                    artwork_l1_cache.set(cache_key, "", ttl=300.0)
+                    return None
+        except Exception as e:
+            logger.debug(f"Artwork L2 cache lookup skipped for '{cache_key}': {e}")
+
+    inflight_key = cache_key if not vid else f"{cache_key}|{vid}"
+    task = _artwork_inflight.get(cache_key) or _artwork_inflight.get(inflight_key)
     if task is None:
         task = asyncio.create_task(
             _resolve_official_artwork_uncached(clean_t, clean_a, clean_m, hint, vid)
         )
-        _artwork_inflight[inflight_key] = task
+        _artwork_inflight[cache_key] = task
+        if inflight_key != cache_key:
+            _artwork_inflight[inflight_key] = task
 
     try:
         resolved = await task
     finally:
+        if _artwork_inflight.get(cache_key) is task:
+            _artwork_inflight.pop(cache_key, None)
         if _artwork_inflight.get(inflight_key) is task:
             _artwork_inflight.pop(inflight_key, None)
 
     if resolved:
         artwork_l1_cache.set(cache_key, resolved, ttl=86400.0)
+        if db is not None:
+            try:
+                await db.artwork_cache.update_one(
+                    {"_id": cache_key},
+                    {"$set": {"artwork_url": resolved, "cached_at": datetime.now(timezone.utc)}},
+                    upsert=True,
+                )
+            except Exception as e:
+                logger.debug(f"Artwork L2 cache write skipped for '{cache_key}': {e}")
         return resolved
 
     artwork_l1_cache.set(cache_key, "", ttl=300.0)
+    if db is not None:
+        try:
+            await db.artwork_cache.update_one(
+                {"_id": cache_key},
+                {"$set": {"artwork_url": "", "cached_at": datetime.now(timezone.utc)}},
+                upsert=True,
+            )
+        except Exception:
+            pass
     return None

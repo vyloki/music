@@ -1375,6 +1375,7 @@ class WaveDeviceSession:
     is_playing: bool = False
     current_track: Optional[Dict[str, Any]] = None
     track_id: Optional[str] = None
+    controller_device_id: Optional[str] = None
     state_seq: int = 0
     position: float = 0.0
     duration: float = 0.0
@@ -1395,6 +1396,7 @@ class WaveDeviceSession:
             "is_playing": self.is_playing,
             "current_track": self.current_track,
             "track_id": self.track_id or (self.current_track.get("video_id") if isinstance(self.current_track, dict) else None),
+            "controller_device_id": self.controller_device_id,
             "state_seq": self.state_seq,
             "position": round(self.position, 2),
             "duration": round(self.duration, 2),
@@ -1451,6 +1453,9 @@ class WaveConnectHub:
                 websocket=websocket,
                 is_playing=existing.is_playing if existing else False,
                 current_track=existing.current_track if existing else None,
+                track_id=existing.track_id if existing else None,
+                controller_device_id=existing.controller_device_id if existing else None,
+                state_seq=existing.state_seq if existing else 0,
                 position=existing.position if existing else 0.0,
                 duration=existing.duration if existing else 0.0,
                 volume=existing.volume if existing else 80,
@@ -1463,6 +1468,7 @@ class WaveConnectHub:
 
     async def unregister(self, device_id: str, websocket: Optional[WebSocket] = None) -> None:
         room = None
+        orphaned_receivers: List[WaveDeviceSession] = []
         async with self._lock:
             existing = self._sessions.get(device_id)
             if not existing:
@@ -1474,6 +1480,33 @@ class WaveConnectHub:
                 room = session.room
                 if self._code_index.get(session.pair_code) == device_id:
                     self._code_index.pop(session.pair_code, None)
+                # Stop any /tv receiver that was actively driven by the disconnected controller
+                for other in list(self._sessions.values()):
+                    if other.controller_device_id == device_id:
+                        other.controller_device_id = None
+                        other.is_playing = False
+                        other.state_seq += 1
+                        orphaned_receivers.append(other)
+
+        for receiver in orphaned_receivers:
+            try:
+                await receiver.websocket.send_json({
+                    "type": "command",
+                    "command": "controller_disconnected",
+                    "payload": {
+                        "clear_queue": True,
+                        "reason": "controller_offline",
+                    },
+                    "from_device_id": device_id,
+                })
+            except Exception:
+                pass
+            await self._broadcast_to_room(
+                receiver.room,
+                {"type": "device_state", "device": receiver.to_lean_dict(), "event": "controller_disconnected"},
+                exclude_id=receiver.device_id,
+            )
+
         if room:
             await self.broadcast_room_devices(room)
 
@@ -1586,6 +1619,14 @@ class WaveConnectHub:
         if not sess:
             return {"ok": False, "error": "Target Wave device is offline"}
         cmd_payload = dict(payload or {})
+        if sender_device_id and command in ("play_track", "sync_queue", "resume", "pause", "toggle_play", "seek", "next", "prev", "set_volume"):
+            sess.controller_device_id = sender_device_id
+        elif command in ("stop", "controller_disconnected"):
+            sess.controller_device_id = None
+            sess.is_playing = False
+            sess.state_seq += 1
+            cmd_payload.setdefault("clear_queue", True)
+
         if command == "play_track" and isinstance(cmd_payload.get("track"), dict):
             track = cmd_payload["track"]
             new_tid = str(track.get("video_id") or "")
@@ -1603,7 +1644,7 @@ class WaveConnectHub:
             except (TypeError, ValueError):
                 sess.duration = 0.0
             sess.is_playing = True
-            cmd_payload.setdefault("state_seq", sess.state_seq)
+            cmd_payload["state_seq"] = sess.state_seq
         msg = {
             "type": "command",
             "command": command,

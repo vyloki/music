@@ -54,6 +54,7 @@
         isPlaying: false,
         volume: 80,
         lyrics: [],
+        lyricsIsAutoPaced: false,
         activeLyricIndex: -1,
         lyricsRequestToken: 0,
         playbackToken: 0,
@@ -237,9 +238,46 @@
         });
     }
 
+    function buildAutoPacedLyrics(plainText, durationSec) {
+        const rawLines = String(plainText || '')
+            .split(/\r?\n/)
+            .map((l) => l.trim())
+            .filter(Boolean);
+        if (!rawLines.length) return [];
+        const dur = Number(durationSec) > 15 ? Number(durationSec) : Math.max(60, rawLines.length * 4);
+        const startPad = Math.min(8, dur * 0.04);
+        const endPad = Math.min(10, dur * 0.06);
+        const usable = Math.max(10, dur - startPad - endPad);
+        const step = usable / rawLines.length;
+        return rawLines.map((text, idx) => ({
+            time: Math.round((startPad + idx * step) * 100) / 100,
+            text,
+        }));
+    }
+
+    function renderLyricLines(lines, badgeText, isAutoPaced = false) {
+        state.lyrics = lines;
+        state.lyricsIsAutoPaced = isAutoPaced;
+        state.activeLyricIndex = -1;
+        if (els.lyricsBadge) els.lyricsBadge.textContent = badgeText;
+        els.lyricsBox.innerHTML = state.lyrics
+            .map((l, idx) => `<div class="tv-lyric-line" data-idx="${idx}">${escapeHtml(l.text)}</div>`)
+            .join('');
+        els.lyricsBox.querySelectorAll('.tv-lyric-line').forEach((node) => {
+            node.addEventListener('click', () => {
+                const idx = Number(node.dataset.idx);
+                if (Number.isInteger(idx) && state.lyrics[idx]) {
+                    seekPlayback(state.lyrics[idx].time);
+                }
+            });
+        });
+        syncLyricsToTime(getCurrentPosition());
+    }
+
     async function loadLyrics(track) {
         const reqToken = ++state.lyricsRequestToken;
         state.lyrics = [];
+        state.lyricsIsAutoPaced = false;
         state.activeLyricIndex = -1;
         if (!els.lyricsBox) return;
         if (els.lyricsBadge) els.lyricsBadge.textContent = 'Loading';
@@ -288,31 +326,17 @@
                 : (typeof data.plain_lyrics === 'string' ? data.plain_lyrics : '');
 
             if (syncedList.length > 0) {
-                state.lyrics = syncedList
+                const normalized = syncedList
                     .map((l) => ({
                         time: Number(l.time ?? l.start ?? 0),
                         text: String(l.text || ''),
                     }))
                     .filter((l) => Number.isFinite(l.time) && l.text.trim().length > 0)
                     .sort((a, b) => a.time - b.time);
-                if (els.lyricsBadge) els.lyricsBadge.textContent = 'Synced';
-                els.lyricsBox.innerHTML = state.lyrics
-                    .map((l, idx) => `<div class="tv-lyric-line" data-idx="${idx}">${escapeHtml(l.text)}</div>`)
-                    .join('');
-                els.lyricsBox.querySelectorAll('.tv-lyric-line').forEach((node) => {
-                    node.addEventListener('click', () => {
-                        const idx = Number(node.dataset.idx);
-                        if (Number.isInteger(idx) && state.lyrics[idx]) {
-                            seekPlayback(state.lyrics[idx].time);
-                        }
-                    });
-                });
-                // Sync immediately to current playback position without waiting for next tick
-                state.activeLyricIndex = -1;
-                syncLyricsToTime(getCurrentPosition());
+                renderLyricLines(normalized, 'Synced', false);
             } else if (plainText.trim()) {
-                if (els.lyricsBadge) els.lyricsBadge.textContent = 'Lyrics';
-                els.lyricsBox.innerHTML = `<div class="tv-lyric-plain">${escapeHtml(plainText.trim())}</div>`;
+                const paced = buildAutoPacedLyrics(plainText, getCurrentDuration() || track.duration || 0);
+                renderLyricLines(paced, 'Auto', true);
             } else {
                 if (els.lyricsBadge) els.lyricsBadge.textContent = '';
                 const emptyMsg = data.source === 'instrumental'
@@ -487,6 +511,49 @@
         seekAndPlay();
     }
 
+    function stopPlayback(opts = {}) {
+        const clearQueue = Boolean(opts.clearQueue);
+        const returnToIdle = Boolean(opts.returnToIdle);
+        state.playbackToken += 1;
+        state.isPlaying = false;
+        stopSyncLoop();
+        clearInterval(state.ytPollTimer);
+        if (state.ytPlayer && typeof state.ytPlayer.stopVideo === 'function') {
+            try { state.ytPlayer.stopVideo(); } catch (e) {}
+        }
+        try {
+            state.audio.pause();
+            if (returnToIdle) {
+                state.audio.removeAttribute('src');
+                state.audio.load();
+            }
+        } catch (e) {}
+        if (clearQueue) {
+            state.queue = [];
+            state.queueIndex = -1;
+            state.preloadedTrackId = null;
+            try {
+                state.preloadAudio.removeAttribute('src');
+                state.preloadAudio.load();
+            } catch (e) {}
+        }
+        if (returnToIdle) {
+            state.currentTrack = null;
+            state.lyrics = [];
+            state.lyricsIsAutoPaced = false;
+            state.activeLyricIndex = -1;
+            resetProgressUI(null, 0);
+            els.stageSection?.classList.add('hidden');
+            els.idleSection?.classList.remove('hidden');
+            if (els.connStatus && opts.reason) {
+                els.connStatus.textContent = opts.reason;
+            }
+            document.title = 'Wave TV — Connect Receiver';
+        }
+        updatePlayButtonUI();
+        sendStateUpdate({ position: returnToIdle ? 0 : getCurrentPosition() });
+    }
+
     function pausePlayback() {
         if (state.useYT && state.ytPlayer) {
             try { state.ytPlayer.pauseVideo(); } catch (e) {}
@@ -559,6 +626,14 @@
     }
 
     state.audio.addEventListener('timeupdate', updateProgressUI);
+    state.audio.addEventListener('loadedmetadata', () => {
+        // Re-pace plain auto-scrolled lyrics once exact audio duration is known
+        if (state.lyricsIsAutoPaced && state.lyrics.length > 0 && state.audio.duration > 15) {
+            const plainText = state.lyrics.map((l) => l.text).join('\n');
+            const repaced = buildAutoPacedLyrics(plainText, state.audio.duration);
+            renderLyricLines(repaced, 'Auto', true);
+        }
+    });
     state.audio.addEventListener('play', () => {
         state.isPlaying = true;
         startSyncLoop();
@@ -619,7 +694,17 @@
             if (getCurrentPosition() > 3) seekPlayback(0);
             else playQueueOffset(-1);
         } else if (cmd === 'stop') {
-            pausePlayback();
+            stopPlayback({
+                clearQueue: Boolean(p.clear_queue),
+                returnToIdle: Boolean(p.clear_queue),
+                reason: p.clear_queue ? 'Ready to cast' : undefined,
+            });
+        } else if (cmd === 'controller_disconnected') {
+            stopPlayback({
+                clearQueue: true,
+                returnToIdle: true,
+                reason: 'Controller disconnected',
+            });
         }
     }
 

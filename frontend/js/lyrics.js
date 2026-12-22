@@ -468,6 +468,7 @@ const Lyrics = {
 
         this.currentTrackId = track.video_id;
         this.syncedLines = [];
+        this.isAutoPaced = false;
         this.activeIndex = -1;
         this.isUserScrolling = false;
         this.syncOffset = 0.0; // Auto-calibrated by backend Auto-Sync Engine
@@ -539,11 +540,33 @@ const Lyrics = {
                 }
                 this.syncToTime(curTime);
             } else if (res && res.plain) {
-                if (badgeEl) {
-                    badgeEl.textContent = 'Plain Lyrics';
-                    badgeEl.style.display = 'inline-block';
+                const dur = Number(track.duration || (typeof Player?.getEffectiveDuration === 'function' ? Player.getEffectiveDuration() : 0) || 0);
+                const paced = this._buildAutoPacedLines(res.plain, dur);
+                if (paced.length > 0) {
+                    this.syncedLines = paced;
+                    this.isAutoPaced = true;
+                    if (badgeEl) {
+                        badgeEl.textContent = 'Auto-Paced';
+                        badgeEl.style.display = 'inline-block';
+                    }
+                    this.renderSynced();
+                    let curTime = 0;
+                    if (Player?.activeEngine === 'cast' && typeof CastManager !== 'undefined') {
+                        const castTrackId = CastManager._activeTrackId || Player.currentTrack?.video_id;
+                        curTime = (castTrackId === track.video_id) ? (CastManager.remoteState.position || 0) : 0;
+                    } else {
+                        curTime = (typeof Player?.getEffectiveTime === 'function')
+                            ? Player.getEffectiveTime()
+                            : (Player?.audio?.currentTime || 0);
+                    }
+                    this.syncToTime(curTime);
+                } else {
+                    if (badgeEl) {
+                        badgeEl.textContent = 'Plain Lyrics';
+                        badgeEl.style.display = 'inline-block';
+                    }
+                    if (contentEl) contentEl.innerHTML = `<div class="lyrics-plain">${escapeHtml(res.plain)}</div>`;
                 }
-                if (contentEl) contentEl.innerHTML = `<div class="lyrics-plain">${escapeHtml(res.plain)}</div>`;
             } else {
                 if (badgeEl) badgeEl.style.display = 'none';
                 const emptyMsg = res?.source === 'instrumental'
@@ -722,6 +745,23 @@ const Lyrics = {
         }
         lines.sort((a, b) => a.time - b.time);
         return lines;
+    },
+
+    _buildAutoPacedLines(plainText, durationSec) {
+        const rawLines = String(plainText || '')
+            .split(/\r?\n/)
+            .map(l => l.trim())
+            .filter(Boolean);
+        if (!rawLines.length) return [];
+        const dur = Number(durationSec) > 15 ? Number(durationSec) : Math.max(60, rawLines.length * 4);
+        const startPad = Math.min(8, dur * 0.04);
+        const endPad = Math.min(10, dur * 0.06);
+        const usable = Math.max(10, dur - startPad - endPad);
+        const step = usable / rawLines.length;
+        return rawLines.map((text, idx) => ({
+            time: Math.round((startPad + idx * step) * 100) / 100,
+            text,
+        }));
     }
 };
 

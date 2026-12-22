@@ -89,6 +89,10 @@ class Database:
             ("revoked_tokens", "jti", {"sparse": True}),
             ("revoked_tokens", "revoked_at", {"expireAfterSeconds": 86400 * 30}),
 
+            # Per-device user sessions (multi-device auth & selective revocation)
+            ("user_sessions", [("user_id", 1), ("revoked_at", 1), ("last_seen_at", -1)], {}),
+            ("user_sessions", "expires_at", {"expireAfterSeconds": 0}),
+
             # Email OTPs (account verification & password reset)
             ("email_otps", [("email", 1), ("purpose", 1)], {"unique": True}),
             ("email_otps", "expires_at", {"expireAfterSeconds": 0}),
@@ -100,6 +104,7 @@ class Database:
             ("song_cache", "cached_at", {"expireAfterSeconds": 86400 * 7}),
             ("lyrics_cache", "cached_at", {"expireAfterSeconds": 86400 * 30}),
             ("artist_image_cache", "cached_at", {"expireAfterSeconds": 86400 * 30}),
+            ("artwork_cache", "cached_at", {"expireAfterSeconds": 86400 * 30}),
 
             # Backend Ops Telemetry & Audit Logs (TTL-bounded)
             ("ops_telemetry_hourly", "hour_start", {"expireAfterSeconds": 86400 * 30}),

@@ -214,7 +214,7 @@ class TestSmartRadioRecommendationQuality(unittest.IsolatedAsyncioTestCase):
         ]
         mock_db = MagicMock()
         mock_db.recommendation_cache.find_one = AsyncMock(return_value={
-            "_id": "radio_v2:JGwWNGJdvx8:english",
+            "_id": "radio_v3:JGwWNGJdvx8:english",
             "language": "English",
             "tracks": fake_pool,
         })
@@ -231,6 +231,110 @@ class TestSmartRadioRecommendationQuality(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("trk3", ids)  # excluded by video_id
         self.assertIn("trk2", ids)
         self.assertIn("trk4", ids)
+
+    async def test_vibe_and_trending_never_double_score_or_outrank_song_specific_tracks(self):
+        """
+        Regression test for the live queue-replication bug:
+        Even if `vibe_q` and `trending` return the exact same popular songs (e.g. Cheliya Cheliya /
+        Urike Urike / Chiru Chiru), they must NOT double-score each other and must NOT outrank
+        song-specific tracks from `you_might_like`, `watch_tracks`, `artist_tracks`, or `movie_tracks`.
+        """
+        shared_generic = [
+            {"video_id": "gen_1", "title": "Cheliya Cheliya", "artist": "Harris Jayaraj", "album": "Gharshana", "language": "Telugu", "duration": 240, "is_art_track": True, "is_official": True},
+            {"video_id": "gen_2", "title": "Urike Urike", "artist": "Sid Sriram", "album": "Hit 2", "language": "Telugu", "duration": 210, "is_art_track": True, "is_official": True},
+            {"video_id": "gen_3", "title": "Chikiri Chikiri", "artist": "A.R. Rahman", "album": "Peddi", "language": "Telugu", "duration": 220, "is_art_track": True, "is_official": True},
+        ]
+        generic_trending = [
+            {"id": "gen_1", "title": "Cheliya Cheliya", "subtitle": "Gharshana • Telugu"},
+            {"id": "gen_2", "title": "Urike Urike", "subtitle": "Hit 2 • Telugu"},
+            {"id": "gen_3", "title": "Chikiri Chikiri", "subtitle": "Peddi • Telugu"},
+        ]
+
+        async def _fake_search(q, max_results=12, filter_mode="song", expand_albums=False):
+            ql = q.lower()
+            if "my artist" in ql:
+                return [
+                    {"video_id": "art_1", "title": "Artist Hit One", "artist": "My Artist", "language": "Telugu", "duration": 210, "is_art_track": True, "is_official": True},
+                    {"video_id": "art_2", "title": "Artist Hit Two", "artist": "My Artist", "language": "Telugu", "duration": 215, "is_art_track": True, "is_official": True},
+                ]
+            if "my movie" in ql:
+                return [
+                    {"video_id": "mov_1", "title": "Movie Song One", "artist": "Other Singer", "album": "My Movie", "language": "Telugu", "duration": 205, "is_art_track": True, "is_official": True},
+                ]
+            return shared_generic
+
+        with patch.object(rec.database, "db", None), \
+             patch.object(rec, "get_radio_cluster", new=AsyncMock(return_value={"watch_tracks": [], "you_might_like": [], "similar_artists": []})), \
+             patch.object(rec, "search_youtube", side_effect=_fake_search), \
+             patch.object(rec, "get_trending_tracks", new=AsyncMock(return_value=generic_trending)):
+            tracks = await rec.get_song_radio(
+                {"video_id": "seed_a", "title": "Seed Song", "artist": "My Artist", "movie": "My Movie", "language": "Telugu"},
+                limit=6,
+            )
+
+        ids = [t["video_id"] for t in tracks]
+        # Song-specific movie & artist tracks MUST appear ahead of generic Cheliya Cheliya / Urike Urike / Chikiri Chikiri
+        self.assertIn("mov_1", ids[:3])
+        self.assertIn("art_1", ids[:3])
+        for gen_id in ("gen_1", "gen_2", "gen_3"):
+            if gen_id in ids:
+                self.assertGreater(ids.index(gen_id), max(ids.index("mov_1"), ids.index("art_1")))
+
+    async def test_degraded_empty_cluster_is_not_cached_in_mongodb(self):
+        """When YTMusic radio cluster fails/times out, do NOT poison the 2h MongoDB cache with generic fallbacks."""
+        mock_db = MagicMock()
+        mock_db.recommendation_cache.find_one = AsyncMock(return_value=None)
+        mock_db.recommendation_cache.update_one = AsyncMock()
+        mock_db.recommendation_graph.find_one = AsyncMock(return_value=None)
+
+        fb_titles = [
+            "Alpha Melody", "Bravo Rhythm", "Charlie Dawn", "Delta Echo",
+            "Ember Skies", "Forest Breeze", "Golden Horizon", "Harbor Lights",
+        ]
+        fallback_pool = [
+            {"video_id": f"fb_{i}", "title": fb_titles[i], "artist": f"Artist {i}", "language": "Telugu", "duration": 210, "is_art_track": True, "is_official": True}
+            for i in range(len(fb_titles))
+        ]
+
+        with patch.object(rec.database, "db", mock_db), \
+             patch.object(rec, "get_radio_cluster", new=AsyncMock(return_value={"watch_tracks": [], "you_might_like": [], "similar_artists": []})), \
+             patch.object(rec, "search_youtube", new=AsyncMock(return_value=fallback_pool)), \
+             patch.object(rec, "get_trending_tracks", new=AsyncMock(return_value=[])):
+            tracks = await rec.get_song_radio(
+                {"video_id": "timeout_seed", "title": "Seed Timeout", "artist": "Some Artist", "language": "Telugu"},
+                limit=6,
+            )
+
+        self.assertEqual(len(tracks), 6)
+        mock_db.recommendation_cache.update_one.assert_not_awaited()
+
+    async def test_cross_seed_fallback_rotation_avoids_identical_queue_order(self):
+        """Two distinct seeds hitting fallback must receive rotated orderings, never the exact same list."""
+        distinct_titles = [
+            "Silver River", "Crimson Moon", "Velvet Dusk", "Amber Breeze",
+            "Quiet Valley", "Ocean Whisper", "Rising Sun", "Starlight Path",
+            "Misty Hills", "Copper Leaf", "Indigo Night", "Jasmine Rain",
+        ]
+        shared_pool = [
+            {"video_id": f"s_{i}", "title": distinct_titles[i], "artist": f"Singer {distinct_titles[i].split()[0]}", "language": "Telugu", "duration": 200 + i, "is_art_track": True, "is_official": True}
+            for i in range(len(distinct_titles))
+        ]
+        async def _only_generic_search(q, max_results=12, filter_mode="song", expand_albums=False):
+            return shared_pool if "melody hit songs" in q.lower() else []
+
+        with patch.object(rec.database, "db", None), \
+             patch.object(rec, "get_radio_cluster", new=AsyncMock(return_value={"watch_tracks": [], "you_might_like": [], "similar_artists": []})), \
+             patch.object(rec, "search_youtube", side_effect=_only_generic_search), \
+             patch.object(rec, "get_trending_tracks", new=AsyncMock(return_value=[])):
+            a = await rec.get_song_radio({"video_id": "seed_alpha_111", "title": "Alpha", "artist": "A", "language": "Telugu"}, limit=8)
+            b = await rec.get_song_radio({"video_id": "seed_omega_999", "title": "Omega", "artist": "B", "language": "Telugu"}, limit=8)
+
+        self.assertNotEqual([t["video_id"] for t in a], [t["video_id"] for t in b])
+
+    def test_radio_uses_v3_cache_key(self):
+        rec_src = (ROOT_DIR / "app" / "services" / "recommendation_service.py").read_text(encoding="utf-8")
+        self.assertIn("radio_v3:", rec_src)
+        self.assertNotIn("radio_v2:", rec_src)
 
 
 class TestRecommendationsRadioRoute(unittest.TestCase):

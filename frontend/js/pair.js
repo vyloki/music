@@ -39,6 +39,8 @@ const PairManager = {
     _clockSamples: [],
     _swapRequestPending: false,
     _initialized: false,
+    _authSyncedUserId: null,
+    _lastAuthSyncAt: 0,
 
     init() {
         if (this._initialized) return;
@@ -86,15 +88,30 @@ const PairManager = {
 
     onAuthChanged(isAuthenticated) {
         if (isAuthenticated && typeof Auth !== 'undefined' && Auth.hasSession()) {
+            const currentUid = AppState.user?.id ? String(AppState.user.id) : '';
             if (AppState.user?.pair_code) {
                 this.myPairCode = AppState.user.pair_code;
                 this._updateProfilePairCodeBadge();
             }
+            const now = Date.now();
+            if (
+                currentUid &&
+                this._authSyncedUserId === currentUid &&
+                (now - this._lastAuthSyncAt < 3000) &&
+                this.ws
+            ) {
+                this._processPendingScan();
+                return;
+            }
+            this._authSyncedUserId = currentUid || null;
+            this._lastAuthSyncAt = now;
             this.connectWebSocket();
             this.refreshOverview();
             this.refreshNotifications();
             this._processPendingScan();
         } else {
+            this._authSyncedUserId = null;
+            this._lastAuthSyncAt = 0;
             this.disconnectWebSocket();
             this.myPairCode = '';
             this.pairs = [];

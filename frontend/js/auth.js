@@ -7,6 +7,9 @@
 const Auth = {
     _eventsBound: false,
     _accessToken: null,
+    _initRefreshPromise: null,
+    _authChannel: null,
+    _lastCrossTabRefreshAt: 0,
     _pendingRegisterPayload: null,
     _pendingResetEmail: '',
     _otpCooldownTimers: {},
@@ -60,17 +63,21 @@ const Auth = {
                     localStorage.getItem('wave_session_active') === '1'
                 );
                 if (needsCookieRefresh) {
-                    this.refreshToken().then((ok) => {
-                        if (!ok) return;
+                    const refreshTask = this.refreshToken().then((ok) => {
+                        if (this._initRefreshPromise === refreshTask) {
+                            this._initRefreshPromise = null;
+                        }
+                        if (!ok) return false;
+                        // saveSession() already triggered Lyrics, PairManager, and CastManager sync.
                         this.syncAndRefreshRecentlyPlayed();
-                        if (typeof initHomeFeed === 'function') {
-                            initHomeFeed();
-                        }
-                        if (typeof Lyrics !== 'undefined' && typeof Lyrics.syncWithCurrentUser === 'function') {
-                            Lyrics.syncWithCurrentUser();
-                        }
                         this.refreshUserProfile();
-                    }).catch(() => {});
+                        return true;
+                    }).catch(() => false).finally(() => {
+                        if (this._initRefreshPromise === refreshTask) {
+                            this._initRefreshPromise = null;
+                        }
+                    });
+                    this._initRefreshPromise = refreshTask;
                 } else {
                     this.syncAndRefreshRecentlyPlayed();
                     if (typeof Lyrics !== 'undefined' && typeof Lyrics.syncWithCurrentUser === 'function') {
@@ -89,6 +96,39 @@ const Auth = {
         }
 
         this.bindEvents();
+        this._initCrossTabSync();
+    },
+
+    _initCrossTabSync() {
+        if (this._authChannel || typeof BroadcastChannel === 'undefined') return;
+        try {
+            const channel = new BroadcastChannel('wave_auth');
+            channel.onmessage = (event) => {
+                const msg = event?.data;
+                if (!msg || !msg.type) return;
+                if (msg.type === 'logout') {
+                    this.logout({ fromBroadcast: true });
+                } else if (msg.type === 'refresh' || msg.type === 'login') {
+                    if (msg.type === 'refresh') {
+                        this._lastCrossTabRefreshAt = Date.now();
+                    }
+                    if (msg.user && typeof msg.user === 'object') {
+                        AppState.user = msg.user;
+                        AppState.isAuthenticated = true;
+                        this.showApp();
+                        this.updateUI();
+                    }
+                }
+            };
+            this._authChannel = channel;
+        } catch (e) {}
+    },
+
+    _broadcastAuthEvent(type, extra = {}) {
+        if (!this._authChannel) return;
+        try {
+            this._authChannel.postMessage({ type, ts: Date.now(), ...extra });
+        } catch (e) {}
     },
 
     clearSensitiveInputs() {
@@ -272,8 +312,10 @@ const Auth = {
         if (!this.hasSession() || !AppState.user?.id) return;
         const targetUserId = String(AppState.user.id);
         try {
+            const prevPairCode = AppState.user?.pair_code || '';
             const freshUser = await API.get('/api/auth/me');
             if (freshUser && freshUser.id && AppState.isAuthenticated && AppState.user?.id && String(AppState.user.id) === targetUserId) {
+                const pairCodeChanged = Boolean(freshUser.pair_code && freshUser.pair_code !== prevPairCode);
                 AppState.user = freshUser;
                 try {
                     localStorage.setItem('wave_user', JSON.stringify(this._sanitizeUserForStorage(freshUser)));
@@ -282,7 +324,7 @@ const Auth = {
                 if (typeof Lyrics !== 'undefined' && typeof Lyrics.syncWithCurrentUser === 'function') {
                     Lyrics.syncWithCurrentUser();
                 }
-                if (typeof PairManager !== 'undefined' && typeof PairManager.onAuthChanged === 'function') {
+                if (pairCodeChanged && typeof PairManager !== 'undefined' && typeof PairManager.onAuthChanged === 'function') {
                     PairManager.onAuthChanged(true);
                 }
             }
@@ -465,13 +507,18 @@ const Auth = {
                 if (typeof resetSearchHistoryCache === 'function') {
                     resetSearchHistoryCache();
                 }
-                await this.syncLocalHistoryToCloud(true);
+                const hasGuestHistory = Boolean(localStorage.getItem('wave_recently_played_guest'));
+                if (hasGuestHistory) {
+                    await this.syncLocalHistoryToCloud(true);
+                } else {
+                    this._hasSyncedHistory = true;
+                }
                 if (typeof loadSearchHistory === 'function') {
                     loadSearchHistory(true);
                 }
                 showToast(`Welcome back, ${data.user.display_name || data.user.username}!`, 'success');
 
-                // Refresh library & home
+                // Refresh library & home without blocking Recently Played / song cards
                 try {
                     localStorage.removeItem('wave_liked_tracks');
                     localStorage.removeItem('wave_extract_history');
@@ -486,6 +533,9 @@ const Auth = {
                 }
                 if (typeof Extract !== 'undefined' && typeof Extract.loadHistory === 'function') {
                     Extract.loadHistory(true);
+                }
+                if (typeof initHomeFeed === 'function') {
+                    initHomeFeed();
                 }
                 if (typeof loadHomeRecentlyPlayed === 'function') {
                     await loadHomeRecentlyPlayed(true);
@@ -528,7 +578,12 @@ const Auth = {
         if (typeof resetSearchHistoryCache === 'function') {
             resetSearchHistoryCache();
         }
-        await this.syncLocalHistoryToCloud(true);
+        const hasGuestHistory = Boolean(localStorage.getItem('wave_recently_played_guest'));
+        if (hasGuestHistory) {
+            await this.syncLocalHistoryToCloud(true);
+        } else {
+            this._hasSyncedHistory = true;
+        }
         if (typeof loadSearchHistory === 'function') {
             loadSearchHistory(true);
         }
@@ -548,6 +603,9 @@ const Auth = {
         }
         if (typeof Extract !== 'undefined' && typeof Extract.loadHistory === 'function') {
             Extract.loadHistory(true);
+        }
+        if (typeof initHomeFeed === 'function') {
+            initHomeFeed();
         }
         if (typeof loadHomeRecentlyPlayed === 'function') {
             await loadHomeRecentlyPlayed(true);
@@ -819,7 +877,7 @@ const Auth = {
         }
     },
 
-    saveSession(data) {
+    saveSession(data, options = {}) {
         const useCookieAuth = Boolean(data.cookie_auth === true && !this._isNativePlatform());
         if (useCookieAuth) {
             // Keep token only in memory; HttpOnly cookies handle persistent browser auth
@@ -833,10 +891,15 @@ const Auth = {
             localStorage.setItem('wave_refresh_token', data.refresh_token);
             localStorage.removeItem('wave_session_active');
         }
-        localStorage.setItem('wave_user', JSON.stringify(this._sanitizeUserForStorage(data.user)));
+        const safeUser = this._sanitizeUserForStorage(data.user);
+        localStorage.setItem('wave_user', JSON.stringify(safeUser));
 
         AppState.user = data.user;
         AppState.isAuthenticated = true;
+
+        if (!options.silentBroadcast) {
+            this._broadcastAuthEvent(options.broadcastType || 'login', { user: safeUser });
+        }
 
         if (typeof Lyrics !== 'undefined' && typeof Lyrics.syncWithCurrentUser === 'function') {
             Lyrics.syncWithCurrentUser();
@@ -869,19 +932,26 @@ const Auth = {
             return this._refreshPromise;
         }
 
-        this._refreshPromise = (async () => {
+        const performRefresh = async () => {
             try {
+                // Re-read latest refresh token in case another tab rotated it while waiting for the lock
+                const latestRefreshToken = localStorage.getItem('wave_refresh_token');
+                const latestCookieSession = localStorage.getItem('wave_session_active') === '1';
+                if (!latestRefreshToken && !latestCookieSession) {
+                    return false;
+                }
                 const creds = API.baseUrl ? 'include' : 'same-origin';
                 const response = await fetch(`${API.baseUrl || ''}/api/auth/refresh`, {
                     method: 'POST',
                     credentials: creds,
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify(refreshToken ? { refresh_token: refreshToken } : {}),
+                    body: JSON.stringify(latestRefreshToken ? { refresh_token: latestRefreshToken } : {}),
                 });
 
                 if (response.ok) {
                     const data = await response.json();
-                    this.saveSession(data);
+                    this._lastCrossTabRefreshAt = Date.now();
+                    this.saveSession(data, { broadcastType: 'refresh' });
                     return true;
                 } else {
                     this.logout();
@@ -890,6 +960,17 @@ const Auth = {
             } catch (error) {
                 console.error('Token refresh network error:', error);
                 return false;
+            }
+        };
+
+        this._refreshPromise = (async () => {
+            try {
+                if (typeof navigator !== 'undefined' && navigator.locks && typeof navigator.locks.request === 'function') {
+                    return await navigator.locks.request('wave_auth_refresh', async () => {
+                        return await performRefresh();
+                    });
+                }
+                return await performRefresh();
             } finally {
                 this._refreshPromise = null;
             }
@@ -898,13 +979,14 @@ const Auth = {
         return this._refreshPromise;
     },
 
-    logout() {
+    logout(options = {}) {
+        const fromBroadcast = Boolean(options && options.fromBroadcast);
         const refreshToken = localStorage.getItem('wave_refresh_token');
         const hasCookieSession = localStorage.getItem('wave_session_active') === '1';
         const wasAuthenticated = Boolean(
             AppState.isAuthenticated || refreshToken || this._hasStoredSessionMarker()
         );
-        if (refreshToken || hasCookieSession || this._accessToken) {
+        if (!fromBroadcast && (refreshToken || hasCookieSession || this._accessToken)) {
             const headers = (typeof API !== 'undefined' && typeof API.getHeaders === 'function')
                 ? API.getHeaders()
                 : { 'Content-Type': 'application/json' };
@@ -915,6 +997,9 @@ const Auth = {
                 headers,
                 body: JSON.stringify(refreshToken ? { refresh_token: refreshToken } : {}),
             }).catch(() => {});
+        }
+        if (!fromBroadcast) {
+            this._broadcastAuthEvent('logout');
         }
 
         this._accessToken = null;

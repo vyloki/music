@@ -189,3 +189,27 @@ class RegisterOtpResponse(BaseModel):
     expires_in_seconds: int
     message: str
     success: bool = True
+
+
+class SessionInfo(BaseModel):
+    """Summary of an active authenticated device session."""
+    id: str = Field(..., description="Session ID (sid)")
+    device_name: str = "Web Browser"
+    user_agent: str = ""
+    ip: str = ""
+    created_at: Optional[datetime] = None
+    last_seen_at: Optional[datetime] = None
+    expires_at: Optional[datetime] = None
+    is_current: bool = False
+
+
+class SessionListResponse(BaseModel):
+    """List of active sessions for the current user."""
+    sessions: List[SessionInfo] = Field(default_factory=list)
+
+
+class RevokeSessionsResponse(BaseModel):
+    """Response returned after revoking one or more sessions."""
+    revoked_count: int = 0
+    message: str
+    success: bool = True

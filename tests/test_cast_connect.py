@@ -416,7 +416,7 @@ class TestCastAndConnect(unittest.TestCase):
         self.assertIn("_serverCastLoading", cast_js)
         self.assertIn("syncQueue()", cast_js)
         self.assertIn("_wsPingTimer", cast_js)
-        self.assertIn("msg.event === 'track_ended'", cast_js)
+        self.assertIn("event === 'track_ended'", cast_js)
 
         # TV receiver sends keepalive ping, preserves pairCode, and emits track_ended
         self.assertIn("startPingLoop", tv_js)
@@ -516,6 +516,110 @@ class TestCastAndConnect(unittest.TestCase):
         self.assertIn("_stateSeq", cast_js)
         self.assertIn("Lyrics.loadLyrics(remoteTrack)", cast_js)
         self.assertIn("Lyrics.loadLyrics(track)", player_js)
+
+    def test_controller_disconnect_stops_tv_receiver_and_clears_queue(self):
+        """When the sharing device disconnects or closes the tab/app, /tv must immediately stop and clear its queue."""
+        import asyncio
+        from app.services.cast_service import WaveConnectHub
+
+        async def _run():
+            hub = WaveConnectHub()
+            tv_ws = AsyncMock()
+            ctrl_ws = AsyncMock()
+
+            tv = await hub.register(tv_ws, "tv-orphan", "Living Room TV", device_type="tv", role="receiver", room="room-orphan")
+            await hub.register(ctrl_ws, "ctrl-orphan", "Phone", device_type="mobile", role="both", room="room-orphan")
+
+            # Controller starts playback on /tv
+            res = await hub.send_command(
+                "tv-orphan",
+                "play_track",
+                {"track": {"video_id": "song-1", "title": "Song 1", "duration": 180}, "position": 0},
+                sender_device_id="ctrl-orphan",
+            )
+            self.assertTrue(res["ok"])
+            self.assertEqual(tv.controller_device_id, "ctrl-orphan")
+            self.assertTrue(tv.is_playing)
+            tv_ws.send_json.reset_mock()
+
+            # Controller closes tab / app -> unregister fires
+            await hub.unregister("ctrl-orphan")
+
+            # /tv MUST receive controller_disconnected with clear_queue=True and stop playing
+            self.assertIsNone(tv.controller_device_id)
+            self.assertFalse(tv.is_playing)
+            sent_cmds = [call.args[0] for call in tv_ws.send_json.await_args_list if isinstance(call.args[0], dict)]
+            dc = next((m for m in sent_cmds if m.get("command") == "controller_disconnected"), None)
+            self.assertIsNotNone(dc, f"Expected controller_disconnected command, got: {sent_cmds}")
+            self.assertTrue(dc["payload"].get("clear_queue"))
+
+        asyncio.run(_run())
+
+    def test_multisong_drift_reconciliation_and_auto_paced_lyrics(self):
+        """Controller must self-heal when /tv jumps 3 songs ahead, and plain lyrics must auto-pace instead of freezing."""
+        import asyncio
+        from app.services.cast_service import WaveConnectHub
+
+        # 1. Backend Hub accepts /tv advancing from song-1 to song-4 with higher state_seq
+        async def _run():
+            hub = WaveConnectHub()
+            tv_ws = AsyncMock()
+            ctrl_ws = AsyncMock()
+            tv = await hub.register(tv_ws, "tv-drift", "Living Room TV", device_type="tv", role="receiver", room="room-drift")
+            await hub.register(ctrl_ws, "ctrl-drift", "Laptop", device_type="computer", role="both", room="room-drift")
+
+            await hub.send_command(
+                "tv-drift",
+                "play_track",
+                {"track": {"video_id": "song-1", "title": "Song 1", "duration": 200}, "position": 0},
+                sender_device_id="ctrl-drift",
+            )
+            ctrl_ws.send_json.reset_mock()
+
+            # /tv advances locally 3 songs ahead without controller receiving intermediate track_changed
+            await hub.update_state("tv-drift", {
+                "track_id": "song-4",
+                "current_track": {"video_id": "song-4", "title": "Song 4", "duration": 240},
+                "state_seq": 5,
+                "position": 12.0,
+                "duration": 240.0,
+                "is_playing": True,
+                "queue_index": 3,
+            })
+            self.assertEqual(tv.track_id, "song-4")
+            self.assertEqual(tv.state_seq, 5)
+            ctrl_ws.send_json.assert_awaited()
+            payload = ctrl_ws.send_json.await_args.args[0]
+            self.assertEqual(payload["device"]["track_id"], "song-4")
+            self.assertEqual(payload["queue_index"], 3)
+
+        asyncio.run(_run())
+
+        # 2. Frontend code-level contracts for all 5 fixes
+        root = Path(__file__).resolve().parent.parent
+        cast_js = (root / "frontend" / "js" / "cast.js").read_text(encoding="utf-8")
+        tv_js = (root / "frontend" / "js" / "tv.js").read_text(encoding="utf-8")
+        lyrics_js = (root / "frontend" / "js" / "lyrics.js").read_text(encoding="utf-8")
+        player_css = (root / "frontend" / "css" / "player.css").read_text(encoding="utf-8")
+        tv_html = (root / "frontend" / "tv.html").read_text(encoding="utf-8")
+
+        # Self-healing reconciliation & pagehide/beforeunload stop
+        self.assertIn("_reconcileRemoteDeviceState", cast_js)
+        self.assertIn("pagehide", cast_js)
+        self.assertIn("beforeunload", cast_js)
+        self.assertIn("clear_queue: true", cast_js)
+        self.assertIn("safePos > 0 ? formatDuration(safePos) : '0:00'", cast_js)
+
+        # /tv stop & controller_disconnected handlers + auto-paced plain lyrics
+        self.assertIn("controller_disconnected", tv_js)
+        self.assertIn("stopPlayback", tv_js)
+        self.assertIn("buildAutoPacedLyrics", tv_js)
+        self.assertIn("_buildAutoPacedLines", lyrics_js)
+        self.assertIn("Auto-Paced", lyrics_js)
+
+        # Desktop lyrics body clears floating #player-bar + timeline cleanly
+        self.assertIn("padding: 8px var(--space-2xl) calc(var(--player-height) + 46px)", player_css)
+        self.assertIn("grid-template-rows: auto minmax(0, 1fr) auto;", tv_html)
 
 
 if __name__ == "__main__":

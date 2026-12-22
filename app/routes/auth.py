@@ -20,6 +20,9 @@ from app.models.user import (
     RegisterOtpResponse,
     ForgotPasswordRequest,
     ResetPasswordRequest,
+    SessionInfo,
+    SessionListResponse,
+    RevokeSessionsResponse,
 )
 from app.utils.security import (
     ACCESS_COOKIE_NAME,
@@ -34,7 +37,9 @@ from app.utils.security import (
     enforce_rate_limit,
     get_client_ip,
     get_current_user,
+    is_session_revoked,
     is_token_revoked,
+    mark_session_revoked_cache,
     revoke_token,
     security_scheme,
     validate_safe_id,
@@ -57,6 +62,7 @@ import hashlib
 import hmac
 import logging
 import secrets
+import uuid
 
 logger = logging.getLogger(__name__)
 
@@ -166,6 +172,148 @@ def _clear_auth_cookies(response: Response, request: Request) -> None:
 
 _OTP_MAX_ATTEMPTS = 5
 _OTP_RESEND_COOLDOWN_SECONDS = 30
+REFRESH_ROTATION_GRACE_SECONDS = 30.0
+
+
+def _parse_device_name(user_agent: str, explicit_name: Optional[str] = None) -> str:
+    """Derive a concise, human-readable device label from User-Agent."""
+    if explicit_name and explicit_name.strip():
+        return explicit_name.strip()[:80]
+    ua = (user_agent or "").lower()
+    os_name = "Device"
+    if "iphone" in ua:
+        os_name = "iPhone"
+    elif "ipad" in ua:
+        os_name = "iPad"
+    elif "android" in ua:
+        os_name = "Android"
+    elif "macintosh" in ua or "mac os x" in ua:
+        os_name = "macOS"
+    elif "windows" in ua:
+        os_name = "Windows"
+    elif "linux" in ua:
+        os_name = "Linux"
+
+    browser = ""
+    if "edg/" in ua or "edgios" in ua:
+        browser = "Edge"
+    elif "opr/" in ua or "opera" in ua:
+        browser = "Opera"
+    elif "firefox" in ua or "fxios" in ua:
+        browser = "Firefox"
+    elif "chrome" in ua or "crios" in ua:
+        browser = "Chrome"
+    elif "safari" in ua:
+        browser = "Safari"
+
+    if browser and os_name != "Device":
+        return f"{os_name} • {browser}"
+    return os_name if os_name != "Device" else (browser or "Web Browser")
+
+
+async def _create_user_session_and_tokens(
+    db,
+    request: Request,
+    response: Response,
+    user: dict,
+    device_name: Optional[str] = None,
+) -> TokenResponse:
+    """Create an isolated per-device session record and return scoped JWTs + HttpOnly cookies."""
+    now = datetime.now(timezone.utc)
+    expires_at = now + timedelta(days=settings.jwt_refresh_token_expire_days)
+    user_id = str(user["_id"])
+    username = user["username"]
+    token_version = int(user.get("token_version") or 0)
+    session_id = uuid.uuid4().hex
+    refresh_jti = uuid.uuid4().hex
+    ua = (request.headers.get("user-agent") or "")[:300] if request is not None else ""
+    client_ip = get_client_ip(request)
+    label = _parse_device_name(ua, device_name)
+
+    sessions_col = getattr(db, "user_sessions", None) if db is not None else None
+    if sessions_col is not None:
+        try:
+            user_oid = ObjectId(user_id) if ObjectId.is_valid(user_id) else user_id
+            await sessions_col.insert_one({
+                "_id": session_id,
+                "user_id": user_oid,
+                "device_name": label,
+                "user_agent": ua,
+                "ip": client_ip,
+                "refresh_jti": refresh_jti,
+                "prev_refresh_jti": None,
+                "rotated_at": None,
+                "created_at": now,
+                "last_seen_at": now,
+                "expires_at": expires_at,
+                "revoked_at": None,
+            })
+        except Exception as e:
+            logger.warning(f"Session creation DB note: {e}")
+
+    access_token = create_access_token(
+        user_id,
+        username,
+        session_id=session_id,
+        token_version=token_version,
+    )
+    refresh_token = create_refresh_token(
+        user_id,
+        session_id=session_id,
+        token_version=token_version,
+        jti=refresh_jti,
+    )
+    _set_auth_cookies(response, request, access_token, refresh_token)
+
+    return TokenResponse(
+        access_token=access_token,
+        refresh_token=refresh_token,
+        expires_in=settings.jwt_access_token_expire_minutes * 60,
+        cookie_auth=True,
+        user=user_to_response(user),
+    )
+
+
+async def _revoke_user_session(db, session_id: Optional[str], user_id: Optional[str] = None) -> bool:
+    """Revoke a single per-device session without affecting other active devices."""
+    if not session_id:
+        return False
+    now = datetime.now(timezone.utc)
+    mark_session_revoked_cache(session_id)
+    sessions_col = getattr(db, "user_sessions", None) if db is not None else None
+    if sessions_col is None:
+        return False
+    query: Dict[str, Any] = {"_id": session_id, "revoked_at": None}
+    if user_id:
+        query["user_id"] = ObjectId(user_id) if ObjectId.is_valid(user_id) else user_id
+    try:
+        res = await sessions_col.update_one(query, {"$set": {"revoked_at": now}})
+        return bool(res.modified_count)
+    except Exception as e:
+        logger.debug(f"Session revoke DB note: {e}")
+        return False
+
+
+async def _revoke_all_user_sessions(db, user_id: str, exclude_session_id: Optional[str] = None) -> int:
+    """Revoke all active sessions for a user (optionally keeping one current session)."""
+    sessions_col = getattr(db, "user_sessions", None) if db is not None else None
+    if sessions_col is None:
+        return 0
+    now = datetime.now(timezone.utc)
+    user_oid = ObjectId(user_id) if ObjectId.is_valid(user_id) else user_id
+    query: Dict[str, Any] = {"user_id": user_oid, "revoked_at": None}
+    if exclude_session_id:
+        query["_id"] = {"$ne": exclude_session_id}
+    try:
+        cursor = sessions_col.find(query, {"_id": 1})
+        docs = await cursor.to_list(length=200)
+        for doc in docs:
+            mark_session_revoked_cache(str(doc.get("_id")))
+        res = await sessions_col.update_many(query, {"$set": {"revoked_at": now}})
+        return int(res.modified_count)
+    except Exception as e:
+        logger.debug(f"Revoke all sessions DB note: {e}")
+        return 0
 
 
 def _normalize_email(email: str) -> str:
@@ -346,17 +494,11 @@ async def _create_verified_user_and_tokens(
 
     logger.info(f"✅ New user registered: {username} ({mask_email(email_norm)})")
 
-    user_id = str(result.inserted_id)
-    access_token = create_access_token(user_id, username)
-    refresh_token = create_refresh_token(user_id)
-    _set_auth_cookies(response, request, access_token, refresh_token)
-
-    return TokenResponse(
-        access_token=access_token,
-        refresh_token=refresh_token,
-        expires_in=settings.jwt_access_token_expire_minutes * 60,
-        cookie_auth=True,
-        user=user_to_response(user_doc),
+    return await _create_user_session_and_tokens(
+        db=db,
+        request=request,
+        response=response,
+        user=user_doc,
     )
 
 
@@ -645,9 +787,11 @@ async def reset_password(data: ResetPasswordRequest, request: Request, db=Depend
                 "password_hash": new_hash,
                 "email_verified": True,
                 "updated_at": datetime.now(timezone.utc),
-            }
+            },
+            "$inc": {"token_version": 1},
         },
     )
+    await _revoke_all_user_sessions(db, str(user["_id"]))
     logger.info(f"Password reset completed for {mask_email(email_norm)}")
     return MessageResponse(
         message="Password reset successfully. You can now sign in with your new password."
@@ -779,18 +923,12 @@ async def login(data: UserLogin, request: Request, response: Response, db=Depend
 
     user = await ensure_user_pair_code(db, user)
 
-    # Generate tokens
-    user_id = str(user["_id"])
-    access_token = create_access_token(user_id, user["username"])
-    refresh_token = create_refresh_token(user_id)
-    _set_auth_cookies(response, request, access_token, refresh_token)
-
-    return TokenResponse(
-        access_token=access_token,
-        refresh_token=refresh_token,
-        expires_in=settings.jwt_access_token_expire_minutes * 60,
-        cookie_auth=True,
-        user=user_to_response(user),
+    # Create isolated per-device session + tokens
+    return await _create_user_session_and_tokens(
+        db=db,
+        request=request,
+        response=response,
+        user=user,
     )
 
 
@@ -838,13 +976,6 @@ async def refresh_token(
             detail="Invalid user identifier"
         )
 
-    # Check if token was revoked
-    if await is_token_revoked(payload, raw_refresh, db=db):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Refresh token has been revoked"
-        )
-
     user = await db.users.find_one({"_id": ObjectId(user_id)})
     if not user:
         raise HTTPException(
@@ -852,24 +983,174 @@ async def refresh_token(
             detail="User not found"
         )
 
-    # Revoke old refresh token (Token rotation)
+    expected_tv = int(user.get("token_version") or 0)
+    if "tv" in payload and int(payload.get("tv") or 0) != expected_tv:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Session invalidated; please sign in again",
+        )
+
+    sid = payload.get("sid")
+    presented_jti = payload.get("jti")
+    sessions_col = getattr(db, "user_sessions", None)
+
+    if sid and sessions_col is not None:
+        if await is_session_revoked(sid, db=db):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Session has been revoked",
+            )
+        user_oid = ObjectId(user_id)
+        session_doc = await sessions_col.find_one({"_id": sid, "user_id": user_oid})
+        if not session_doc or session_doc.get("revoked_at") is not None:
+            mark_session_revoked_cache(sid)
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Session has been revoked",
+            )
+        now = datetime.now(timezone.utc)
+        sess_exp = _as_utc(session_doc.get("expires_at"))
+        if sess_exp and sess_exp <= now:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Session has expired",
+            )
+
+        user = await ensure_user_pair_code(db, user)
+        current_jti = session_doc.get("refresh_jti")
+        prev_jti = session_doc.get("prev_refresh_jti")
+        rotated_at = _as_utc(session_doc.get("rotated_at"))
+        within_grace = bool(
+            presented_jti
+            and prev_jti
+            and presented_jti == prev_jti
+            and rotated_at
+            and (now - rotated_at).total_seconds() <= REFRESH_ROTATION_GRACE_SECONDS
+        )
+
+        # Case A: Normal rotation
+        if presented_jti and presented_jti == current_jti:
+            new_refresh_jti = uuid.uuid4().hex
+            new_expires_at = now + timedelta(days=settings.jwt_refresh_token_expire_days)
+            ua = (request.headers.get("user-agent") or "")[:300]
+            client_ip = get_client_ip(request)
+            rot_res = await sessions_col.update_one(
+                {"_id": sid, "refresh_jti": presented_jti, "revoked_at": None},
+                {
+                    "$set": {
+                        "prev_refresh_jti": presented_jti,
+                        "refresh_jti": new_refresh_jti,
+                        "rotated_at": now,
+                        "last_seen_at": now,
+                        "expires_at": new_expires_at,
+                        "ip": client_ip,
+                        "user_agent": ua,
+                    }
+                },
+            )
+            if rot_res.matched_count == 1:
+                new_access_token = create_access_token(
+                    str(user["_id"]),
+                    user["username"],
+                    session_id=sid,
+                    token_version=expected_tv,
+                )
+                new_refresh_token = create_refresh_token(
+                    str(user["_id"]),
+                    session_id=sid,
+                    token_version=expected_tv,
+                    jti=new_refresh_jti,
+                )
+                _set_auth_cookies(response, request, new_access_token, new_refresh_token)
+                return TokenResponse(
+                    access_token=new_access_token,
+                    refresh_token=new_refresh_token,
+                    expires_in=settings.jwt_access_token_expire_minutes * 60,
+                    cookie_auth=True,
+                    user=user_to_response(user),
+                )
+
+            # Lost atomic race to a concurrent tab — re-read and converge via grace window
+            latest = await sessions_col.find_one({"_id": sid, "user_id": user_oid})
+            if not latest or latest.get("revoked_at") is not None:
+                mark_session_revoked_cache(sid)
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="Session has been revoked",
+                )
+            latest_rotated = _as_utc(latest.get("rotated_at"))
+            if (
+                presented_jti == latest.get("prev_refresh_jti")
+                and latest_rotated
+                and (now - latest_rotated).total_seconds() <= REFRESH_ROTATION_GRACE_SECONDS
+                and latest.get("refresh_jti")
+            ):
+                converged_jti = latest["refresh_jti"]
+                new_access_token = create_access_token(
+                    str(user["_id"]),
+                    user["username"],
+                    session_id=sid,
+                    token_version=expected_tv,
+                )
+                new_refresh_token = create_refresh_token(
+                    str(user["_id"]),
+                    session_id=sid,
+                    token_version=expected_tv,
+                    jti=converged_jti,
+                )
+                _set_auth_cookies(response, request, new_access_token, new_refresh_token)
+                return TokenResponse(
+                    access_token=new_access_token,
+                    refresh_token=new_refresh_token,
+                    expires_in=settings.jwt_access_token_expire_minutes * 60,
+                    cookie_auth=True,
+                    user=user_to_response(user),
+                )
+
+        # Case B: Concurrent tab presented previous JTI within the grace window
+        if within_grace and current_jti:
+            new_access_token = create_access_token(
+                str(user["_id"]),
+                user["username"],
+                session_id=sid,
+                token_version=expected_tv,
+            )
+            new_refresh_token = create_refresh_token(
+                str(user["_id"]),
+                session_id=sid,
+                token_version=expected_tv,
+                jti=current_jti,
+            )
+            _set_auth_cookies(response, request, new_access_token, new_refresh_token)
+            return TokenResponse(
+                access_token=new_access_token,
+                refresh_token=new_refresh_token,
+                expires_in=settings.jwt_access_token_expire_minutes * 60,
+                cookie_auth=True,
+                user=user_to_response(user),
+            )
+
+        # Case C: Stale/unknown JTI outside grace window -> reuse detected, revoke ONLY this session
+        await _revoke_user_session(db, sid, user_id=user_id)
+        await revoke_token(raw_refresh, payload=payload, db=db)
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Refresh token has been revoked",
+        )
+
+    # Legacy token fallback (no sid): check revoked_tokens and migrate to a per-device session
+    if await is_token_revoked(payload, raw_refresh, db=db):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Refresh token has been revoked"
+        )
     await revoke_token(raw_refresh, payload=payload, db=db)
-
-    # Generate new tokens
     user = await ensure_user_pair_code(db, user)
-    new_access_token = create_access_token(
-        str(user["_id"]),
-        user["username"]
-    )
-    new_refresh_token = create_refresh_token(str(user["_id"]))
-    _set_auth_cookies(response, request, new_access_token, new_refresh_token)
-
-    return TokenResponse(
-        access_token=new_access_token,
-        refresh_token=new_refresh_token,
-        expires_in=settings.jwt_access_token_expire_minutes * 60,
-        cookie_auth=True,
-        user=user_to_response(user),
+    return await _create_user_session_and_tokens(
+        db=db,
+        request=request,
+        response=response,
+        user=user,
     )
 
 
@@ -885,12 +1166,14 @@ async def logout(
     credentials: Optional[HTTPAuthorizationCredentials] = Depends(security_scheme),
     db=Depends(get_db),
 ):
-    """Revoke both active access and refresh tokens on sign out and clear HttpOnly cookies."""
+    """Revoke both active access and refresh tokens for the current device session and clear HttpOnly cookies."""
+    revoked_sid: Optional[str] = None
     raw_refresh = (data.refresh_token if data and data.refresh_token else None) or request.cookies.get(REFRESH_COOKIE_NAME)
     if raw_refresh:
         try:
             payload = decode_token(raw_refresh)
             if payload.get("type") == "refresh":
+                revoked_sid = payload.get("sid") or revoked_sid
                 await revoke_token(raw_refresh, payload=payload, db=db)
         except Exception:
             pass
@@ -900,12 +1183,119 @@ async def logout(
         try:
             access_payload = decode_token(raw_access)
             if access_payload.get("type") == "access":
+                revoked_sid = access_payload.get("sid") or revoked_sid
                 await revoke_token(raw_access, payload=access_payload, db=db)
         except Exception:
             pass
 
+    if revoked_sid:
+        await _revoke_user_session(db, revoked_sid)
+
     _clear_auth_cookies(response, request)
     return MessageResponse(message="Successfully signed out")
+
+
+@router.get(
+    "/sessions",
+    response_model=SessionListResponse,
+    summary="List active device sessions for the current user",
+)
+async def list_sessions(
+    user: dict = Depends(get_current_user),
+    db=Depends(get_db),
+):
+    """List all active, non-expired sessions for the authenticated user."""
+    if db is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Database service unavailable",
+        )
+    sessions_col = getattr(db, "user_sessions", None)
+    if sessions_col is None:
+        return SessionListResponse(sessions=[])
+
+    user_id = str(user["_id"])
+    user_oid = ObjectId(user_id) if ObjectId.is_valid(user_id) else user_id
+    current_sid = user.get("_session_id")
+    now = datetime.now(timezone.utc)
+
+    cursor = sessions_col.find(
+        {"user_id": user_oid, "revoked_at": None, "expires_at": {"$gt": now}}
+    ).sort("last_seen_at", -1)
+    docs = await cursor.to_list(length=50)
+
+    sessions = [
+        SessionInfo(
+            id=str(doc["_id"]),
+            device_name=doc.get("device_name") or "Web Browser",
+            user_agent=doc.get("user_agent") or "",
+            ip=doc.get("ip") or "",
+            created_at=doc.get("created_at"),
+            last_seen_at=doc.get("last_seen_at"),
+            expires_at=doc.get("expires_at"),
+            is_current=bool(current_sid and str(doc["_id"]) == current_sid),
+        )
+        for doc in docs
+    ]
+    return SessionListResponse(sessions=sessions)
+
+
+@router.post(
+    "/sessions/revoke-others",
+    response_model=RevokeSessionsResponse,
+    summary="Sign out all other devices except the current session",
+)
+async def revoke_other_sessions(
+    user: dict = Depends(get_current_user),
+    db=Depends(get_db),
+):
+    """Revoke every active session belonging to the user except the current device session."""
+    if db is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Database service unavailable",
+        )
+    current_sid = user.get("_session_id")
+    revoked_count = await _revoke_all_user_sessions(
+        db,
+        str(user["_id"]),
+        exclude_session_id=current_sid,
+    )
+    return RevokeSessionsResponse(
+        revoked_count=revoked_count,
+        message=f"Signed out {revoked_count} other device session(s).",
+    )
+
+
+@router.delete(
+    "/sessions/{session_id}",
+    response_model=MessageResponse,
+    summary="Sign out a specific device session",
+)
+async def revoke_single_session(
+    session_id: str,
+    user: dict = Depends(get_current_user),
+    db=Depends(get_db),
+):
+    """Revoke a single active session owned by the authenticated user."""
+    if db is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Database service unavailable",
+        )
+    clean_sid = (session_id or "").strip()
+    if not clean_sid or len(clean_sid) > 64:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid session ID",
+        )
+    revoked = await _revoke_user_session(db, clean_sid, user_id=str(user["_id"]))
+    if not revoked:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Session not found or already revoked",
+        )
+    return MessageResponse(message="Device session revoked.")
 
 
 @router.get(
