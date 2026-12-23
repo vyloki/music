@@ -1619,7 +1619,7 @@ class WaveConnectHub:
         if not sess:
             return {"ok": False, "error": "Target Wave device is offline"}
         cmd_payload = dict(payload or {})
-        if sender_device_id and command in ("play_track", "sync_queue", "resume", "pause", "toggle_play", "seek", "next", "prev", "set_volume"):
+        if sender_device_id and command in ("play_track", "sync_queue", "set_lyrics_font", "resume", "pause", "toggle_play", "seek", "next", "prev", "set_volume"):
             sess.controller_device_id = sender_device_id
         elif command in ("stop", "controller_disconnected"):
             sess.controller_device_id = None

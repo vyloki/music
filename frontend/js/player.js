@@ -2353,7 +2353,11 @@ const Player = {
             try { this.audio.pause(); } catch (e) {}
             this.activeEngine = 'cast';
             this._currentLoadingId = null;
-            // Immediately reset progress bar to 0 so the previous song's position never flashes
+            // Immediately reset cast remote state & progress bar to 0 BEFORE loading lyrics
+            // so the previous song's position (e.g. 0:30) never flashes in timeline or lyrics
+            CastManager._activeTrackId = trackId;
+            CastManager.remoteState.position = 0;
+            CastManager.remoteState.duration = Number(track.duration || 0);
             if (this.elements.progressFill) this.elements.progressFill.style.width = '0%';
             if (this.elements.lyricsProgressFill) this.elements.lyricsProgressFill.style.width = '0%';
             if (this.elements.timeCurrent) this.elements.timeCurrent.textContent = '0:00';

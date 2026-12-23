@@ -35,6 +35,7 @@ from app.services.youtube_service import (
 )
 from app.utils.cache import home_feed_cache, trending_l1_cache
 from app.utils.serializers import to_lean_feed, to_lean_tracks, to_lean_context
+from app.services.metadata_service import verify_candidates_language
 import logging
 import asyncio
 import re
@@ -450,10 +451,10 @@ async def get_song_radio(
     excl_id_set = {str(x).strip() for x in (exclude_ids or []) if x and str(x).strip()}
     excl_title_list = [str(x).strip() for x in (exclude_titles or []) if x and str(x).strip()]
 
-    # Check v4 cache (stores up to 30 scored candidates; filtered dynamically per session).
-    # v4 enforces era/release-year coherence, compilation-album exclusion, strict movie matching,
-    # watch_tracks > you_might_like mood priority, and dubbed/cross-language demotion.
-    cache_key = f"radio_v4:{video_id}:{target_lang or 'auto'}"
+    # Check v5 cache (stores up to 30 scored candidates; filtered dynamically per session).
+    # v5 adds authoritative JioSaavn regional-language verification so dubbed singles lacking
+    # language markers on YTMusic (e.g. Kannada 'Niddayanu Maratidda') never leak into Telugu queues.
+    cache_key = f"radio_v5:{video_id}:{target_lang or 'auto'}"
     if db is not None and video_id:
         try:
             cached = await db.recommendation_cache.find_one({
@@ -880,11 +881,23 @@ async def get_song_radio(
         reverse=True,
     )
 
+    # Authoritative regional-language verification (catches Kannada/Tamil/Hindi dubbed singles
+    # that share a Telugu composer like Thaman S / DSP or movie title like Aravinda Sametha).
+    raw_pool_tracks = [trk for _, trk in pool_pairs[:30]]
+    score_by_vid = {trk["video_id"]: sc for sc, trk in pool_pairs[:30] if trk.get("video_id")}
+    if is_regional_indian and raw_pool_tracks:
+        raw_pool_tracks = await verify_candidates_language(
+            raw_pool_tracks,
+            target_lang=resolved_lang or target_lang.capitalize(),
+            max_check=min(len(raw_pool_tracks), max(limit * 2, 24)),
+            total_timeout=2.5,
+        )
+
     # Save enriched candidate pool (up to 30 tracks) to MongoDB cache ONLY when healthy song-specific radio data exists
     cached_pool: List[dict] = []
-    for sc, trk in pool_pairs[:30]:
+    for trk in raw_pool_tracks:
         entry = dict(trk)
-        entry["_radio_score"] = round(sc, 2)
+        entry["_radio_score"] = round(score_by_vid.get(trk.get("video_id"), 0.0), 2)
         cached_pool.append(entry)
 
     cluster_source_count = len(watch_tracks) + len(you_might_like) + len(peer_artist_tracks) + len(graph_tracks)

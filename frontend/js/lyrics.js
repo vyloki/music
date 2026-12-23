@@ -277,6 +277,9 @@ const Lyrics = {
         this.renderFontDropdown();
         this.closeFontDropdown();
         this._persistFontPreferences({ lyrics_font: font.id });
+        if (typeof CastManager !== 'undefined' && typeof CastManager.syncLyricsFont === 'function') {
+            CastManager.syncLyricsFont(font.id, font.family);
+        }
         if (typeof API !== 'undefined' && typeof API.trackEvent === 'function') {
             API.trackEvent('lyrics_font_apply', font.id);
         }

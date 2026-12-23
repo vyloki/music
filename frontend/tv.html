@@ -8,7 +8,8 @@
     <link rel="icon" type="image/png" href="/static/icons/icon-192.png">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Bricolage+Grotesque:wght@500;700&family=Caveat:wght@500;700&family=Cinzel:wght@500;700&family=Cormorant+Garamond:wght@500;600;700&family=DM+Sans:wght@400;600;700&family=Dancing+Script:wght@500;700&family=Fraunces:opsz,wght@9..144,500;9..144,700&family=Indie+Flower&family=Instrument+Serif&family=JetBrains+Mono:wght@400;600;700&family=Kaushan+Script&family=Lora:wght@500;600;700&family=Merriweather:wght@400;700&family=Montserrat:wght@500;600;700&family=Nunito:wght@500;700&family=Outfit:wght@500;700&family=Pacifico&family=Playfair+Display:wght@500;600;700&family=Poppins:wght@500;600;700&family=Quicksand:wght@500;700&family=Raleway:wght@500;600;700&family=Satisfy&family=Space+Grotesk:wght@500;700&family=Space+Mono:wght@400;700&family=Syne:wght@600;700&display=swap" rel="stylesheet">
     <style>
         *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
         html, body {
@@ -97,7 +98,13 @@
             font-weight: 600;
             min-height: 44px;
         }
-        .tv-name-btn:hover { background: rgba(255, 255, 255, 0.14); }
+        .tv-name-btn:hover,
+        .tv-name-btn:focus,
+        .tv-name-btn:focus-visible {
+            background: rgba(255, 255, 255, 0.16);
+            outline: 3px solid #ff2e93;
+            outline-offset: 2px;
+        }
         .tv-main {
             display: flex;
             align-items: center;
@@ -146,6 +153,12 @@
             font-weight: 700;
             cursor: pointer;
             min-height: 48px;
+        }
+        .tv-enable-btn:focus,
+        .tv-enable-btn:focus-visible {
+            outline: 3px solid #ffffff;
+            outline-offset: 3px;
+            transform: scale(1.04);
         }
         .tv-enable-btn.hidden { display: none; }
         .tv-stage {
@@ -252,6 +265,7 @@
         }
         .tv-lyrics-box::-webkit-scrollbar { display: none; }
         .tv-lyric-line {
+            font-family: var(--tv-lyrics-font-family, 'Inter', -apple-system, BlinkMacSystemFont, sans-serif);
             font-size: clamp(20px, 2.3vw, 32px);
             line-height: 1.32;
             font-weight: 700;
@@ -262,8 +276,19 @@
             cursor: pointer;
             will-change: color, transform;
         }
-        .tv-lyric-line:hover {
-            color: rgba(255, 255, 255, 0.65);
+        .tv-lyric-line:hover,
+        .tv-lyric-line:focus,
+        .tv-lyric-line:focus-visible {
+            color: rgba(255, 255, 255, 0.78);
+            outline: none;
+            background: rgba(255, 255, 255, 0.08);
+            border-radius: 10px;
+            padding: 2px 10px;
+            margin-left: -10px;
+        }
+        .tv-lyric-line:focus,
+        .tv-lyric-line:focus-visible {
+            box-shadow: 0 0 0 2px #ff2e93;
         }
         .tv-lyric-line.is-past {
             color: rgba(255, 255, 255, 0.45);
@@ -302,6 +327,12 @@
             cursor: pointer;
             margin-bottom: 10px;
         }
+        .tv-progress-track:focus,
+        .tv-progress-track:focus-visible {
+            outline: 2px solid #ff2e93;
+            outline-offset: 5px;
+            height: 10px;
+        }
         .tv-progress-fill {
             height: 100%;
             width: 0%;
@@ -336,9 +367,13 @@
             font-weight: 600;
             cursor: pointer;
         }
-        .tv-btn:hover, .tv-btn:focus-visible {
+        .tv-btn:hover,
+        .tv-btn:focus,
+        .tv-btn:focus-visible {
             background: rgba(255, 255, 255, 0.22);
-            outline: 2px solid #ff2e93;
+            outline: 3px solid #ff2e93;
+            outline-offset: 2px;
+            transform: scale(1.06);
         }
         .tv-btn-primary {
             background: linear-gradient(135deg, #e11d89 0%, #ff2e93 100%);
@@ -424,7 +459,7 @@
         </main>
 
         <footer class="tv-controls-bar">
-            <div class="tv-progress-track" id="tv-progress-track">
+            <div class="tv-progress-track" id="tv-progress-track" tabindex="0" role="slider" aria-label="Seek timeline">
                 <div class="tv-progress-fill" id="tv-progress-fill"></div>
             </div>
             <div class="tv-controls-row">
@@ -439,6 +474,6 @@
         </footer>
     </div>
 
-    <script src="/static/js/tv.js?v=16.1"></script>
+    <script src="/static/js/tv.js?v=16.4"></script>
 </body>
 </html>

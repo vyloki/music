@@ -165,6 +165,8 @@ const Auth = {
                 if (typeof el.defaultValue === 'string') {
                     el.defaultValue = '';
                 }
+                el.classList?.remove('input-invalid');
+                el.removeAttribute?.('aria-invalid');
             }
         }
         for (const errId of [
@@ -220,6 +222,37 @@ const Auth = {
             } else {
                 const input = document.getElementById(inputId);
                 if (input) input.type = 'password';
+            }
+        }
+    },
+
+    _isValidEmail(email) {
+        return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(email || '').trim());
+    },
+
+    _clearFieldErrors(formEl) {
+        const inputs = formEl?.querySelectorAll?.('input');
+        if (!inputs) return;
+        for (const input of inputs) {
+            input.classList?.remove('input-invalid');
+            input.removeAttribute?.('aria-invalid');
+        }
+    },
+
+    _showFormError(errorEl, message, invalidInput = null) {
+        if (errorEl) {
+            errorEl.textContent = message;
+            errorEl.classList?.remove('hidden');
+        }
+        if (invalidInput) {
+            invalidInput.classList?.add('input-invalid');
+            invalidInput.setAttribute?.('aria-invalid', 'true');
+            if (typeof invalidInput.focus === 'function') {
+                try {
+                    invalidInput.focus({ preventScroll: true });
+                } catch {
+                    invalidInput.focus();
+                }
             }
         }
     },
@@ -367,6 +400,23 @@ const Auth = {
             this.confirmPasswordReset();
         });
 
+        // Clear app-themed validation state as user edits any auth input
+        for (const [formId, errorId] of [
+            ['login-form', 'login-error'],
+            ['register-form', 'register-error'],
+            ['register-otp-form', 'register-otp-error'],
+            ['forgot-password-form', 'forgot-error'],
+            ['reset-password-form', 'reset-error'],
+        ]) {
+            document.getElementById(formId)?.addEventListener('input', (e) => {
+                const target = e?.target;
+                target?.classList?.remove('input-invalid');
+                target?.removeAttribute?.('aria-invalid');
+                const errEl = document.getElementById(errorId);
+                errEl?.classList?.add('hidden');
+            });
+        }
+
         // Toggle between login/register/forgot/reset (scrub sensitive inputs on every switch)
         document.getElementById('show-register')?.addEventListener('click', (e) => {
             e.preventDefault();
@@ -480,12 +530,29 @@ const Auth = {
     },
 
     async login() {
-        const email = document.getElementById('login-email').value.trim();
-        const password = document.getElementById('login-password').value;
+        const emailInput = document.getElementById('login-email');
+        const passwordInput = document.getElementById('login-password');
+        const email = emailInput.value.trim();
+        const password = passwordInput.value;
         const errorEl = document.getElementById('login-error');
         const btn = document.getElementById('login-btn');
 
+        this._clearFieldErrors(document.getElementById('login-form'));
         errorEl.classList.add('hidden');
+
+        if (!email) {
+            this._showFormError(errorEl, 'Please enter your email address.', emailInput);
+            return;
+        }
+        if (!this._isValidEmail(email)) {
+            this._showFormError(errorEl, 'Please enter a valid email address.', emailInput);
+            return;
+        }
+        if (!password) {
+            this._showFormError(errorEl, 'Please enter your password.', passwordInput);
+            return;
+        }
+
         btn.textContent = 'Signing in...';
         btn.disabled = true;
 
@@ -622,13 +689,51 @@ const Auth = {
     },
 
     async register() {
-        const username = document.getElementById('register-username').value.trim();
-        const email = document.getElementById('register-email').value.trim();
-        const password = document.getElementById('register-password').value;
+        const usernameInput = document.getElementById('register-username');
+        const emailInput = document.getElementById('register-email');
+        const passwordInput = document.getElementById('register-password');
+        const username = usernameInput.value.trim();
+        const email = emailInput.value.trim();
+        const password = passwordInput.value;
         const errorEl = document.getElementById('register-error');
         const btn = document.getElementById('register-btn');
 
+        this._clearFieldErrors(document.getElementById('register-form'));
         errorEl.classList.add('hidden');
+
+        if (!username) {
+            this._showFormError(errorEl, 'Please enter a username.', usernameInput);
+            return;
+        }
+        if (username.length < 3 || username.length > 30) {
+            this._showFormError(errorEl, 'Username must be between 3 and 30 characters.', usernameInput);
+            return;
+        }
+        if (!/^[a-zA-Z0-9_]+$/.test(username)) {
+            this._showFormError(errorEl, 'Username can only contain letters, numbers, and underscores.', usernameInput);
+            return;
+        }
+        if (!email) {
+            this._showFormError(errorEl, 'Please enter your email address.', emailInput);
+            return;
+        }
+        if (!this._isValidEmail(email)) {
+            this._showFormError(errorEl, 'Please enter a valid email address.', emailInput);
+            return;
+        }
+        if (!password) {
+            this._showFormError(errorEl, 'Please enter a password.', passwordInput);
+            return;
+        }
+        if (password.length < 6) {
+            this._showFormError(errorEl, `Password must be at least 6 characters (currently ${password.length}).`, passwordInput);
+            return;
+        }
+        if (password.length > 128) {
+            this._showFormError(errorEl, 'Password must be 128 characters or fewer.', passwordInput);
+            return;
+        }
+
         btn.textContent = 'Sending verification code...';
         btn.disabled = true;
 
@@ -661,7 +766,7 @@ const Auth = {
                 this._showAuthForm('register-otp-form');
                 this._startResendCooldown('resend-register-otp-btn', 30);
                 otpInput?.focus?.();
-                showToast('Verification code sent to your email', 'success');
+                showToast('Verification email sent. Please check your inbox and spam folder.', 'success', 5000);
             }
         } catch (error) {
             let msg = error.message || 'Registration failed';
@@ -683,12 +788,10 @@ const Auth = {
         const errorEl = document.getElementById('register-otp-error');
         const btn = document.getElementById('register-otp-btn');
 
+        this._clearFieldErrors(document.getElementById('register-otp-form'));
         errorEl?.classList?.add('hidden');
         if (!/^\d{6}$/.test(otpCode)) {
-            if (errorEl) {
-                errorEl.textContent = 'Please enter the 6-digit verification code.';
-                errorEl.classList.remove('hidden');
-            }
+            this._showFormError(errorEl, 'Please enter the 6-digit verification code.', otpInput);
             return;
         }
 
@@ -736,7 +839,7 @@ const Auth = {
         try {
             await API.post('/api/auth/register/send-otp', pending);
             this._startResendCooldown('resend-register-otp-btn', 30);
-            showToast('A new verification code was sent to your email', 'success');
+            showToast('A new verification email was sent. Please check your inbox and spam folder.', 'success', 5000);
         } catch (error) {
             if (errorEl) {
                 errorEl.textContent = error.message || 'Unable to resend verification code';
@@ -751,12 +854,14 @@ const Auth = {
         const errorEl = document.getElementById('forgot-error');
         const btn = document.getElementById('forgot-submit-btn');
 
+        this._clearFieldErrors(document.getElementById('forgot-password-form'));
         errorEl?.classList?.add('hidden');
         if (!email) {
-            if (errorEl) {
-                errorEl.textContent = 'Please enter your email address.';
-                errorEl.classList.remove('hidden');
-            }
+            this._showFormError(errorEl, 'Please enter your email address.', emailInput);
+            return;
+        }
+        if (!this._isValidEmail(email)) {
+            this._showFormError(errorEl, 'Please enter a valid email address.', emailInput);
             return;
         }
 
@@ -823,24 +928,25 @@ const Auth = {
 
     async confirmPasswordReset() {
         const email = this._pendingResetEmail || document.getElementById('reset-email-display')?.textContent?.trim() || '';
-        const otpCode = (document.getElementById('reset-otp-code')?.value || '').trim();
-        const newPassword = document.getElementById('reset-new-password')?.value || '';
+        const otpInput = document.getElementById('reset-otp-code');
+        const newPasswordInput = document.getElementById('reset-new-password');
+        const otpCode = (otpInput?.value || '').trim();
+        const newPassword = newPasswordInput?.value || '';
         const errorEl = document.getElementById('reset-error');
         const btn = document.getElementById('reset-submit-btn');
 
+        this._clearFieldErrors(document.getElementById('reset-password-form'));
         errorEl?.classList?.add('hidden');
         if (!/^\d{6}$/.test(otpCode)) {
-            if (errorEl) {
-                errorEl.textContent = 'Please enter the 6-digit reset code.';
-                errorEl.classList.remove('hidden');
-            }
+            this._showFormError(errorEl, 'Please enter the 6-digit reset code.', otpInput);
             return;
         }
         if (newPassword.length < 6) {
-            if (errorEl) {
-                errorEl.textContent = 'Password must be at least 6 characters.';
-                errorEl.classList.remove('hidden');
-            }
+            this._showFormError(errorEl, `Password must be at least 6 characters (currently ${newPassword.length}).`, newPasswordInput);
+            return;
+        }
+        if (newPassword.length > 128) {
+            this._showFormError(errorEl, 'Password must be 128 characters or fewer.', newPasswordInput);
             return;
         }
 

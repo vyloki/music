@@ -621,6 +621,24 @@ class TestCastAndConnect(unittest.TestCase):
         self.assertIn("padding: 8px var(--space-2xl) calc(var(--player-height) + 46px)", player_css)
         self.assertIn("grid-template-rows: auto minmax(0, 1fr) auto;", tv_html)
 
+    def test_tv_remote_dpad_and_media_key_contracts(self):
+        """Ensure /tv supports D-pad navigation, TV focus rings, and hardware remote media keys."""
+        root = Path(__file__).resolve().parent.parent
+        tv_html = (root / "frontend" / "tv.html").read_text(encoding="utf-8")
+        tv_js = (root / "frontend" / "js" / "tv.js").read_text(encoding="utf-8")
+
+        self.assertIn('id="tv-progress-track" tabindex="0" role="slider"', tv_html)
+        self.assertIn(".tv-btn:focus,", tv_html)
+        self.assertIn(".tv-progress-track:focus,", tv_html)
+        self.assertIn(".tv-lyric-line:focus,", tv_html)
+        self.assertIn("handleTvRemoteKeydown", tv_js)
+        self.assertIn("MediaPlayPause", tv_js)
+        self.assertIn("MediaTrackNext", tv_js)
+        self.assertIn("MediaTrackPrevious", tv_js)
+        self.assertIn("10252", tv_js)
+        self.assertIn("GoBack", tv_js)
+        self.assertIn('tabindex="0" role="button"', tv_js)
+
 
 if __name__ == "__main__":
     unittest.main()

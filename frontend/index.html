@@ -41,7 +41,7 @@
     <link rel="stylesheet" href="/static/css/astryx/theme-neutral.css?v=15.0">
 
     <!-- Wave App Stylesheets -->
-    <link rel="stylesheet" href="/static/css/index.css?v=15.8">
+    <link rel="stylesheet" href="/static/css/index.css?v=15.10">
     <link rel="stylesheet" href="/static/css/player.css?v=15.6">
     <link rel="stylesheet" href="/static/css/animations.css?v=15.0">
 </head>
@@ -63,7 +63,7 @@
             </div>
 
             <!-- Login Form -->
-            <form id="login-form" class="auth-form" autocomplete="on">
+            <form id="login-form" class="auth-form" autocomplete="on" novalidate>
                 <div class="form-group">
                     <label for="login-email">Email</label>
                     <input type="email" id="login-email" autocomplete="email" placeholder="you@example.com" required>
@@ -108,7 +108,7 @@
             </form>
 
             <!-- Register Form -->
-            <form id="register-form" class="auth-form hidden" autocomplete="off">
+            <form id="register-form" class="auth-form hidden" autocomplete="off" novalidate>
                 <div class="form-group">
                     <label for="register-username">Username</label>
                     <input type="text" id="register-username" autocomplete="off" placeholder="coollistener" required minlength="3" maxlength="30" pattern="[a-zA-Z0-9_]+">
@@ -154,7 +154,7 @@
             </form>
 
             <!-- Register Email OTP Confirmation Form -->
-            <form id="register-otp-form" class="auth-form hidden" autocomplete="off">
+            <form id="register-otp-form" class="auth-form hidden" autocomplete="off" novalidate>
                 <p class="auth-step-hint">
                     Enter the 6-digit confirmation code sent to <strong id="register-otp-email-display"></strong>
                 </p>
@@ -173,7 +173,7 @@
             </form>
 
             <!-- Forgot Password Form -->
-            <form id="forgot-password-form" class="auth-form hidden" autocomplete="off">
+            <form id="forgot-password-form" class="auth-form hidden" autocomplete="off" novalidate>
                 <p class="auth-step-hint">
                     Enter your account email and we&rsquo;ll send you a 6-digit reset code.
                 </p>
@@ -191,7 +191,7 @@
             </form>
 
             <!-- Reset Password Form -->
-            <form id="reset-password-form" class="auth-form hidden" autocomplete="off">
+            <form id="reset-password-form" class="auth-form hidden" autocomplete="off" novalidate>
                 <p class="auth-step-hint">
                     Enter the 6-digit code sent to <strong id="reset-email-display"></strong> and set a new password.
                 </p>
@@ -1825,17 +1825,17 @@
     </script>
     <script src="/static/js/hero_scenes.js?v=1.2"></script>
     <script src="/static/js/app.js?v=16.1"></script>
-    <script src="/static/js/auth.js?v=15.7"></script>
+    <script src="/static/js/auth.js?v=15.8"></script>
     <script src="/static/js/audio_dsp.js?v=15.2"></script>
     <script src="/static/js/musickit_engine.js?v=15.0"></script>
     <script src="/static/js/providers.js?v=15.0"></script>
-    <script src="/static/js/player.js?v=16.4"></script>
+    <script src="/static/js/player.js?v=16.5"></script>
     <script src="/static/js/library.js?v=15.7"></script>
     <script src="/static/js/extract.js?v=15.2"></script>
-    <script src="/static/js/lyrics.js?v=15.4"></script>
+    <script src="/static/js/lyrics.js?v=15.5"></script>
     <script src="/static/js/local_import.js?v=15.0"></script>
     <script src="/static/js/visualizer.js?v=15.1"></script>
-    <script src="/static/js/cast.js?v=16.4"></script>
+    <script src="/static/js/cast.js?v=16.5"></script>
     <script src="/static/js/pair.js?v=15.2"></script>
 
     <script>

@@ -58,6 +58,7 @@
         activeLyricIndex: -1,
         lyricsRequestToken: 0,
         playbackToken: 0,
+        isLoadingTrack: false,
         currentStartPos: 0,
         stateSeq: 0,
         syncRafId: null,
@@ -121,6 +122,9 @@
     }
 
     function getCurrentPosition() {
+        if (state.isLoadingTrack) {
+            return Math.max(0, Number(state.currentStartPos) || 0);
+        }
         if (state.useYT && state.ytPlayer && typeof state.ytPlayer.getCurrentTime === 'function') {
             return state.ytPlayer.getCurrentTime() || 0;
         }
@@ -128,6 +132,9 @@
     }
 
     function getCurrentDuration() {
+        if (state.isLoadingTrack) {
+            return Number(state.currentTrack?.duration || 0);
+        }
         if (state.useYT && state.ytPlayer && typeof state.ytPlayer.getDuration === 'function') {
             return state.ytPlayer.getDuration() || state.currentTrack?.duration || 0;
         }
@@ -214,8 +221,12 @@
 
     function renderTrackUI(track) {
         if (!track) return;
+        const wasIdle = Boolean(els.idleSection && !els.idleSection.classList.contains('hidden'));
         els.idleSection?.classList.add('hidden');
         els.stageSection?.classList.remove('hidden');
+        if (wasIdle && els.playBtn) {
+            focusRemoteEl(els.playBtn);
+        }
 
         const title = track.title || track.track_name || 'Unknown Track';
         const artist = track.artist || track.subtitle || 'Wave Music';
@@ -263,7 +274,7 @@
         state.activeLyricIndex = -1;
         if (els.lyricsBadge) els.lyricsBadge.textContent = badgeText;
         els.lyricsBox.innerHTML = state.lyrics
-            .map((l, idx) => `<div class="tv-lyric-line" data-idx="${idx}">${escapeHtml(l.text)}</div>`)
+            .map((l, idx) => `<div class="tv-lyric-line" data-idx="${idx}" tabindex="0" role="button">${escapeHtml(l.text)}</div>`)
             .join('');
         els.lyricsBox.querySelectorAll('.tv-lyric-line').forEach((node) => {
             node.addEventListener('click', () => {
@@ -510,6 +521,8 @@
         if (!track || !track.video_id) return;
         const token = ++state.playbackToken;
         const startPos = Math.max(0, Number(startPosition) || 0);
+        state.isLoadingTrack = true;
+        state.isPlaying = false;
         state.currentStartPos = startPos;
         state.currentTrack = track;
         state.useYT = false;
@@ -518,6 +531,13 @@
         if (state.ytPlayer && typeof state.ytPlayer.stopVideo === 'function') {
             try { state.ytPlayer.stopVideo(); } catch (e) {}
         }
+        // Immediately stop & detach the previous song's audio before any async B2 lookup
+        // so its stale currentTime (e.g. 0:30) can never leak into the new track's timeline, lyrics, or WS state
+        try {
+            state.audio.pause();
+            state.audio.removeAttribute('src');
+            state.audio.load();
+        } catch (e) {}
 
         // Reset progress bar immediately before starting audio so it never flashes in the middle
         resetProgressUI(track, startPos);
@@ -539,9 +559,9 @@
             }
         }
 
-        try { state.audio.pause(); } catch (e) {}
         state.audio.src = src;
         state.audio.load();
+        state.isLoadingTrack = false;
 
         const seekAndPlay = async () => {
             if (token !== state.playbackToken) return;
@@ -581,6 +601,7 @@
         const clearQueue = Boolean(opts.clearQueue);
         const returnToIdle = Boolean(opts.returnToIdle);
         state.playbackToken += 1;
+        state.isLoadingTrack = false;
         state.isPlaying = false;
         stopSyncLoop();
         clearInterval(state.ytPollTimer);
@@ -691,8 +712,12 @@
         }
     }
 
-    state.audio.addEventListener('timeupdate', updateProgressUI);
+    state.audio.addEventListener('timeupdate', () => {
+        if (state.isLoadingTrack) return;
+        updateProgressUI();
+    });
     state.audio.addEventListener('loadedmetadata', () => {
+        if (state.isLoadingTrack) return;
         // Re-pace plain auto-scrolled lyrics once exact audio duration is known
         if (state.lyricsIsAutoPaced && state.lyrics.length > 0 && state.audio.duration > 15) {
             const plainText = state.lyrics.map((l) => l.text).join('\n');
@@ -701,12 +726,14 @@
         }
     });
     state.audio.addEventListener('play', () => {
+        if (state.isLoadingTrack) return;
         state.isPlaying = true;
         startSyncLoop();
         updatePlayButtonUI();
         sendStateUpdate();
     });
     state.audio.addEventListener('pause', () => {
+        if (state.isLoadingTrack) return;
         state.isPlaying = false;
         stopSyncLoop();
         updatePlayButtonUI();
@@ -724,10 +751,44 @@
         }
     });
 
+    function sanitizeLyricsFontFamily(fontId, fontFamily) {
+        if (!fontId || fontId === 'default' || fontFamily === 'var(--font-heading)') {
+            return "'Inter', -apple-system, BlinkMacSystemFont, sans-serif";
+        }
+        const cleaned = String(fontFamily || '').trim();
+        if (cleaned && /^[a-zA-Z0-9\s,'"-]{1,120}$/.test(cleaned)) {
+            return cleaned;
+        }
+        return "'Inter', -apple-system, BlinkMacSystemFont, sans-serif";
+    }
+
+    function applyLyricsFont(fontId, fontFamily, persist = true) {
+        const resolved = sanitizeLyricsFontFamily(fontId, fontFamily);
+        document.documentElement.style.setProperty('--tv-lyrics-font-family', resolved);
+        if (persist) {
+            try {
+                localStorage.setItem('wave_tv_lyrics_font', JSON.stringify({
+                    id: String(fontId || 'default'),
+                    family: resolved,
+                }));
+            } catch (e) {}
+        }
+    }
+
+    try {
+        const savedFont = JSON.parse(localStorage.getItem('wave_tv_lyrics_font') || 'null');
+        if (savedFont && savedFont.family) {
+            applyLyricsFont(savedFont.id, savedFont.family, false);
+        }
+    } catch (e) {}
+
     function handleCommand(msg) {
         const cmd = msg.command;
         const p = msg.payload || {};
         if (cmd === 'play_track') {
+            if (p.lyrics_font_id || p.lyrics_font_family) {
+                applyLyricsFont(p.lyrics_font_id, p.lyrics_font_family);
+            }
             if (Number.isFinite(Number(p.state_seq)) && Number(p.state_seq) > state.stateSeq) {
                 state.stateSeq = Number(p.state_seq);
             }
@@ -738,6 +799,8 @@
             if (p.track) {
                 playTrack(p.track, p.position || 0);
             }
+        } else if (cmd === 'set_lyrics_font') {
+            applyLyricsFont(p.lyrics_font_id, p.lyrics_font_family);
         } else if (cmd === 'sync_queue') {
             if (Array.isArray(p.queue)) {
                 state.queue = p.queue;
@@ -874,19 +937,210 @@
         }
     });
 
-    document.addEventListener('keydown', (e) => {
-        if (e.key === ' ' || e.key === 'Enter') {
-            if (document.activeElement?.tagName !== 'BUTTON') {
-                e.preventDefault();
-                if (state.isPlaying) pausePlayback();
-                else resumePlayback();
-            }
-        } else if (e.key === 'ArrowRight') {
-            seekPlayback(getCurrentPosition() + 10);
-        } else if (e.key === 'ArrowLeft') {
-            seekPlayback(getCurrentPosition() - 10);
+    function focusRemoteEl(el) {
+        if (!el || typeof el.focus !== 'function') return;
+        if (el.classList && el.classList.contains('hidden')) return;
+        try {
+            el.focus({ preventScroll: false });
+        } catch (e) {
+            try { el.focus(); } catch (_) {}
         }
-    });
+    }
+
+    function togglePlayPause() {
+        unlockAudio();
+        if (state.isPlaying) pausePlayback();
+        else resumePlayback();
+    }
+
+    function getLyricNodes() {
+        if (!els.lyricsBox) return [];
+        return Array.from(els.lyricsBox.querySelectorAll('.tv-lyric-line'));
+    }
+
+    function focusPreferredLyric() {
+        const nodes = getLyricNodes();
+        if (!nodes.length) return false;
+        const target = (state.activeLyricIndex >= 0 && nodes[state.activeLyricIndex])
+            ? nodes[state.activeLyricIndex]
+            : nodes[0];
+        focusRemoteEl(target);
+        scrollLyricIntoCenter(target);
+        return true;
+    }
+
+    function isStageVisible() {
+        return Boolean(els.stageSection && !els.stageSection.classList.contains('hidden'));
+    }
+
+    function handleTvRemoteKeydown(e) {
+        const key = e.key || '';
+        const kc = e.keyCode || e.which || 0;
+        const active = document.activeElement;
+
+        // 1. Hardware TV remote media keys (always work regardless of focused control)
+        if (key === 'MediaPlayPause' || kc === 179 || kc === 10252) {
+            e.preventDefault();
+            togglePlayPause();
+            return;
+        }
+        if (key === 'MediaPlay' || kc === 415) {
+            e.preventDefault();
+            unlockAudio();
+            resumePlayback();
+            return;
+        }
+        if (key === 'MediaPause' || kc === 19) {
+            e.preventDefault();
+            pausePlayback();
+            return;
+        }
+        if (key === 'MediaTrackNext' || kc === 176) {
+            e.preventDefault();
+            playQueueOffset(1);
+            return;
+        }
+        if (key === 'MediaTrackPrevious' || kc === 177) {
+            e.preventDefault();
+            if (getCurrentPosition() > 3) seekPlayback(0);
+            else playQueueOffset(-1);
+            return;
+        }
+        if (key === 'MediaStop' || kc === 413) {
+            e.preventDefault();
+            pausePlayback();
+            seekPlayback(0);
+            return;
+        }
+        if (key === 'MediaFastForward' || kc === 417) {
+            e.preventDefault();
+            seekPlayback(getCurrentPosition() + 10);
+            return;
+        }
+        if (key === 'MediaRewind' || kc === 412) {
+            e.preventDefault();
+            seekPlayback(getCurrentPosition() - 10);
+            return;
+        }
+
+        const transport = [els.prevBtn, els.playBtn, els.nextBtn].filter(Boolean);
+        const transportIdx = transport.indexOf(active);
+        const lyricNodes = getLyricNodes();
+        const lyricIdx = active && active.classList?.contains('tv-lyric-line')
+            ? lyricNodes.indexOf(active)
+            : -1;
+
+        // 2. OK / Enter / Space
+        if (key === ' ' || key === 'Enter') {
+            if (lyricIdx >= 0 && state.lyrics[lyricIdx]) {
+                e.preventDefault();
+                unlockAudio();
+                seekPlayback(state.lyrics[lyricIdx].time);
+                return;
+            }
+            if (active === els.progressTrack || !active || active === document.body || active === document.documentElement) {
+                e.preventDefault();
+                togglePlayPause();
+                return;
+            }
+            // Let focused <button> handle native activation
+            return;
+        }
+
+        // 3. Back / Escape returns focus to Play/Pause when inside secondary zones
+        if (key === 'Escape' || key === 'Backspace' || key === 'GoBack' || key === 'BrowserBack') {
+            if (isStageVisible() && transportIdx < 0) {
+                e.preventDefault();
+                focusRemoteEl(els.playBtn);
+            }
+            return;
+        }
+
+        // 4. D-Pad / Arrow navigation
+        if (key === 'ArrowLeft' || key === 'ArrowRight') {
+            if (!isStageVisible()) {
+                return;
+            }
+            if (active === els.progressTrack) {
+                e.preventDefault();
+                const delta = key === 'ArrowRight' ? 10 : -10;
+                seekPlayback(getCurrentPosition() + delta);
+                return;
+            }
+            if (transportIdx >= 0) {
+                e.preventDefault();
+                const nextIdx = key === 'ArrowRight'
+                    ? Math.min(transport.length - 1, transportIdx + 1)
+                    : Math.max(0, transportIdx - 1);
+                focusRemoteEl(transport[nextIdx]);
+                return;
+            }
+            e.preventDefault();
+            focusRemoteEl(key === 'ArrowRight' ? els.nextBtn : els.prevBtn);
+            return;
+        }
+
+        if (key === 'ArrowUp' || key === 'ArrowDown') {
+            e.preventDefault();
+            if (!isStageVisible()) {
+                const enableVisible = els.enableBtn && !els.enableBtn.classList.contains('hidden');
+                if (active === els.enableBtn && key === 'ArrowUp') {
+                    focusRemoteEl(els.renameBtn);
+                } else if (active === els.renameBtn && key === 'ArrowDown' && enableVisible) {
+                    focusRemoteEl(els.enableBtn);
+                } else {
+                    focusRemoteEl(enableVisible ? els.enableBtn : els.renameBtn);
+                }
+                return;
+            }
+
+            if (transportIdx >= 0) {
+                if (key === 'ArrowUp') focusRemoteEl(els.progressTrack);
+                return;
+            }
+            if (active === els.progressTrack) {
+                if (key === 'ArrowDown') {
+                    focusRemoteEl(els.playBtn);
+                } else if (!focusPreferredLyric()) {
+                    focusRemoteEl(els.renameBtn);
+                }
+                return;
+            }
+            if (lyricIdx >= 0) {
+                if (key === 'ArrowDown') {
+                    if (lyricIdx + 1 < lyricNodes.length) {
+                        const target = lyricNodes[lyricIdx + 1];
+                        focusRemoteEl(target);
+                        scrollLyricIntoCenter(target);
+                    } else {
+                        focusRemoteEl(els.progressTrack);
+                    }
+                } else if (lyricIdx - 1 >= 0) {
+                    const target = lyricNodes[lyricIdx - 1];
+                    focusRemoteEl(target);
+                    scrollLyricIntoCenter(target);
+                } else {
+                    focusRemoteEl(els.renameBtn);
+                }
+                return;
+            }
+            if (active === els.renameBtn) {
+                if (key === 'ArrowDown') {
+                    if (!focusPreferredLyric()) {
+                        focusRemoteEl(els.progressTrack || els.playBtn);
+                    }
+                }
+                return;
+            }
+            focusRemoteEl(els.playBtn);
+        }
+    }
+
+    document.addEventListener('keydown', handleTvRemoteKeydown);
+
+    if (els.enableBtn && !els.enableBtn.classList.contains('hidden')) {
+        focusRemoteEl(els.enableBtn);
+    }
 
     connectWS();
 })();

@@ -1126,6 +1126,7 @@ const CastManager = {
             Player.postPlayTracking(track, null);
         }
 
+        const lyricsFont = this._getLyricsFontPayload();
         const payload = {
             track,
             track_id: trackId,
@@ -1138,6 +1139,7 @@ const CastManager = {
             position: startPos,
             queue,
             queue_index: queueIndex,
+            ...lyricsFont,
         };
         const hint = this._deviceHintPayload(this.activeTarget);
         if (hint) payload.device = hint;
@@ -1172,6 +1174,27 @@ const CastManager = {
         } finally {
             this._serverCastLoading = false;
         }
+    },
+
+    _getLyricsFontPayload() {
+        if (typeof Lyrics === 'undefined' || !Lyrics.selectedFontId) return {};
+        const font = (typeof Lyrics._findFontById === 'function')
+            ? Lyrics._findFontById(Lyrics.selectedFontId)
+            : null;
+        return {
+            lyrics_font_id: String(Lyrics.selectedFontId),
+            lyrics_font_family: font ? String(font.family || '') : '',
+        };
+    },
+
+    syncLyricsFont(fontId, fontFamily = '') {
+        if (!this.activeTarget || this.activeTarget.protocol !== 'wave_connect') return;
+        const id = String(fontId || '').trim();
+        if (!id) return;
+        this._sendTargetCommand('set_lyrics_font', {
+            lyrics_font_id: id,
+            lyrics_font_family: String(fontFamily || ''),
+        }).catch(() => {});
     },
 
     syncQueue() {

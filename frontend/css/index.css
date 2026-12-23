@@ -759,21 +759,24 @@ textarea {
 
 /* --- Connected Device Pill / Bar --- */
 .device-indicator-bar {
-    display: flex;
+    position: absolute;
+    bottom: calc(100% + 8px);
+    right: 20px;
+    display: inline-flex;
     align-items: center;
-    justify-content: flex-end;
+    justify-content: center;
     gap: 8px;
     background: var(--accent-gradient);
     color: #ffffff;
-    padding: 4px 16px;
+    padding: 4px 12px 4px 14px;
     font-size: 11px;
     font-weight: 700;
     letter-spacing: 0.02em;
-    border-radius: 9999px 9999px 0 0;
-    align-self: flex-end;
-    margin-right: 16px;
+    border-radius: 9999px;
     cursor: pointer;
-    box-shadow: 0 -4px 14px var(--accent-glow);
+    box-shadow: 0 4px 14px var(--accent-glow);
+    z-index: 12;
+    white-space: nowrap;
 }
 
 .device-indicator-bar.hidden {
@@ -3265,6 +3268,12 @@ textarea {
     outline: none;
 }
 
+.form-group input.input-invalid,
+.form-group input.input-invalid:focus {
+    border-color: var(--color-error);
+    background: rgba(196, 114, 114, 0.06);
+}
+
 .password-input-wrap {
     position: relative;
     display: flex;
@@ -3407,6 +3416,7 @@ textarea {
 .auth-error {
     padding: var(--space-sm) var(--space-md);
     background: rgba(196, 114, 114, 0.12);
+    border: 1px solid rgba(196, 114, 114, 0.25);
     color: var(--color-error);
     border-radius: var(--radius-sm);
     font-size: var(--text-sm);

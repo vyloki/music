@@ -214,7 +214,7 @@ class TestSmartRadioRecommendationQuality(unittest.IsolatedAsyncioTestCase):
         ]
         mock_db = MagicMock()
         mock_db.recommendation_cache.find_one = AsyncMock(return_value={
-            "_id": "radio_v4:JGwWNGJdvx8:english",
+            "_id": "radio_v5:JGwWNGJdvx8:english",
             "language": "English",
             "tracks": fake_pool,
         })
@@ -331,11 +331,126 @@ class TestSmartRadioRecommendationQuality(unittest.IsolatedAsyncioTestCase):
 
         self.assertNotEqual([t["video_id"] for t in a], [t["video_id"] for t in b])
 
-    def test_radio_uses_v4_cache_key(self):
+    def test_radio_uses_v5_cache_key(self):
         rec_src = (ROOT_DIR / "app" / "services" / "recommendation_service.py").read_text(encoding="utf-8")
-        self.assertIn("radio_v4:", rec_src)
+        self.assertIn("radio_v5:", rec_src)
+        self.assertNotIn("radio_v4:", rec_src)
         self.assertNotIn("radio_v3:", rec_src)
         self.assertNotIn("radio_v2:", rec_src)
+
+    async def test_telugu_radio_drops_kannada_dubbed_singles_sharing_telugu_composer(self):
+        """
+        Regression test for the live bug where Kannada dubbed singles from
+        'Aravinda Sametha Veera Raghava' (e.g. 'Niddayanu Maratidda', 'Gouda Illi Nodu')
+        were falsely labeled 'Telugu' because of composer 'Thaman S' and queued inside Telugu radio.
+        """
+        from app.services import metadata_service as meta
+
+        fake_cluster = {
+            "seed_year": 2018,
+            "watch_tracks": [
+                {
+                    "video_id": "Vs2nF744y2E",
+                    "title": 'Niddayanu Maratidda (From "Aravinda Sametha Veera Raghava")',
+                    "artist": "Thaman S, Deepu",
+                    "album": 'Niddayanu Maratidda (From "Aravinda Sametha Veera Raghava")',
+                    "year": 2021,
+                    "duration": 259,
+                    "is_art_track": True,
+                    "is_official": True,
+                },
+                {
+                    "video_id": "Xo2eC9aJwjE",
+                    "title": 'Gouda Illi Nodu (From "Aravinda Sametha Veera Raghava")',
+                    "artist": "Thaman S, Anjana Soumya, Brinda, Danunjay",
+                    "album": 'Gouda Illi Nodu (From "Aravinda Sametha Veera Raghava")',
+                    "year": 2020,
+                    "duration": 241,
+                    "is_art_track": True,
+                    "is_official": True,
+                },
+                {
+                    "video_id": "mnV0gUuS4j0",
+                    "title": "Peniviti",
+                    "artist": "Kaala Bhairava",
+                    "album": "Aravindha Sametha",
+                    "year": 2018,
+                    "duration": 310,
+                    "is_art_track": True,
+                    "is_official": True,
+                },
+                {
+                    "video_id": "ihb0HaEQ7Dc",
+                    "title": "Anaganaganaga",
+                    "artist": "Armaan Malik",
+                    "album": "Aravindha Sametha",
+                    "year": 2018,
+                    "duration": 288,
+                    "is_art_track": True,
+                    "is_official": True,
+                },
+            ],
+            "you_might_like": [],
+            "similar_artists": [],
+        }
+
+        async def _fake_resolve(title, artist="", album="", timeout=2.0):
+            low = title.lower()
+            if "niddayanu maratidda" in low or "gouda illi nodu" in low:
+                return "Kannada"
+            if "peniviti" in low or "anaganaganaga" in low:
+                return "Telugu"
+            return ""
+
+        with patch.object(rec.database, "db", None), \
+             patch.object(rec, "get_radio_cluster", new=AsyncMock(return_value=fake_cluster)), \
+             patch.object(rec, "search_youtube", new=AsyncMock(return_value=[])), \
+             patch.object(rec, "get_trending_tracks", new=AsyncMock(return_value=[])), \
+             patch.object(meta, "resolve_track_language_jiosaavn", side_effect=_fake_resolve):
+            tracks = await rec.get_song_radio(
+                {"video_id": "ZnkFETFCoDw", "title": "Chiru Chiru", "artist": "Yuvan Shankar Raja", "movie": "Awaara", "language": "Telugu"},
+                limit=8,
+            )
+
+        ids = {t["video_id"] for t in tracks}
+        self.assertNotIn("Vs2nF744y2E", ids)  # Kannada Niddayanu Maratidda must be blocked
+        self.assertNotIn("Xo2eC9aJwjE", ids)  # Kannada Gouda Illi Nodu must be blocked
+        self.assertIn("mnV0gUuS4j0", ids)     # Telugu Peniviti kept
+        self.assertIn("ihb0HaEQ7Dc", ids)     # Telugu Anaganaganaga kept
+
+    def test_jiosaavn_language_picker_disambiguates_bilingual_same_title(self):
+        from app.services.metadata_service import _pick_jiosaavn_language
+
+        bilingual_results = [
+            {"song": "Saarah Saarah", "language": "telugu", "album": "Sivalinga - Telugu", "primary_artists": "Deepu, Srikrishana, Hymanth"},
+            {"song": "Saarah Saarah", "language": "tamil", "album": "Sivalinga", "primary_artists": "Rahul Nambiar"},
+        ]
+        self.assertEqual(
+            _pick_jiosaavn_language(bilingual_results, "Saarah Saarah", "Deepu, Srikrishana", "Sivalinga"),
+            "Telugu",
+        )
+        self.assertEqual(
+            _pick_jiosaavn_language(bilingual_results, "Saarah Saarah", "Rahul Nambiar", "Sivalinga"),
+            "Tamil",
+        )
+        # Ambiguous (no distinguishing artist/album) must fail open ('')
+        self.assertEqual(
+            _pick_jiosaavn_language(bilingual_results, "Saarah Saarah", "", ""),
+            "",
+        )
+        # Clear single Kannada dubbed match
+        kannada_res = [
+            {"song": "Niddayanu Maratidda", "language": "kannada", "album": "Aravinda Sametha Veera Raghava", "primary_artists": "Deepu"},
+        ]
+        self.assertEqual(
+            _pick_jiosaavn_language(
+                kannada_res,
+                'Niddayanu Maratidda (From "Aravinda Sametha Veera Raghava")',
+                "Thaman S, Deepu",
+                'Niddayanu Maratidda (From "Aravinda Sametha Veera Raghava")',
+            ),
+            "Kannada",
+        )
 
     async def test_modern_telugu_radio_blocks_old_classics_compilations_and_noisy_mood_drift(self):
         """

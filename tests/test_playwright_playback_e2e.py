@@ -316,6 +316,124 @@ class TestPlaywrightPlaybackE2E(unittest.TestCase):
         self.assertEqual(page.evaluate("() => window.__ytLoadCalls"), [], "/tv should not fall back to YT when B2 plays")
         ctx.close()
 
+    def test_tv_track_switch_never_leaks_previous_position_or_lyrics(self):
+        ctx = self.browser.new_context()
+        page = ctx.new_page()
+        b2_url = f"{self.base_url}/__test_audio__/b2_track.m4a"
+
+        def handle_api(route):
+            parsed = urlparse(route.request.url).path
+            if parsed == "/api/storage/cache/resolve":
+                body = json.loads(route.request.post_data or "{}")
+                vids = body.get("video_ids") or []
+                urls = {v: {"stream_url": b2_url, "expires_in": 3600} for v in vids}
+                route.fulfill(
+                    status=200,
+                    content_type="application/json",
+                    body=json.dumps({"urls": urls}),
+                )
+                return
+            if parsed.startswith("/api/lyrics/"):
+                lines = [{"time": i * 2.0, "text": f"Lyric at {i * 2}s"} for i in range(5)]
+                route.fulfill(
+                    status=200,
+                    content_type="application/json",
+                    body=json.dumps({"has_synced": True, "synced": lines, "plain": ""}),
+                )
+                return
+            route.fulfill(status=200, content_type="application/json", body="{}")
+
+        page.route("**/api/**", handle_api)
+        page.add_init_script(
+            """
+            window.__wsSent = [];
+            window.__mockWs = null;
+            class MockWS {
+                constructor(url) {
+                    this.url = url;
+                    this.readyState = 1;
+                    window.__mockWs = this;
+                    setTimeout(() => {
+                        if (this.onopen) this.onopen();
+                        if (this.onmessage) {
+                            this.onmessage({
+                                data: JSON.stringify({
+                                    type: 'registered',
+                                    device: { pair_code: '5678', id: 'tv-switch-test' }
+                                })
+                            });
+                        }
+                    }, 20);
+                }
+                send(data) {
+                    try { window.__wsSent.push(JSON.parse(data)); } catch (e) {}
+                }
+                close() {}
+            }
+            MockWS.OPEN = 1;
+            window.WebSocket = MockWS;
+            """
+        )
+
+        page.goto(f"{self.base_url}/tv", wait_until="domcontentloaded")
+        page.wait_for_function("() => Boolean(window.__mockWs)")
+
+        # Start Song A at 4 seconds (within 8s WAV)
+        page.evaluate(
+            """() => {
+                window.__mockWs.onmessage({
+                    data: JSON.stringify({
+                        type: 'command',
+                        command: 'play_track',
+                        payload: {
+                            track: { video_id: 'track_a', title: 'Song A', artist: 'Artist A', duration: 8 },
+                            position: 4,
+                            state_seq: 1,
+                        }
+                    })
+                });
+            }"""
+        )
+        page.wait_for_timeout(600)
+        self.assertGreaterEqual(
+            int((page.locator("#tv-time-current").text_content() or "0:00").split(":")[1]),
+            4,
+        )
+
+        # Clear sent log and switch to Song B at 0s
+        page.evaluate("() => { window.__wsSent = []; }")
+        page.evaluate(
+            """() => {
+                window.__mockWs.onmessage({
+                    data: JSON.stringify({
+                        type: 'command',
+                        command: 'play_track',
+                        payload: {
+                            track: { video_id: 'track_b', title: 'Song B', artist: 'Artist B', duration: 8 },
+                            position: 0,
+                            state_seq: 5,
+                        }
+                    })
+                });
+            }"""
+        )
+        # Immediately sample UI & WS state updates; none may report Song A's ~4s position for Song B
+        sampled_times = []
+        for _ in range(5):
+            time.sleep(0.1)
+            sampled_times.append(page.locator("#tv-time-current").text_content() or "0:00")
+        ws_positions = page.evaluate(
+            """() => window.__wsSent
+                .filter(m => m.type === 'state_update' && m.state && m.state.track_id === 'track_b')
+                .map(m => Number(m.state.position || 0))"""
+        )
+        for t in sampled_times:
+            sec = int(t.split(":")[0]) * 60 + int(t.split(":")[1])
+            self.assertLess(sec, 2, f"/tv leaked previous song position '{t}' on Song B: {sampled_times}")
+        for pos in ws_positions:
+            self.assertLess(pos, 2.0, f"/tv sent stale WS position {pos}s for Song B: {ws_positions}")
+        ctx.close()
+
 
 if __name__ == "__main__":
     unittest.main()
