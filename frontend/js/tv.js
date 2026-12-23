@@ -58,10 +58,12 @@
         activeLyricIndex: -1,
         lyricsRequestToken: 0,
         playbackToken: 0,
+        currentStartPos: 0,
         stateSeq: 0,
         syncRafId: null,
         preloadAudio: new Audio(),
         preloadedTrackId: null,
+        b2CacheUrls: new Map(),
         audioUnlocked: false,
     };
 
@@ -380,7 +382,56 @@
         }
     }
 
-    function prebufferNextTrack() {
+    function isYouTubeTrackId(videoId) {
+        const id = String(videoId || '').trim();
+        return Boolean(id) && !/^(am_|ext_|sub_|jf_|plex_)/.test(id);
+    }
+
+    function getCachedB2UrlSync(videoId) {
+        if (!videoId) return '';
+        const entry = state.b2CacheUrls.get(String(videoId));
+        if (!entry) return '';
+        if (Date.now() >= entry.expiresAt) {
+            state.b2CacheUrls.delete(String(videoId));
+            return '';
+        }
+        return entry.url || '';
+    }
+
+    async function resolveB2CachedUrl(videoId) {
+        const vid = String(videoId || '').trim();
+        if (!isYouTubeTrackId(vid)) return '';
+        const hit = getCachedB2UrlSync(vid);
+        if (hit) return hit;
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 1800);
+        try {
+            const res = await fetch(`/api/storage/cache/resolve`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ video_ids: [vid] }),
+                signal: controller.signal,
+            });
+            clearTimeout(timer);
+            if (!res.ok) return '';
+            const data = await res.json();
+            const entry = data && data.urls && data.urls[vid];
+            if (entry && entry.stream_url) {
+                const ttlMs = Math.max(60, (Number(entry.expires_in) || 3600) - 60) * 1000;
+                state.b2CacheUrls.set(vid, { url: entry.stream_url, expiresAt: Date.now() + ttlMs });
+                while (state.b2CacheUrls.size > 200) {
+                    const first = state.b2CacheUrls.keys().next().value;
+                    state.b2CacheUrls.delete(first);
+                }
+                return entry.stream_url;
+            }
+        } catch (e) {
+            clearTimeout(timer);
+        }
+        return '';
+    }
+
+    async function prebufferNextTrack() {
         const nextIdx = state.queueIndex + 1;
         if (!Array.isArray(state.queue) || nextIdx < 0 || nextIdx >= state.queue.length) return;
         const nextTrack = state.queue[nextIdx];
@@ -388,9 +439,13 @@
         const nextId = String(nextTrack.video_id);
         if (state.preloadedTrackId === nextId) return;
         state.preloadedTrackId = nextId;
-        const nextSrc = nextTrack.is_extracted || nextId.startsWith('ext_')
+        let nextSrc = nextTrack.is_extracted || nextId.startsWith('ext_')
             ? `/api/extract/stream/${encodeURIComponent(nextId)}`
             : `/api/stream/${encodeURIComponent(nextId)}`;
+        if (!nextTrack.is_extracted && isYouTubeTrackId(nextId)) {
+            const b2Url = await resolveB2CachedUrl(nextId);
+            if (b2Url) nextSrc = b2Url;
+        }
         try {
             state.preloadAudio.src = nextSrc;
             state.preloadAudio.load();
@@ -455,6 +510,7 @@
         if (!track || !track.video_id) return;
         const token = ++state.playbackToken;
         const startPos = Math.max(0, Number(startPosition) || 0);
+        state.currentStartPos = startPos;
         state.currentTrack = track;
         state.useYT = false;
         stopSyncLoop();
@@ -467,16 +523,25 @@
         resetProgressUI(track, startPos);
         renderTrackUI(track);
         loadLyrics(track);
+        // Announce new track immediately with clean starting position
+        sendStateUpdate({ position: startPos, duration: Number(track.duration || 0) });
 
-        const src = track.is_extracted || String(track.video_id).startsWith('ext_')
+        let src = track.is_extracted || String(track.video_id).startsWith('ext_')
             ? `/api/extract/stream/${encodeURIComponent(track.video_id)}`
             : `/api/stream/${encodeURIComponent(track.video_id)}`;
+
+        // Always prefer Backblaze B2 cached audio before hitting /api/stream (which may be blocked on cloud IPs)
+        if (!track.is_extracted && isYouTubeTrackId(track.video_id)) {
+            const b2Url = getCachedB2UrlSync(track.video_id) || await resolveB2CachedUrl(track.video_id);
+            if (token !== state.playbackToken) return;
+            if (b2Url) {
+                src = b2Url;
+            }
+        }
 
         try { state.audio.pause(); } catch (e) {}
         state.audio.src = src;
         state.audio.load();
-        // Announce new track immediately with clean 0 position
-        sendStateUpdate({ position: startPos, duration: Number(track.duration || 0) });
 
         const seekAndPlay = async () => {
             if (token !== state.playbackToken) return;
@@ -503,8 +568,9 @@
                     stopSyncLoop();
                     sendStateUpdate();
                 } else {
+                    const resumeAt = Math.max(startPos, getCurrentPosition());
                     state.useYT = true;
-                    ensureYT(track.video_id, startPos);
+                    ensureYT(track.video_id, resumeAt);
                 }
             }
         };
@@ -649,9 +715,10 @@
     state.audio.addEventListener('ended', handleEnded);
     state.audio.addEventListener('error', () => {
         if (!state.audio.getAttribute('src')) return;
+        const resumeAt = Math.max(state.currentStartPos || 0, getCurrentPosition());
         if (state.currentTrack && !state.useYT && !String(state.currentTrack.video_id).startsWith('ext_')) {
             state.useYT = true;
-            ensureYT(state.currentTrack.video_id, 0);
+            ensureYT(state.currentTrack.video_id, resumeAt);
         } else if (state.currentTrack) {
             handleEnded();
         }

@@ -540,33 +540,14 @@ const Lyrics = {
                 }
                 this.syncToTime(curTime);
             } else if (res && res.plain) {
-                const dur = Number(track.duration || (typeof Player?.getEffectiveDuration === 'function' ? Player.getEffectiveDuration() : 0) || 0);
-                const paced = this._buildAutoPacedLines(res.plain, dur);
-                if (paced.length > 0) {
-                    this.syncedLines = paced;
-                    this.isAutoPaced = true;
-                    if (badgeEl) {
-                        badgeEl.textContent = 'Auto-Paced';
-                        badgeEl.style.display = 'inline-block';
-                    }
-                    this.renderSynced();
-                    let curTime = 0;
-                    if (Player?.activeEngine === 'cast' && typeof CastManager !== 'undefined') {
-                        const castTrackId = CastManager._activeTrackId || Player.currentTrack?.video_id;
-                        curTime = (castTrackId === track.video_id) ? (CastManager.remoteState.position || 0) : 0;
-                    } else {
-                        curTime = (typeof Player?.getEffectiveTime === 'function')
-                            ? Player.getEffectiveTime()
-                            : (Player?.audio?.currentTime || 0);
-                    }
-                    this.syncToTime(curTime);
-                } else {
-                    if (badgeEl) {
-                        badgeEl.textContent = 'Plain Lyrics';
-                        badgeEl.style.display = 'inline-block';
-                    }
-                    if (contentEl) contentEl.innerHTML = `<div class="lyrics-plain">${escapeHtml(res.plain)}</div>`;
+                // Display unsynced lyrics cleanly as static plain lyrics instead of fake uniform auto-pacing
+                this.syncedLines = [];
+                this.isAutoPaced = false;
+                if (badgeEl) {
+                    badgeEl.textContent = 'Plain Lyrics';
+                    badgeEl.style.display = 'inline-block';
                 }
+                if (contentEl) contentEl.innerHTML = `<div class="lyrics-plain">${escapeHtml(res.plain)}</div>`;
             } else {
                 if (badgeEl) badgeEl.style.display = 'none';
                 const emptyMsg = res?.source === 'instrumental'

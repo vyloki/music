@@ -66,7 +66,7 @@ def _is_https_request(request: Request) -> bool:
     return request.url.scheme == "https"
 
 
-@router.get("/ops")
+@router.get("/monitor")
 async def serve_ops_console():
     """Serve the hidden backend operations & website activity monitoring console."""
     if not os.path.exists(OPS_UI_PATH):

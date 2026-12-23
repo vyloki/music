@@ -10,10 +10,11 @@ Stages:
   Stage 3: Deep Adversarial Fuzzing & Edge Cases (Boundary inputs, Unicode, IDs)
   Stage 4: UI Layout, Icons, Padding & Zoom Matrix (50%-200%, 320px-1920px)
   Stage 5: High-Concurrency Stress & Bottleneck Testing (Burst requests, pool health)
+  Stage 6: Real-Browser Playwright Playback & /tv E2E (B2-first, zero restart to 0:00)
 
 Usage:
   ./venv/bin/python scripts/qa_orchestrator.py --all
-  ./venv/bin/python scripts/qa_orchestrator.py --stage [compile|api|adversarial|ui-zoom|stress]
+  ./venv/bin/python scripts/qa_orchestrator.py --stage [compile|api|adversarial|ui-zoom|stress|e2e]
   ./venv/bin/python scripts/qa_orchestrator.py --json
 """
 
@@ -337,6 +338,37 @@ class QAOrchestrator:
         return passed
 
     # =========================================================================
+    # STAGE 6: REAL-BROWSER PLAYWRIGHT PLAYBACK & /TV E2E
+    # =========================================================================
+    def run_stage_e2e(self) -> bool:
+        start_t = time.perf_counter()
+        self.log("Running Stage 6: Real-Browser Playwright Playback & /tv E2E...", "🎭")
+        cmd = [str(VENV_PYTHON), "-m", "unittest", "tests/test_playwright_playback_e2e.py"]
+        res = subprocess.run(cmd, cwd=str(ROOT_DIR), capture_output=True, text=True)
+
+        passed = (res.returncode == 0)
+        elapsed = time.perf_counter() - start_t
+
+        if not passed:
+            self.issues.append(
+                QAIssue(
+                    issue_id="E2E-PLAYBACK-001",
+                    title="Real-browser playback or /tv B2-first / monotonic progression regression",
+                    severity="CRITICAL",
+                    domain="Logic",
+                    details=res.stderr or res.stdout,
+                    solution_proposal="Verify both Player and /tv resolve Backblaze B2 before /api/stream and forward currentTime on fallback.",
+                )
+            )
+
+        self.stage_results["e2e_playwright"] = {
+            "status": "PASS" if passed else "FAIL",
+            "time_seconds": round(elapsed, 3),
+            "output": res.stdout[-300:] if res.stdout else "",
+        }
+        return passed
+
+    # =========================================================================
     # MASTER RUNNER & SENIOR QA REPORT GENERATION
     # =========================================================================
     def run_all(self) -> bool:
@@ -350,9 +382,10 @@ class QAOrchestrator:
         s3 = self.run_stage_adversarial()
         s4 = self.run_stage_ui_zoom()
         s5 = self.run_stage_stress()
+        s6 = self.run_stage_e2e()
 
         total_elapsed = time.perf_counter() - overall_start
-        all_passed = s1 and s2 and s3 and s4 and s5
+        all_passed = s1 and s2 and s3 and s4 and s5 and s6
 
         print("\n" + "=" * 70)
         print("📊 SENIOR QA VERIFICATION REPORT")
@@ -385,7 +418,7 @@ class QAOrchestrator:
 def main():
     parser = argparse.ArgumentParser(description="Wave Music Senior QA Test Orchestrator")
     parser.add_argument("--all", action="store_true", help="Run all 5 verification stages")
-    parser.add_argument("--stage", choices=["compile", "api", "adversarial", "ui-zoom", "stress"], help="Run specific stage")
+    parser.add_argument("--stage", choices=["compile", "api", "adversarial", "ui-zoom", "stress", "e2e"], help="Run specific stage")
     parser.add_argument("--json", action="store_true", help="Output results in JSON format")
     parser.add_argument("--verbose", action="store_true", help="Verbose logging")
 
@@ -403,6 +436,8 @@ def main():
             success = orchestrator.run_stage_ui_zoom()
         elif args.stage == "stress":
             success = orchestrator.run_stage_stress()
+        elif args.stage == "e2e":
+            success = orchestrator.run_stage_e2e()
     else:
         success = orchestrator.run_all()
 

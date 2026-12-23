@@ -23,8 +23,8 @@ class Database:
             ca_file = certifi.where()
             self.client = AsyncIOMotorClient(
                 settings.mongodb_uri,
-                maxPoolSize=10,
-                minPoolSize=1,
+                maxPoolSize=max(10, int(settings.mongodb_max_pool_size)),
+                minPoolSize=max(1, int(settings.mongodb_min_pool_size)),
                 serverSelectionTimeoutMS=5000,
                 connectTimeoutMS=10000,
                 tlsCAFile=ca_file,

@@ -234,16 +234,19 @@ async def no_cache_static_middleware(request: Request, call_next):
     is_private_provider_api = path == "/api/providers" or (
         path.startswith("/api/providers/") and not path.startswith("/api/providers/cover/")
     )
+    is_versioned_static = path.startswith("/static/") and bool(request.query_params.get("v"))
     is_static_or_spa = path.startswith("/static/") or path in (
         "/",
         "/tv",
-        "/ops",
+        "/monitor",
         "/index.html",
         "/frontend/index.html",
         "/sw.js",
         "/manifest.json",
     )
-    if is_static_or_spa:
+    if is_versioned_static:
+        response.headers["Cache-Control"] = "public, max-age=3600, stale-while-revalidate=86400"
+    elif is_static_or_spa:
         response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate, max-age=0"
         response.headers["Pragma"] = "no-cache"
         response.headers["Expires"] = "0"
@@ -251,7 +254,7 @@ async def no_cache_static_middleware(request: Request, call_next):
         response.headers.setdefault("Cache-Control", "no-cache, no-store, must-revalidate, max-age=0")
         response.headers.setdefault("Pragma", "no-cache")
         response.headers.setdefault("Expires", "0")
-    if path == "/ops" or path.startswith("/api/ops/"):
+    if path == "/monitor" or path.startswith("/api/ops/"):
         response.headers["X-Robots-Tag"] = "noindex, nofollow, noarchive"
         response.headers["X-Frame-Options"] = "DENY"
     response.headers.setdefault("X-Content-Type-Options", "nosniff")

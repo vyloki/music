@@ -21,7 +21,7 @@ from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from app.config import settings
 from app.database import get_db
-from app.utils.cache import revoked_jti_cache
+from app.utils.cache import revoked_jti_cache, user_l1_cache
 from app.utils.db import to_object_id
 from bson import ObjectId
 import logging
@@ -277,6 +277,12 @@ def _token_revocation_key(payload: Optional[dict], token: str) -> str:
     return f"tok:{digest}"
 
 
+def invalidate_user_cache(user_id: Optional[str]) -> None:
+    """Evict a cached user document from L1 RAM immediately on mutations."""
+    if user_id:
+        user_l1_cache.delete(f"user:{user_id}")
+
+
 async def revoke_token(token: str, payload: Optional[dict] = None, db=None) -> None:
     """Revoke an access or refresh JWT in both L1 cache and MongoDB (when available)."""
     if not token:
@@ -301,9 +307,16 @@ async def revoke_token(token: str, payload: Optional[dict] = None, db=None) -> N
 
     cache_key = _token_revocation_key(payload, token)
     revoked_jti_cache.set(cache_key, True, ttl=ttl)
-    if payload.get("jti"):
+    jti = payload.get("jti") if isinstance(payload, dict) else None
+    if jti:
+        revoked_jti_cache.delete(f"tok_ok:jti:{jti}")
         tok_digest = hashlib.sha256(token.encode("utf-8")).hexdigest()
         revoked_jti_cache.set(f"tok:{tok_digest}", True, ttl=ttl)
+        revoked_jti_cache.delete(f"tok_ok:tok:{tok_digest}")
+    else:
+        revoked_jti_cache.delete(f"tok_ok:{cache_key}")
+    if isinstance(payload, dict) and payload.get("sub"):
+        invalidate_user_cache(str(payload.get("sub")))
 
     revoked_col = getattr(db, "revoked_tokens", None) if db is not None else None
     if revoked_col is not None:
@@ -328,6 +341,7 @@ async def revoke_token(token: str, payload: Optional[dict] = None, db=None) -> N
 def mark_session_revoked_cache(session_id: Optional[str], ttl: float = 86400.0 * 30) -> None:
     """Mark a session ID as revoked in L1 cache for fast rejection across requests."""
     if session_id:
+        revoked_jti_cache.delete(f"sid_ok:{session_id}")
         revoked_jti_cache.set(f"sid_revoked:{session_id}", True, ttl=max(60.0, float(ttl)))
 
 
@@ -337,6 +351,8 @@ async def is_session_revoked(session_id: Optional[str], db=None) -> bool:
         return False
     if revoked_jti_cache.get(f"sid_revoked:{session_id}"):
         return True
+    if revoked_jti_cache.get(f"sid_ok:{session_id}"):
+        return False
     sessions_col = getattr(db, "user_sessions", None) if db is not None else None
     if sessions_col is not None:
         try:
@@ -344,6 +360,8 @@ async def is_session_revoked(session_id: Optional[str], db=None) -> bool:
             if doc and doc.get("revoked_at") is not None:
                 mark_session_revoked_cache(session_id)
                 return True
+            ok_ttl = max(5.0, float(getattr(settings, "auth_user_cache_ttl_seconds", 45.0)))
+            revoked_jti_cache.set(f"sid_ok:{session_id}", True, ttl=ok_ttl)
         except Exception as e:
             logger.debug(f"Session revocation check DB note: {e}")
     return False
@@ -359,6 +377,9 @@ async def is_token_revoked(payload: Optional[dict], token: str, db=None) -> bool
     tok_digest = hashlib.sha256(token.encode("utf-8")).hexdigest()
     if revoked_jti_cache.get(f"tok:{tok_digest}"):
         return True
+    ok_key = f"tok_ok:jti:{jti}" if jti else f"tok_ok:tok:{tok_digest}"
+    if revoked_jti_cache.get(ok_key):
+        return False
 
     revoked_col = getattr(db, "revoked_tokens", None) if db is not None else None
     if revoked_col is not None:
@@ -370,6 +391,8 @@ async def is_token_revoked(payload: Optional[dict], token: str, db=None) -> bool
             if found:
                 revoked_jti_cache.set(_token_revocation_key(payload, token), True)
                 return True
+            ok_ttl = max(5.0, float(getattr(settings, "auth_user_cache_ttl_seconds", 45.0)))
+            revoked_jti_cache.set(ok_key, True, ttl=ok_ttl)
         except Exception as e:
             logger.debug(f"Revocation check DB note: {e}")
     return False
@@ -449,24 +472,32 @@ async def get_current_user(
             detail="Database service unavailable",
         )
 
-    # Fetch user from database
-    user = await db.users.find_one({"_id": ObjectId(user_id)}, {"password_hash": 0})
-    if not user:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="User not found",
-        )
+    # Fetch user from short-lived L1 cache first, falling back to MongoDB
+    user_cache_key = f"user:{user_id}"
+    cached_user = user_l1_cache.get(user_cache_key)
+    if isinstance(cached_user, dict):
+        user = dict(cached_user)
+    else:
+        user = await db.users.find_one({"_id": ObjectId(user_id)}, {"password_hash": 0})
+        if not user:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="User not found",
+            )
+        user["_id"] = str(user["_id"])
+        cache_ttl = max(5.0, float(getattr(settings, "auth_user_cache_ttl_seconds", 45.0)))
+        user_l1_cache.set(user_cache_key, dict(user), ttl=cache_ttl)
 
     if "tv" in payload:
         expected_tv = int(user.get("token_version") or 0)
         if int(payload.get("tv") or 0) != expected_tv:
+            invalidate_user_cache(user_id)
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Session invalidated; please sign in again",
                 headers={"WWW-Authenticate": "Bearer"},
             )
 
-    # Convert ObjectId to string for serialization
     user["_id"] = str(user["_id"])
     if session_id:
         user["_session_id"] = session_id

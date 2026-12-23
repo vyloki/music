@@ -413,7 +413,7 @@ class TelemetryEngine:
         if not settings.telemetry_enabled:
             return
         # Skip ops self-polling & static favicon noise from user traffic metrics
-        if path.startswith("/api/ops") or path == "/ops" or path == "/favicon.ico":
+        if path.startswith("/api/ops") or path == "/monitor" or path == "/favicon.ico":
             return
 
         now = datetime.now(timezone.utc)

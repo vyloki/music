@@ -4,6 +4,7 @@ Provides shared httpx.AsyncClient instances with connection pooling and keepaliv
 to eliminate repetitive TCP/TLS handshake overhead across streaming, lyrics, and YouTube APIs.
 """
 
+from app.config import settings
 import httpx
 from typing import Optional
 import logging
@@ -18,11 +19,13 @@ def get_http_client() -> httpx.AsyncClient:
     """Get or create the shared general-purpose AsyncClient with connection pooling."""
     global _shared_client
     if _shared_client is None or _shared_client.is_closed:
+        max_conn = max(50, int(getattr(settings, "http_max_connections", 150)))
+        max_keep = max(20, min(max_conn, int(getattr(settings, "http_max_keepalive", 60))))
         _shared_client = httpx.AsyncClient(
             timeout=httpx.Timeout(connect=5.0, read=15.0, write=5.0, pool=10.0),
             limits=httpx.Limits(
-                max_keepalive_connections=50,
-                max_connections=100,
+                max_keepalive_connections=max_keep,
+                max_connections=max_conn,
                 keepalive_expiry=60.0,
             ),
             follow_redirects=True,
@@ -37,11 +40,13 @@ def get_stream_client() -> httpx.AsyncClient:
     """Get or create the high-throughput streaming AsyncClient for audio proxying."""
     global _stream_client
     if _stream_client is None or _stream_client.is_closed:
+        max_conn = max(60, int(getattr(settings, "stream_max_connections", 200)))
+        max_keep = max(20, min(max_conn, int(getattr(settings, "stream_max_keepalive", 80))))
         _stream_client = httpx.AsyncClient(
-            timeout=httpx.Timeout(connect=5.0, read=12.0, write=10.0, pool=5.0),
+            timeout=httpx.Timeout(connect=5.0, read=12.0, write=10.0, pool=10.0),
             limits=httpx.Limits(
-                max_keepalive_connections=30,
-                max_connections=60,
+                max_keepalive_connections=max_keep,
+                max_connections=max_conn,
                 keepalive_expiry=90.0,
             ),
             follow_redirects=True,

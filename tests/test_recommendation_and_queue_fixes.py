@@ -214,7 +214,7 @@ class TestSmartRadioRecommendationQuality(unittest.IsolatedAsyncioTestCase):
         ]
         mock_db = MagicMock()
         mock_db.recommendation_cache.find_one = AsyncMock(return_value={
-            "_id": "radio_v3:JGwWNGJdvx8:english",
+            "_id": "radio_v4:JGwWNGJdvx8:english",
             "language": "English",
             "tracks": fake_pool,
         })
@@ -331,10 +331,100 @@ class TestSmartRadioRecommendationQuality(unittest.IsolatedAsyncioTestCase):
 
         self.assertNotEqual([t["video_id"] for t in a], [t["video_id"] for t in b])
 
-    def test_radio_uses_v3_cache_key(self):
+    def test_radio_uses_v4_cache_key(self):
         rec_src = (ROOT_DIR / "app" / "services" / "recommendation_service.py").read_text(encoding="utf-8")
-        self.assertIn("radio_v3:", rec_src)
+        self.assertIn("radio_v4:", rec_src)
+        self.assertNotIn("radio_v3:", rec_src)
         self.assertNotIn("radio_v2:", rec_src)
+
+    async def test_modern_telugu_radio_blocks_old_classics_compilations_and_noisy_mood_drift(self):
+        """
+        Playing a modern Telugu melody (Vinnane Vinnane, 2018) must:
+        - Reject 1970s/classic oldies (e.g. Ee Reyi Theeyanidhi, Ghantasala/P. Susheela).
+        - Reject compilation albums (Musical Years Of Tollywood, Best Telugu Hits).
+        - Reject explicit Hindi track leaks like 'Naacho Naacho' even when Rahul Sipligunj is credited.
+        - Reject partial-title unrelated movie matches ('Tholi Prema Katha').
+        - Rank YTMusic watch_tracks (true acoustic/mood radio) ahead of noisy you_might_like tracks.
+        - Softly demote dubbed '(Telugu)' soundtracks below native originals.
+        """
+        fake_cluster = {
+            "seed_year": 2018,
+            "watch_tracks": [
+                {"video_id": "old_1970", "title": "Ee Reyi Theeyanidhi", "artist": "S.P. Balasubrahmanyam, P. Susheela", "album": "Chitti Chellelu", "year": 1970, "language": "Telugu", "duration": 230, "is_art_track": True, "is_official": True},
+                {"video_id": "old_no_yr", "title": "Manase Vennelaga", "artist": "Ghantasala, P Susheela", "album": "Pidugu Ramudu", "year": None, "language": "Telugu", "duration": 197, "is_art_track": True, "is_official": True},
+                {"video_id": "comp_1", "title": "Vaalu Kanuladaanaa", "artist": "Harish Raghavendra", "album": "Musical Years Of Tollywood", "year": 2015, "language": "Telugu", "duration": 250, "is_art_track": True, "is_official": True},
+                {"video_id": "dubbed_1", "title": "Hey Rangule", "artist": "G.V. Prakash Kumar", "album": "Amaran (Telugu)", "year": 2024, "language": "Telugu", "duration": 220, "is_art_track": True, "is_official": True},
+                {"video_id": "mod_1", "title": "Koppamga Koppamga", "artist": "Thaman S", "album": "Mr. Majnu", "year": 2019, "language": "Telugu", "duration": 235, "is_art_track": True, "is_official": True},
+                {"video_id": "mod_2", "title": "Manasaa", "artist": "A.R. Rahman, Chinmayi", "album": "Yemaaya Chesave", "year": 2010, "language": "Telugu", "duration": 250, "is_art_track": True, "is_official": True},
+                {"video_id": "mod_3", "title": "Ninnila", "artist": "Armaan Malik, Thaman S", "album": "Tholi Prema", "year": 2018, "language": "Telugu", "duration": 235, "is_art_track": True, "is_official": True},
+                {"video_id": "mod_4", "title": "Neeve", "artist": "G.V. Prakash Kumar, Anantha Sriram", "album": "Darling", "year": 2010, "language": "Telugu", "duration": 240, "is_art_track": True, "is_official": True},
+            ],
+            "you_might_like": [
+                {"video_id": "noisy_mass", "title": "Dabidi Dibidi", "artist": "Thaman S, Vagdevi", "album": "Daaku Maharaaj", "language": "Telugu", "duration": 210, "is_art_track": True, "is_official": True},
+            ],
+            "similar_artists": [
+                {"name": "Vishal Mishra", "browse_id": "UC_vm"},
+            ],
+        }
+        fake_peer = [
+            {"video_id": "hindi_naacho", "title": "Naacho Naacho", "artist": "Vishal Mishra, Rahul Sipligunj", "album": "Rrr", "duration": 215, "is_art_track": True, "is_official": True},
+        ]
+
+        async def _fake_search(q, max_results=12, filter_mode="song", expand_albums=False):
+            ql = q.lower()
+            if "tholi prema" in ql:
+                return [
+                    {"video_id": "bad_mov", "title": "Endhuke Prema", "artist": "RR Dhruvan", "album": "Tholi Prema Katha", "language": "Telugu", "duration": 210, "is_art_track": True, "is_official": True},
+                    {"video_id": "good_mov", "title": "Allasani Vaari", "artist": "Shreya Ghoshal", "album": "Tholi Prema", "language": "Telugu", "duration": 297, "is_art_track": True, "is_official": True},
+                ]
+            if "armaan malik" in ql:
+                return [
+                    {"video_id": "comp_2", "title": "Yedo", "artist": "Armaan Malik", "album": "Best Telugu Hits", "language": "Telugu", "duration": 210, "is_art_track": True, "is_official": True},
+                ]
+            return []
+
+        with patch.object(rec.database, "db", None), \
+             patch.object(rec, "get_radio_cluster", new=AsyncMock(return_value=fake_cluster)), \
+             patch.object(rec, "get_artist_top_songs", new=AsyncMock(return_value=fake_peer)), \
+             patch.object(rec, "search_youtube", side_effect=_fake_search), \
+             patch.object(rec, "get_trending_tracks", new=AsyncMock(return_value=[])):
+            tracks = await rec.get_song_radio(
+                {"video_id": "6Tkh9A7f8XI", "title": "Vinnane Vinnane", "artist": "Armaan Malik", "movie": "Tholi Prema", "language": "Telugu"},
+                limit=10,
+            )
+
+        ids = [t["video_id"] for t in tracks]
+        for bad_id in ("old_1970", "old_no_yr", "comp_1", "comp_2", "bad_mov", "hindi_naacho"):
+            self.assertNotIn(bad_id, ids, f"Out-of-mood/era/compilation/dubbed track '{bad_id}' leaked into radio")
+        self.assertIn("good_mov", ids)
+        self.assertIn("mod_1", ids)
+        self.assertIn("mod_2", ids)
+        # watch_tracks modern melodies must appear before noisy you_might_like and dubbed track
+        self.assertLess(ids.index("mod_1"), ids.index("noisy_mass"))
+        self.assertLess(ids.index("mod_2"), ids.index("dubbed_1"))
+
+    async def test_classic_retro_seed_rejects_modern_2020s_tracks(self):
+        """A classic 1970 listener should stay in the classic era and never get 2024 mass songs."""
+        fake_cluster = {
+            "seed_year": 1970,
+            "watch_tracks": [
+                {"video_id": "cls_1", "title": "Manase Vennelaga", "artist": "Ghantasala, P Susheela", "album": "Pidugu Ramudu", "year": 1966, "language": "Telugu", "duration": 197, "is_art_track": True, "is_official": True},
+                {"video_id": "mod_2024", "title": "Chuttamalle", "artist": "Shilpa Rao", "album": "Devara Part 1 - Telugu", "year": 2024, "language": "Telugu", "duration": 220, "is_art_track": True, "is_official": True},
+            ],
+            "you_might_like": [],
+            "similar_artists": [],
+        }
+        with patch.object(rec.database, "db", None), \
+             patch.object(rec, "get_radio_cluster", new=AsyncMock(return_value=fake_cluster)), \
+             patch.object(rec, "search_youtube", new=AsyncMock(return_value=[])), \
+             patch.object(rec, "get_trending_tracks", new=AsyncMock(return_value=[])):
+            tracks = await rec.get_song_radio(
+                {"video_id": "seed_1970", "title": "Ee Reyi Theeyanidhi", "artist": "P. Susheela", "movie": "Chitti Chellelu", "language": "Telugu", "year": 1970},
+                limit=5,
+            )
+        ids = [t["video_id"] for t in tracks]
+        self.assertIn("cls_1", ids)
+        self.assertNotIn("mod_2024", ids)
 
 
 class TestRecommendationsRadioRoute(unittest.TestCase):

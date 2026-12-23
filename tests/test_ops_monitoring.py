@@ -61,15 +61,16 @@ class TestOpsMonitoring(unittest.TestCase):
         self.assertEqual(res_user.status_code, 401)
 
     def test_ops_console_is_hidden_from_user_ui_and_openapi(self):
-        """User frontend contains zero references to /ops; /ops sets noindex, DENY, and no-store."""
+        """User frontend contains zero references to /monitor; /monitor sets noindex, DENY, and no-store."""
         index_html = (self.root_dir / "frontend" / "index.html").read_text(encoding="utf-8")
         app_js = (self.root_dir / "frontend" / "js" / "app.js").read_text(encoding="utf-8")
         auth_js = (self.root_dir / "frontend" / "js" / "auth.js").read_text(encoding="utf-8")
         self.assertNotIn("/api/ops", index_html)
         self.assertNotIn("/ops", app_js)
+        self.assertNotIn("/monitor", app_js)
         self.assertNotIn("/api/ops", auth_js)
 
-        ops_res = self.client.get("/ops")
+        ops_res = self.client.get("/monitor")
         self.assertEqual(ops_res.status_code, 200)
         self.assertEqual(ops_res.headers.get("x-frame-options"), "DENY")
         self.assertIn("noindex", (ops_res.headers.get("x-robots-tag") or "").lower())
@@ -78,7 +79,7 @@ class TestOpsMonitoring(unittest.TestCase):
         openapi_paths = app.openapi().get("paths", {})
         for p in openapi_paths:
             self.assertFalse(p.startswith("/api/ops"), f"Ops path leaked into OpenAPI: {p}")
-            self.assertNotEqual(p, "/ops")
+            self.assertNotEqual(p, "/monitor")
 
     def test_single_admin_login_monitoring_and_logout_revocation(self):
         """Single admin login works, serves all ops data, and logout revokes the session token."""

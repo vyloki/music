@@ -50,13 +50,22 @@ def main():
     print()
 
     try:
-        uvicorn.run(
-            "app.main:app",
-            host=host,
-            port=port,
-            reload=debug,
-            log_level="debug" if debug else "info",
-        )
+        raw_workers = os.environ.get("UVICORN_WORKERS") or os.environ.get("WEB_CONCURRENCY") or str(settings.uvicorn_workers)
+        workers = max(1, int(raw_workers))
+    except (TypeError, ValueError):
+        workers = 1
+
+    uvicorn_kwargs = {
+        "host": host,
+        "port": port,
+        "reload": debug,
+        "log_level": "debug" if debug else "info",
+    }
+    if not debug and workers > 1:
+        uvicorn_kwargs["workers"] = workers
+
+    try:
+        uvicorn.run("app.main:app", **uvicorn_kwargs)
     except KeyboardInterrupt:
         print("\n👋 Wave server stopped by user (Ctrl+C).")
         try:

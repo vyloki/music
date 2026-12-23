@@ -37,6 +37,7 @@ from app.utils.security import (
     enforce_rate_limit,
     get_client_ip,
     get_current_user,
+    invalidate_user_cache,
     is_session_revoked,
     is_token_revoked,
     mark_session_revoked_cache,
@@ -102,6 +103,7 @@ async def ensure_user_pair_code(db, user: dict) -> dict:
             )
             if updated:
                 updated["_id"] = str(updated["_id"])
+                invalidate_user_cache(updated["_id"])
                 return updated
             existing = await db.users.find_one({"_id": user_oid}, {"password_hash": 0})
             if existing and existing.get("pair_code"):
@@ -792,6 +794,7 @@ async def reset_password(data: ResetPasswordRequest, request: Request, db=Depend
         },
     )
     await _revoke_all_user_sessions(db, str(user["_id"]))
+    invalidate_user_cache(str(user["_id"]))
     logger.info(f"Password reset completed for {mask_email(email_norm)}")
     return MessageResponse(
         message="Password reset successfully. You can now sign in with your new password."
@@ -1363,6 +1366,7 @@ async def update_profile(
             updated_user["settings"] = merged
 
     updated_user["_id"] = str(updated_user["_id"])
+    invalidate_user_cache(updated_user["_id"])
     return user_to_response(updated_user)
 
 
@@ -1414,6 +1418,7 @@ async def toggle_like(
             )
         if db is not None:
             await db.liked_songs.delete_one({"user_id": user_id_str, "video_id": video_id})
+        invalidate_user_cache(user_id_str)
         return {"status": "unliked", "is_liked": False, "message": "Track unliked"}
     else:
         # Like
@@ -1478,6 +1483,7 @@ async def toggle_like(
                 upsert=True
             )
 
+        invalidate_user_cache(user_id_str)
         return {"status": "liked", "is_liked": True, "message": "Track liked"}
 
 
@@ -1518,6 +1524,7 @@ async def unlike_track(
                 {"$pull": {"liked_songs": {"video_id": video_id}}}
             )
         await db.liked_songs.delete_one({"user_id": user_id_str, "video_id": video_id})
+    invalidate_user_cache(user_id_str)
 
     return {"status": "unliked", "is_liked": False, "message": "Track unliked"}
 

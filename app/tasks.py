@@ -42,22 +42,29 @@ async def shutdown_background_tasks(timeout: float = 3.0) -> None:
 
 async def prefetch_lyrics(video_id: str, title: str, artist: str, language: str, db) -> None:
     """Pre-warm lyrics cache for a track after it starts playing."""
-    from app.services.lyrics_service import get_lyrics
+    from app.services.lyrics_service import get_lyrics, LYRICS_CACHE_VERSION
 
     if db is None:
         return
 
     cache_id = f"{video_id}_{language.lower()}" if language else video_id
     existing = await db.lyrics_cache.find_one({"_id": cache_id})
-    if existing:
-        return  # Already cached
+    if existing and existing.get("cache_ver", 1) >= LYRICS_CACHE_VERSION and existing.get("found") is not False:
+        return  # Already positively cached at current schema version
 
-    result = await get_lyrics(track_name=title, artist_name=artist, language=language)
+    result = await get_lyrics(track_name=title, artist_name=artist, language=language, video_id=video_id)
     if result:
         try:
             await db.lyrics_cache.update_one(
                 {"_id": cache_id},
-                {"$set": {**result, "cached_at": datetime.now(timezone.utc)}},
+                {
+                    "$set": {
+                        **result,
+                        "cache_ver": LYRICS_CACHE_VERSION,
+                        "found": True,
+                        "cached_at": datetime.now(timezone.utc),
+                    }
+                },
                 upsert=True,
             )
             logger.debug(f"🎤 Pre-warmed lyrics cache for {video_id} ({language})")

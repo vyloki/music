@@ -13,6 +13,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Reques
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 
+from app.config import settings
 from app.services.siug_separator_service import (
     MAX_UPLOAD_BYTES,
     get_cached_stem_path,
@@ -46,6 +47,11 @@ async def prepare_siug_endpoint(
     user: Optional[dict] = Depends(get_optional_user),
 ):
     """Start or query progressive AI vocal/instrumental stem separation for any Wave track."""
+    if not settings.siug_enabled:
+        raise HTTPException(
+            status_code=503,
+            detail="Siug AI vocal separation is disabled on this server",
+        )
     track_id = validate_safe_id(track_id, "track_id")
     payload = body or SiugPrepareRequest()
     return await prepare_siug_stems(
@@ -64,6 +70,11 @@ async def separate_upload_endpoint(
     user: Optional[dict] = Depends(get_optional_user),
 ):
     """Persist an uploaded local audio file by content hash and start Siug AI separation."""
+    if not settings.siug_enabled:
+        raise HTTPException(
+            status_code=503,
+            detail="Siug AI vocal separation is disabled on this server",
+        )
     chunks = []
     total = 0
     while True:

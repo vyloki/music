@@ -30,11 +30,14 @@ These directives must be strictly followed when building, updating, refactoring,
 ## 3. Professional Quality Assurance & Testing Directives
 - **Virtual Environment Execution**: All Python commands, tests, and server processes must strictly run with `./venv/bin/python`.
 - **Living Blueprint Maintenance**: Any modification, addition, or removal of code, routes, UI components, or data models must immediately be reflected in `PROJECT_KNOWLEDGE_SPEC.md` in the exact same turn.
-- **Automated Test Orchestrator Gatekeeper**: Before completing any task, execute the full QA orchestrator:
+- **Automated Test Orchestrator Gatekeeper**: Before completing any task, execute the full QA orchestrator (now 6 stages including real-browser Playwright E2E `--stage e2e`):
   ```bash
   ./venv/bin/python scripts/qa_orchestrator.py --all
   ```
-  Ensure all 5 stages (Compilation & Scope, API Lean Contracts, Deep Adversarial, UI Zoom Matrix, Concurrency Stress) pass with 100% zero defects.
+  Ensure all 6 stages (Compilation & Scope, API Lean Contracts, Deep Adversarial, UI Zoom Matrix, Concurrency Stress, Real-Browser Playwright E2E) pass with 100% zero defects.
+- **Dual Browser QA Policy**:
+  - Use **Playwright** (`tests/test_playwright_playback_e2e.py`, headless Chromium in `./venv`, kept out of production `requirements.txt`) for automated, repeatable pre-push playback and `/tv` regression checks — including simulating Render's `/api/stream/*` `404` failures against Backblaze B2.
+  - Use **Chrome Remote Debugging** (`127.0.0.1:9222`) via the browser agent whenever live production verification (`waveorigin.onrender.com`), real `/tv` casting, or real user-reported bug reproduction is required.
 - **Senior QA Reporting & Approval Protocol**:
   - For UI issues: Provide step-by-step on-screen reproduction instructions (device viewport, zoom level, user actions) so the user can verify before fixing.
   - For Backend issues: Provide clear root cause explanation, impact analysis, and solution diff.

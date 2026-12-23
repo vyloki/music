@@ -381,8 +381,83 @@ class TestLyricsAutoSync(unittest.TestCase):
                 loop.close()
 
     def test_lyrics_cache_version_check_purges_stale_entries(self):
-        """Verify LYRICS_CACHE_VERSION >= 2 so legacy poisoned entries are purged cleanly."""
-        self.assertGreaterEqual(LYRICS_CACHE_VERSION, 2)
+        """Verify LYRICS_CACHE_VERSION >= 3 so legacy v1/v2 poisoned entries are purged cleanly."""
+        self.assertGreaterEqual(LYRICS_CACHE_VERSION, 3)
+
+    def test_auto_sync_ignores_large_outro_delta(self):
+        """Regression: >20s duration delta (e.g. 35s credits/outro) must NOT shift lyrics forward."""
+        offset = calculate_auto_sync_offset(
+            channel="Official Channel",
+            uploader="",
+            title="Baagundu Po",
+            video_dur=272.0,
+            lrc_dur=237.0,
+            first_line_time=6.0,
+        )
+        self.assertEqual(offset, 0.0, "Large 35s duration delta must not blindly shift all lyrics forward")
+
+    def test_transient_ytmusic_error_skips_negative_cache(self):
+        """Regression: transient timeout/error in YTMusic must set diagnostics and skip negative caching."""
+        from unittest.mock import MagicMock, patch
+        from app.services import youtube_service, lyrics_service
+
+        fake_yt = MagicMock()
+        fake_yt.get_watch_playlist.side_effect = RuntimeError("timeout")
+        fake_yt.search.side_effect = RuntimeError("timeout")
+
+        fake_db = MagicMock()
+        fake_lyrics_cache = MagicMock()
+        async def _find_one(*args, **kwargs):
+            return None
+        async def _update_one(*args, **kwargs):
+            return None
+        fake_lyrics_cache.find_one = MagicMock(side_effect=_find_one)
+        fake_lyrics_cache.update_one = MagicMock(side_effect=_update_one)
+        fake_db.lyrics_cache = fake_lyrics_cache
+
+        diag = {}
+        with patch.object(youtube_service, "_get_ytmusic", return_value=fake_yt):
+            loop = asyncio.new_event_loop()
+            try:
+                res = loop.run_until_complete(
+                    fetch_ytmusic_lyrics(
+                        video_id="EpOjV_Q3okg",
+                        track_name="Mattilo Thema Undhi",
+                        artist_name="Sean Roldan",
+                        album_name="Jai Bhim (Telugu)",
+                        duration=142,
+                        language="Telugu",
+                        diagnostics=diag,
+                    )
+                )
+                self.assertIsNone(res)
+                self.assertTrue(diag.get("transient_error"))
+
+                # Ensure get_lyrics does not write found=False on transient error
+                with patch.object(lyrics_service.database, "db", fake_db):
+                    with patch.object(lyrics_service, "fetch_web_lyrics", return_value=None):
+                        fake_client = MagicMock()
+                        async def _get_404(*args, **kwargs):
+                            r = MagicMock()
+                            r.status_code = 200
+                            r.json.return_value = []
+                            return r
+                        fake_client.get = _get_404
+                        with patch.object(lyrics_service, "get_http_client", return_value=fake_client):
+                            out = loop.run_until_complete(
+                                get_lyrics(
+                                    track_name="Mattilo Thema Undhi",
+                                    artist_name="Sean Roldan",
+                                    album_name="Jai Bhim (Telugu)",
+                                    duration=142,
+                                    language="Telugu",
+                                    video_id="EpOjV_Q3okg",
+                                )
+                            )
+                            self.assertIsNone(out)
+                            fake_lyrics_cache.update_one.assert_not_called()
+            finally:
+                loop.close()
 
 
 if __name__ == "__main__":

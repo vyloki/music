@@ -2534,9 +2534,9 @@ const Player = {
         let isB2Stream = String(streamSrc).includes('backblazeb2.com');
 
         // CRITICAL FIX: On cloud hosts (e.g. Render), YouTube blocks backend extraction and marks
-        // proxy degraded. NEVER route a B2-cached song to the hidden YTBridge iframe (which pauses
-        // on mobile lock screen / recent apps). Always check B2 FIRST before falling back to YTBridge.
-        if (isYouTubeTrack && !isB2Stream && this._isProxyDegraded()) {
+        // proxy degraded. ALWAYS check Backblaze B2 first (even before the proxy fails twice)
+        // so tracks cached in B2 start immediately without hitting a 404 or resetting via YTBridge.
+        if (isYouTubeTrack && !isB2Stream) {
             const b2Url = await this.resolveB2CachedUrl(trackId, {
                 enqueue: true,
                 title: track.title || '',
@@ -2831,7 +2831,8 @@ const Player = {
                     if (isYouTubeTrack) {
                         this._recordProxyFailure(!this._isMobile);
                     }
-                    this.playViaYTBridge(track, prevTrackId);
+                    const resumeAt = Math.max(0, Number(this.audio?.currentTime) || 0);
+                    this.playViaYTBridge(track, prevTrackId, resumeAt);
                 }
             }, desktopMs);
             return;
@@ -2921,7 +2922,8 @@ const Player = {
                 if (isYouTubeTrack) {
                     this._recordProxyFailure(!this._isMobile);
                 }
-                this.playViaYTBridge(track, prevTrackId);
+                const resumeAt = Math.max(0, Number(this.audio?.currentTime) || 0);
+                this.playViaYTBridge(track, prevTrackId, resumeAt);
             }
         }, stage2Ms);
     },
@@ -2935,12 +2937,12 @@ const Player = {
 
         // Error/stall recovery: if live YouTube stream fails and B2 already cached it,
         // resume seamlessly from B2 at currentTime instead of dropping playback.
+        const resumeAt = Math.max(0, Number.isFinite(this.audio?.currentTime) ? this.audio.currentTime : 0);
         const currentSrc = String(this.audio?.getAttribute('src') || '');
         if (!track.isLocal && isYouTubeTrack && !currentSrc.includes('backblazeb2.com') && !this._b2RecoveryAttemptedForTrackId) {
             const b2Url = await this.resolveB2CachedUrl(trackId, { enqueue: false });
             if (b2Url && this.currentTrack?.video_id === trackId && this.activeEngine === 'audio') {
                 this._b2RecoveryAttemptedForTrackId = trackId;
-                const resumeAt = Number.isFinite(this.audio?.currentTime) ? this.audio.currentTime : 0;
                 console.info(`Live stream failed for ${trackId}; recovering from B2 at ${resumeAt.toFixed(1)}s`);
                 try { this.audio.pause(); } catch (e) {}
                 this.audio.src = b2Url;
@@ -2967,7 +2969,7 @@ const Player = {
             if (isYouTubeTrack) {
                 this._recordProxyFailure(false);
             }
-            this.playViaYTBridge(track, prevTrackId);
+            this.playViaYTBridge(track, prevTrackId, resumeAt);
         } else {
             this.setLoadingState(false);
             this.isPlaying = false;
@@ -4815,8 +4817,9 @@ const Player = {
             }
         }
         if (this.currentTrack && !this.currentTrack.isLocal && this.currentTrack.video_id && !this.currentTrack.video_id.startsWith('ext_')) {
-            console.info('Switching to YouTube Audio Engine for seamless playback...');
-            this.playViaYTBridge(this.currentTrack);
+            const resumeAt = Math.max(0, Number(this.audio?.currentTime) || 0);
+            console.info(`Switching to YouTube Audio Engine at ${resumeAt.toFixed(1)}s for seamless playback...`);
+            this.playViaYTBridge(this.currentTrack, null, resumeAt);
         } else {
             this._currentLoadingId = null;
             this.setLoadingState(false);

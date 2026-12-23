@@ -55,7 +55,9 @@ CHANNEL_BUMPER_PROFILES = {
     "mythri movie makers": 4.0,
 }
 
-LYRICS_CACHE_VERSION = 2
+LYRICS_CACHE_VERSION = 3
+NEGATIVE_CACHE_TTL_HOURS = 1
+YTMUSIC_LYRICS_TIMEOUT_SEC = 9.0
 
 # Explicit instrumental / BGM / score indicators that have no vocal lyrics
 _BGM_PATTERN = re.compile(
@@ -391,10 +393,10 @@ def calculate_auto_sync_offset(
     delta = 0.0
     if video_dur > 0 and lrc_dur > 0:
         delta = round(video_dur - lrc_dur, 1)
-        # If the YouTube video is 1.5s to 35s longer than the studio track,
-        # but ONLY if vocals do not start immediately (< 3.0s). If vocals start in the first 3 seconds,
-        # any duration discrepancy is trailing credits/outro at the END of the video, NOT an intro delay.
-        if 1.5 <= delta <= 35.0 and first_line_time >= 4.0:
+        # If the YouTube video is 1.5s to 20s longer than the studio track,
+        # but ONLY if vocals do not start immediately (< 4.0s). If vocals start in the first few seconds
+        # or the delta is very large (> 20s, e.g. extended outro/credits), do not shift every line forward.
+        if 1.5 <= delta <= 20.0 and first_line_time >= 4.0:
             logger.info(f"⏱️ Auto-Sync: Detected {delta}s intro scene/duration delta (video={video_dur}s vs studio={lrc_dur}s)")
             return delta
 
@@ -481,6 +483,7 @@ async def fetch_ytmusic_lyrics(
     channel: str = "",
     uploader: str = "",
     is_art_track: bool = False,
+    diagnostics: Optional[dict] = None,
 ) -> Optional[dict]:
     """
     Retrieve official synced/plain lyrics directly from YouTube Music (LyricFind / Musixmatch)
@@ -507,6 +510,7 @@ async def fetch_ytmusic_lyrics(
         matched_title = track_name
         matched_artist = artist_name
         matched_dur = float(duration or 0)
+        had_error = False
 
         # 1. Direct lookup on the playing video_id
         if video_id and len(video_id) == 11:
@@ -514,6 +518,7 @@ async def fetch_ytmusic_lyrics(
                 wp = yt.get_watch_playlist(videoId=video_id, limit=1) or {}
                 browse_id = wp.get("lyrics") or ""
             except Exception as e:
+                had_error = True
                 logger.debug(f"YTMusic watch playlist lyrics lookup failed for {video_id}: {e}")
 
         # 2. If playing video_id has no lyrics link (e.g. music video upload), resolve matching Art Track
@@ -549,16 +554,27 @@ async def fetch_ytmusic_lyrics(
                         matched_dur = float(cdur or duration or 0)
                         break
             except Exception as e:
+                had_error = True
                 logger.debug(f"YTMusic song lyrics search failed for '{track_name}': {e}")
 
         if not browse_id:
+            if diagnostics is not None and had_error:
+                diagnostics["transient_error"] = True
             return None
 
         try:
             lyr = yt.get_lyrics(browse_id, timestamps=True)
         except TypeError:
-            lyr = yt.get_lyrics(browse_id)
+            try:
+                lyr = yt.get_lyrics(browse_id)
+            except Exception as e:
+                if diagnostics is not None:
+                    diagnostics["transient_error"] = True
+                logger.debug(f"YTMusic get_lyrics fallback failed for {browse_id}: {e}")
+                return None
         except Exception as e:
+            if diagnostics is not None:
+                diagnostics["transient_error"] = True
             logger.debug(f"YTMusic get_lyrics failed for {browse_id}: {e}")
             return None
 
@@ -577,9 +593,11 @@ async def fetch_ytmusic_lyrics(
     try:
         raw_res = await asyncio.wait_for(
             loop.run_in_executor(_ytdlp_executor, _fetch_sync),
-            timeout=5.5,
+            timeout=YTMUSIC_LYRICS_TIMEOUT_SEC,
         )
     except Exception as e:
+        if diagnostics is not None:
+            diagnostics["transient_error"] = True
         logger.debug(f"YTMusic lyrics executor note for '{track_name}': {e}")
         return None
 
@@ -723,31 +741,17 @@ async def fetch_web_lyrics(
                         lang_ok = True
 
                 if lang_ok:
-                    logger.info(f"✅ Successfully extracted authentic {language} lyrics from: {u}")
-                    auto_offset = calculate_auto_sync_offset(
-                        channel=channel,
-                        uploader=uploader,
-                        title=title,
-                        video_dur=float(duration),
-                        lrc_dur=float(duration),
-                        first_line_time=1.0,
-                        is_art_track=is_art_track,
-                    )
+                    logger.info(f"✅ Successfully extracted authentic {language} plain lyrics from: {u}")
                     dur_val = float(duration) if duration > 0 else 210.0
-                    start_t = max(2.0, auto_offset + 3.0)
-                    pacing = max(2.0, (dur_val - start_t - 10.0) / max(1, len(lines)))
-                    synced = [
-                        {"time": round(start_t + (i * pacing), 2), "text": l}
-                        for i, l in enumerate(lines)
-                    ]
+                    # Do NOT synthesize fake uniform timestamps — return real plain lyrics truthfully
                     return {
                         "source": f"web_{lang_lower}",
-                        "synced_lyrics": synced,
+                        "synced_lyrics": [],
                         "plain_lyrics": "\n".join(lines),
                         "track_name": title,
                         "artist_name": album,
                         "duration": dur_val,
-                        "auto_offset": auto_offset,
+                        "auto_offset": 0.0,
                     }
         except Exception:
             pass
@@ -790,7 +794,7 @@ async def get_lyrics(
                 if cached_at:
                     if cached_at.tzinfo is None:
                         cached_at = cached_at.replace(tzinfo=timezone.utc)
-                    if datetime.now(timezone.utc) - cached_at < timedelta(hours=24):
+                    if datetime.now(timezone.utc) - cached_at < timedelta(hours=NEGATIVE_CACHE_TTL_HOURS):
                         logger.info(f"🛑 Negative cache hit for '{track_name}' ({cache_id}) — skipping scrape")
                         return None
         except Exception as e:
@@ -802,7 +806,10 @@ async def get_lyrics(
     client = get_http_client()
     all_scored = []
 
+    had_transient_error = False
+
     async def _fetch_query(q: str):
+        nonlocal had_transient_error
         try:
             resp = await client.get(
                 f"{LRCLIB_BASE}/search",
@@ -813,7 +820,10 @@ async def get_lyrics(
                 results = resp.json()
                 if results and isinstance(results, list):
                     return (q, results)
+            elif resp.status_code >= 500 or resp.status_code == 429:
+                had_transient_error = True
         except Exception as e:
+            had_transient_error = True
             logger.debug(f"LRCLIB search error for query '{q}': {e}")
         return (q, [])
 
@@ -909,6 +919,7 @@ async def get_lyrics(
         logger.warning(f"Lyrics search error for '{track_name}': {e}")
 
     # Fallback / upgrade to YouTube Music official lyrics (LyricFind/Musixmatch timed or plain)
+    ytm_diagnostics: dict = {}
     try:
         ytm_res = await fetch_ytmusic_lyrics(
             video_id=video_id,
@@ -920,10 +931,14 @@ async def get_lyrics(
             channel=channel,
             uploader=uploader,
             is_art_track=is_art_track,
+            diagnostics=ytm_diagnostics,
         )
+        if ytm_diagnostics.get("transient_error"):
+            had_transient_error = True
         if ytm_res and (ytm_res.get("synced_lyrics") or not lrclib_plain_fallback):
             return ytm_res
     except Exception as e:
+        had_transient_error = True
         logger.debug(f"YTMusic lyrics fallback error: {e}")
 
     if lrclib_plain_fallback:
@@ -943,10 +958,11 @@ async def get_lyrics(
         if web_res:
             return web_res
     except Exception as e:
+        had_transient_error = True
         logger.debug(f"Web lyrics fallback error: {e}")
 
-    # Negative Caching: If no lyrics are found after all sources are checked
-    if db is not None and cache_id:
+    # Negative Caching: Only record a miss when ALL sources completed cleanly with no transient errors/timeouts
+    if db is not None and cache_id and not had_transient_error:
         try:
             await db.lyrics_cache.update_one(
                 {"_id": cache_id},
@@ -961,9 +977,11 @@ async def get_lyrics(
                 },
                 upsert=True
             )
-            logger.info(f"🛑 Negative cached (no lyrics found) for '{track_name}' ({cache_id}) with 24-hr TTL")
+            logger.info(f"🛑 Negative cached (no lyrics found) for '{track_name}' ({cache_id}) with {NEGATIVE_CACHE_TTL_HOURS}-hr TTL")
         except Exception as e:
             logger.debug(f"Failed to record negative lyrics cache: {e}")
+    elif had_transient_error:
+        logger.info(f"⚠️ Skipping negative cache for '{track_name}' ({cache_id}) due to transient provider error/timeout")
 
     return None
 

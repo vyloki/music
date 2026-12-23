@@ -11,6 +11,7 @@ from app.services.lyrics_service import (
     is_candidate_metadata_mismatch,
     is_unwanted_foreign_script,
     LYRICS_CACHE_VERSION,
+    NEGATIVE_CACHE_TTL_HOURS,
 )
 from app.utils.security import get_optional_user
 from app.utils.transliterator import transliterate_indic_to_english
@@ -96,12 +97,12 @@ async def fetch_lyrics(
                     logger.info(f"🧹 Purging legacy v1 lyrics cache: {cache_id}")
                     await db.lyrics_cache.delete_one({"_id": cache_id})
                 elif cached.get("found") is False:
-                    # Negative cache hit within 24 hours
+                    # Short negative cache hit (only written on confirmed non-error misses)
                     cached_at = cached.get("cached_at")
                     if cached_at:
                         if cached_at.tzinfo is None:
                             cached_at = cached_at.replace(tzinfo=timezone.utc)
-                        if datetime.now(timezone.utc) - cached_at < timedelta(hours=24):
+                        if datetime.now(timezone.utc) - cached_at < timedelta(hours=NEGATIVE_CACHE_TTL_HOURS):
                             logger.info(f"📦 Lyrics negative cache hit: {cache_id}")
                             return {
                                 "video_id": video_id,
@@ -222,25 +223,7 @@ async def fetch_lyrics(
             "auto_offset": result.get("auto_offset", 0.0),
         }
 
-    # Negative Caching: record that no lyrics were found so instrumentals don't re-trigger scraping
-    if db is not None:
-        try:
-            await db.lyrics_cache.update_one(
-                {"_id": cache_id},
-                {
-                    "$set": {
-                        "lyrics": None,
-                        "synced": False,
-                        "found": False,
-                        "cache_ver": LYRICS_CACHE_VERSION,
-                        "cached_at": datetime.now(timezone.utc),
-                    }
-                },
-                upsert=True,
-            )
-        except Exception:
-            pass
-
+    # Negative caching is handled inside get_lyrics() only when no transient errors/timeouts occurred.
     return {
         "video_id": video_id,
         "synced": [],

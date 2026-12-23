@@ -5,8 +5,10 @@ Audio streaming endpoints that proxy YouTube & self-hosted lossless audio throug
 
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from fastapi.responses import StreamingResponse, Response
+from fastapi.responses import RedirectResponse, StreamingResponse, Response
 from pydantic import BaseModel, Field
+from app.config import settings
+from app.services.b2_cache_service import get_cached_track_url
 from app.services.stream_service import (
     format_quality_label,
     get_cached_stream_info,
@@ -139,6 +141,24 @@ async def stream_audio(
         upstream_headers = dict(prov.get("headers") or {})
         expected_ext = prov.get("ext") or "flac"
     else:
+        # Offload cached GET streams directly to Backblaze B2 presigned URL when enabled
+        if not is_head and settings.b2_redirect_enabled and settings.b2_configured and db is not None:
+            try:
+                b2_hit = await get_cached_track_url(db, video_id)
+                if b2_hit and b2_hit.get("stream_url"):
+                    redirect_url = validate_public_http_url(b2_hit["stream_url"])
+                    record_stream_proxy_success()
+                    return RedirectResponse(
+                        url=redirect_url,
+                        status_code=302,
+                        headers={
+                            "Cache-Control": "private, max-age=300",
+                            **CAST_CORS_HEADERS,
+                        },
+                    )
+            except Exception as e:
+                logger.debug(f"B2 redirect check skipped for {video_id}: {e}")
+
         # In HEAD /api/stream/{video_id}:
         # If stream info is in cache and contains content_length, return 200 immediately.
         if is_head:

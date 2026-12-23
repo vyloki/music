@@ -615,7 +615,7 @@ class TestCastAndConnect(unittest.TestCase):
         self.assertIn("stopPlayback", tv_js)
         self.assertIn("buildAutoPacedLyrics", tv_js)
         self.assertIn("_buildAutoPacedLines", lyrics_js)
-        self.assertIn("Auto-Paced", lyrics_js)
+        self.assertIn("isAutoPaced", lyrics_js)
 
         # Desktop lyrics body clears floating #player-bar + timeline cleanly
         self.assertIn("padding: 8px var(--space-2xl) calc(var(--player-height) + 46px)", player_css)

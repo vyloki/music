@@ -17,6 +17,7 @@ import re
 import json
 
 from difflib import SequenceMatcher
+from app.config import settings
 from app.database import database
 from app.services.http_client import get_http_client
 from app.utils.serializers import clean_spotify_title
@@ -25,7 +26,8 @@ from app.utils.cache import TTLCache
 logger = logging.getLogger(__name__)
 
 # Dedicated bounded thread pool for yt-dlp / ytmusicapi worker threads
-_ytdlp_executor = ThreadPoolExecutor(max_workers=10, thread_name_prefix="ytdlp_worker")
+_ytdlp_workers = max(10, int(getattr(settings, "ytdlp_max_workers", 16)))
+_ytdlp_executor = ThreadPoolExecutor(max_workers=_ytdlp_workers, thread_name_prefix="ytdlp_worker")
 
 # Lazy thread-safe YTMusic singleton (official audio Art Tracks without movie dialogues/ads)
 _ytmusic_client = None
@@ -230,6 +232,53 @@ def is_unofficial_source(uploader: str) -> bool:
         return False
 
     return any(pattern in u for pattern in UNOFFICIAL_CHANNELS)
+
+
+_COMPILATION_ALBUM_RE = re.compile(
+    r"\b("
+    r"best\s+of|musical\s+years|years\s+of\s+tollywood|years\s+of\s+bollywood|"
+    r"best\s+(?:telugu|tamil|hindi|malayalam|kannada|punjabi|english)\s+hits|"
+    r"evergreen|golden\s+(?:hits|classics|oldies|memories)|old\s+is\s+gold|"
+    r"greatest\s+hits|super\s+hits|all\s+time\s+hits|top\s+\d+|"
+    r"100\s+hits|50\s+hits|non\s*stop|jukebox|anthology|retro\s+hits|"
+    r"classic\s+hits|vintage\s+hits|hits\s+of\s+\d{4}|ultimate\s+(?:hits|collection)|"
+    r"essential\s+collection|compilation|mega\s+hits|timeless\s+classics"
+    r")\b",
+    re.IGNORECASE,
+)
+
+
+def _extract_year_int(val: object) -> Optional[int]:
+    """Parse a valid 4-digit release year (1930-2030) from YTMusic metadata."""
+    if val is None or val == "":
+        return None
+    m = re.search(r"\b(19[3-9]\d|20[0-3]\d)\b", str(val))
+    if not m:
+        return None
+    yr = int(m.group(1))
+    return yr if 1930 <= yr <= 2030 else None
+
+
+def is_compilation_album(album_name: str) -> bool:
+    """Detect compilation / anthology / throwback collection album names."""
+    if not album_name:
+        return False
+    return bool(_COMPILATION_ALBUM_RE.search(str(album_name)))
+
+
+def is_dubbed_album_marker(album_name: str, target_lang: str) -> bool:
+    """
+    Detect explicit dubbed-language album markers such as 'Movie (Telugu)' or 'Movie - Telugu'.
+    Native regional soundtracks rarely append their own language name to the album title.
+    """
+    if not album_name or not target_lang:
+        return False
+    lang_low = target_lang.strip().lower()
+    if lang_low not in ("telugu", "tamil", "hindi", "malayalam", "kannada"):
+        return False
+    alb = str(album_name).strip()
+    pattern = rf"(\(\s*{re.escape(lang_low)}(?:\s+version|\s+ost|\s+soundtrack)?\s*\)|\[\s*{re.escape(lang_low)}(?:\s+version|\s+ost|\s+soundtrack)?\s*\]|-\s*{re.escape(lang_low)}\s*$)"
+    return bool(re.search(pattern, alb, re.IGNORECASE))
 
 
 def is_compilation_or_junk(title: str, duration: int = 0) -> bool:
@@ -948,6 +997,7 @@ def _extract_track_from_ytmusic(item: dict, query: str = "", source: str = "ytmu
     subtitle = f"{movie} • {language}" if movie and language else (movie or (f"{artist_str} • {language}" if language else artist_str))
 
     duration = int(item.get("duration_seconds") or 0) or _parse_duration_str(item.get("duration") or item.get("length"))
+    year_int = _extract_year_int(item.get("year"))
 
     video_type = (item.get("videoType") or "").upper()
     is_art_track = (video_type == "MUSIC_VIDEO_TYPE_ATV") or (item.get("resultType") == "song" and video_type != "MUSIC_VIDEO_TYPE_OMV")
@@ -972,6 +1022,7 @@ def _extract_track_from_ytmusic(item: dict, query: str = "", source: str = "ytmu
         "artist": artist_str,
         "subtitle": subtitle,
         "album": album_name or movie or "",
+        "year": year_int,
         "duration": duration,
         "thumbnail": thumb_url,
         "channel": artist_str,
@@ -1820,6 +1871,7 @@ async def get_radio_cluster(video_id: str, max_results: int = 25) -> dict:
         watch_tracks: List[dict] = []
         you_might_like: List[dict] = []
         similar_artists: List[dict] = []
+        seed_year: Optional[int] = None
         seen_ids = {video_id} if video_id else set()
 
         yt = _get_ytmusic()
@@ -1827,6 +1879,8 @@ async def get_radio_cluster(video_id: str, max_results: int = 25) -> dict:
             try:
                 wp = yt.get_watch_playlist(videoId=video_id, limit=max_results + 10) or {}
                 for item in (wp.get("tracks") or []):
+                    if seed_year is None and item.get("videoId") == video_id:
+                        seed_year = _extract_year_int(item.get("year"))
                     t = _extract_track_from_ytmusic(item, source="ytmusic_watch")
                     if not t or not t.get("video_id") or t["video_id"] in seen_ids:
                         continue
@@ -1871,6 +1925,7 @@ async def get_radio_cluster(video_id: str, max_results: int = 25) -> dict:
             "watch_tracks": watch_tracks,
             "you_might_like": you_might_like,
             "similar_artists": similar_artists,
+            "seed_year": seed_year,
         }
 
     loop = asyncio.get_running_loop()

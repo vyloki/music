@@ -21,6 +21,10 @@ from app.services.youtube_service import (
     is_same_song_or_version,
     _is_non_original_version,
     _artists_overlap,
+    _extract_year_int,
+    _normalize_lang_match_text,
+    is_compilation_album,
+    is_dubbed_album_marker,
     is_official_music_source,
     is_unofficial_source,
     is_compilation_or_junk,
@@ -72,7 +76,22 @@ _NON_TELUGU_ARTIST_OR_ALBUM_MARKERS = re.compile(
     r"foreversongs|best\s+of\s+aditya|bollywood|bhojpuri|haryanvi|punjabi|"
     r"apna\s+punjab|speed\s+records|zee\s+music\s+company|yrf|think\s+indie|"
     r"saindhavi|dhibu\s+ninan\s+thomas|mayakkam\s+enna|polladhavan|"
-    r"ok\s+jaanu|jawan\s*-\s*hindi)\b",
+    r"ok\s+jaanu|jawan\s*-\s*hindi|naacho\s+naacho|kabir\s+singh|ramayana|"
+    r"vishal\s+mishra|arijit\s+singh|jubin\s+nautiyal|mohit\s+chauhan)\b",
+    re.IGNORECASE,
+)
+
+# Classic/golden-era singers & composers used as an era guard when a candidate lacks release year
+# so 1950s-1980s tracks never disrupt a modern listener's mood/flow (and vice versa).
+_CLASSIC_ERA_ARTISTS_RE = re.compile(
+    r"\b("
+    r"ghantasala|p\.?\s*susheela|s\.?\s*janaki|k\.?\s*v\.?\s*mahadevan|"
+    r"s\.?\s*rajeswara\s*rao|pendyala|a\.?\s*m\.?\s*rajah|jikki|l\.?\s*r\.?\s*eswari|"
+    r"t\.?\s*m\.?\s*soundararajan|p\.?\s*b\.?\s*sreenivas|mohammed\s+rafi|"
+    r"kishore\s+kumar|lata\s+mangeshkar|asha\s+bhosle|manna\s+dey|mukesh|"
+    r"talat\s+mahmood|geeta\s+dutt|hemant\s+kumar|s\.?\s*d\.?\s*burman|"
+    r"o\.?\s*p\.?\s*nayyar|naushad|shankar\s*-?\s*jaikishan"
+    r")\b",
     re.IGNORECASE,
 )
 
@@ -84,6 +103,12 @@ _REGIONAL_INDIAN_LANGUAGES = {
 _ENGLISH_ROCK_ARTISTS = ("coldplay", "imagine dragons", "onerepublic", "linkin park", "the 1975", "maroon 5")
 _ENGLISH_RNB_HIPHOP_ARTISTS = ("drake", "post malone", "eminem", "the weeknd", "khalid", "sza", "kendrick lamar", "doja cat", "travis scott")
 _ENGLISH_EDM_ARTISTS = ("alan walker", "avicii", "marshmello", "david guetta", "calvin harris", "the chainsmokers", "martin garrix", "kygo")
+
+
+_EXPLICIT_NON_TELUGU_TRACK_MARKERS = re.compile(
+    r"\b(naacho\s+naacho|jawan\s*-\s*hindi|ok\s+jaanu|kabir\s+singh|ramayana)\b",
+    re.IGNORECASE,
+)
 
 
 def _matches_category_language(track: Any, category: str) -> bool:
@@ -121,8 +146,10 @@ def _matches_category_language(track: Any, category: str) -> bool:
         if sub_lang and sub_lang != target_lang:
             return False
 
-    if target_lang == "telugu" and own_lang != "telugu":
-        if _NON_TELUGU_ARTIST_OR_ALBUM_MARKERS.search(combined):
+    if target_lang == "telugu":
+        if _EXPLICIT_NON_TELUGU_TRACK_MARKERS.search(combined):
+            return False
+        if own_lang != "telugu" and _NON_TELUGU_ARTIST_OR_ALBUM_MARKERS.search(combined):
             return False
 
     return True
@@ -423,9 +450,10 @@ async def get_song_radio(
     excl_id_set = {str(x).strip() for x in (exclude_ids or []) if x and str(x).strip()}
     excl_title_list = [str(x).strip() for x in (exclude_titles or []) if x and str(x).strip()]
 
-    # Check v3 cache (stores up to 30 scored candidates; filtered dynamically per session).
-    # v3 skips degraded/poisoned v2 docs that cached generic trending dumps when YTMusic timed out.
-    cache_key = f"radio_v3:{video_id}:{target_lang or 'auto'}"
+    # Check v4 cache (stores up to 30 scored candidates; filtered dynamically per session).
+    # v4 enforces era/release-year coherence, compilation-album exclusion, strict movie matching,
+    # watch_tracks > you_might_like mood priority, and dubbed/cross-language demotion.
+    cache_key = f"radio_v4:{video_id}:{target_lang or 'auto'}"
     if db is not None and video_id:
         try:
             cached = await db.recommendation_cache.find_one({
@@ -545,10 +573,23 @@ async def get_song_radio(
     ]
     results = await asyncio.gather(*tasks, return_exceptions=True)
 
-    cluster = results[0] if isinstance(results[0], dict) else {"watch_tracks": [], "you_might_like": [], "similar_artists": []}
+    cluster = results[0] if isinstance(results[0], dict) else {"watch_tracks": [], "you_might_like": [], "similar_artists": [], "seed_year": None}
     watch_tracks = cluster.get("watch_tracks") or []
     you_might_like = cluster.get("you_might_like") or []
     similar_artists = cluster.get("similar_artists") or []
+
+    # Resolve seed release year for era coherence (prefer explicit -> cluster seed -> median of watch radio)
+    seed_year = _extract_year_int(current_track.get("year")) or _extract_year_int(cluster.get("seed_year"))
+    if seed_year is None and watch_tracks:
+        sample_years = sorted(
+            yr for yr in (_extract_year_int(wt.get("year")) for wt in watch_tracks[:6]) if yr is not None
+        )
+        if sample_years:
+            seed_year = sample_years[len(sample_years) // 2]
+
+    seed_is_classic = bool((seed_year is not None and seed_year < 1995) or _CLASSIC_ERA_ARTISTS_RE.search(artist))
+    seed_is_dubbed = bool(target_lang and is_dubbed_album_marker(movie, target_lang))
+    norm_seed_movie = _normalize_lang_match_text(movie, strip_languages=True) if (movie and movie.lower() != track_name.lower()) else ""
 
     artist_tracks = results[1] if isinstance(results[1], list) else []
     movie_tracks = results[2] if isinstance(results[2], list) else []
@@ -661,12 +702,39 @@ async def get_song_radio(
 
         if is_compilation_or_junk(title, duration):
             return
+        if is_compilation_album(album):
+            return
         if is_unofficial_source(uploader):
             return
         if not allow_non_orig_seed and _is_non_original_version(title, album):
             return
         if track_name and is_same_song_or_version(title, track_name, uploader, artist):
             return
+
+        # Era / Release Year Coherence Gate: prevent classic oldies from disrupting modern queues (and vice versa)
+        cand_year = _extract_year_int(t.get("year"))
+        era_adj = 0.0
+        if not seed_is_classic:
+            if cand_year is not None:
+                if seed_year is not None and seed_year >= 2000:
+                    delta = cand_year - seed_year
+                    if cand_year < 1995 or delta < -18:
+                        return
+                    if abs(delta) <= 5:
+                        era_adj = 18.0
+                    elif abs(delta) <= 10:
+                        era_adj = 10.0
+                    elif delta < -10:
+                        era_adj = -18.0
+                elif cand_year < 1995:
+                    return
+            elif _CLASSIC_ERA_ARTISTS_RE.search(uploader):
+                return
+        elif seed_year is not None and seed_year < 1995 and cand_year is not None:
+            if cand_year >= 2008 or abs(cand_year - seed_year) > 20:
+                return
+            if abs(cand_year - seed_year) <= 10:
+                era_adj = 18.0
 
         # Strict Language Consistency Gate
         own_lang = detect_language(f"{title} {album}", uploader, query="").lower()
@@ -736,13 +804,19 @@ async def get_song_radio(
             scores[vid] += 8.0
         if movie and movie.lower() != track_name.lower() and movie.lower() in f"{album} {title}".lower():
             scores[vid] += 12.0
+        if era_adj:
+            scores[vid] += era_adj
+        if target_lang and not seed_is_dubbed and is_dubbed_album_marker(album, target_lang):
+            scores[vid] -= 22.0  # Prefer native originals over dubbed soundtracks
 
     # --- Tier 1: Song-specific signals (always preferred) ---
-    for idx, t in enumerate(you_might_like):
-        _process_track(t, 62.0, "You Might Also Like", language_corroborated=False, rank_bonus=max(0.0, 12.0 - idx * 0.8))
-
+    # watch_tracks is YTMusic's true acoustic/mood/era radio continuation — rank it highest.
     for idx, t in enumerate(watch_tracks):
-        _process_track(t, 52.0, "Similar Vibe", language_corroborated=False, rank_bonus=max(0.0, 10.0 - idx * 0.5))
+        _process_track(t, 66.0, "Similar Vibe", language_corroborated=False, rank_bonus=max(0.0, 14.0 - idx * 0.6))
+
+    # you_might_like can mix regional trending/folk/mass tracks — demote below watch_tracks.
+    for idx, t in enumerate(you_might_like):
+        _process_track(t, 38.0, "You Might Also Like", language_corroborated=False, rank_bonus=max(0.0, 8.0 - idx * 0.5))
 
     for idx, t in enumerate(peer_artist_tracks):
         _process_track(t, 46.0, "Similar Artist", language_corroborated=(target_lang == "english"), rank_bonus=max(0.0, 6.0 - idx * 0.5))
@@ -753,7 +827,14 @@ async def get_song_radio(
     for t in artist_tracks:
         _process_track(t, 38.0, f"More by {clean_artist or 'Artist'}", language_corroborated=bool(resolved_lang))
 
+    # Only keep movie search tracks whose album/movie actually matches the seed movie
+    # (prevents unrelated movies/devotionals sharing partial words like 'Tholi Prema Katha' or 'Sita Kalyana').
     for t in movie_tracks:
+        if norm_seed_movie:
+            c_alb = t.get("album") or t.get("movie") or ""
+            norm_c_alb = _normalize_lang_match_text(c_alb, strip_languages=True)
+            if not norm_c_alb or norm_c_alb != norm_seed_movie:
+                continue
         _process_track(t, 36.0, f"From {movie}", language_corroborated=bool(resolved_lang))
 
     for t in affinity_tracks:

@@ -113,6 +113,19 @@ class Settings(BaseSettings):
     b2_max_upload_mb: int = Field(default=100, alias="B2_MAX_UPLOAD_MB")
     b2_auto_cache_enabled: bool = Field(default=True, alias="B2_AUTO_CACHE_ENABLED")
     b2_auto_cache_max_gb: float = Field(default=8.5, alias="B2_AUTO_CACHE_MAX_GB")
+    b2_redirect_enabled: bool = Field(default=True, alias="B2_REDIRECT_ENABLED")
+
+    # Scaling & Performance Tuning
+    mongodb_max_pool_size: int = Field(default=50, alias="MONGODB_MAX_POOL_SIZE")
+    mongodb_min_pool_size: int = Field(default=2, alias="MONGODB_MIN_POOL_SIZE")
+    http_max_connections: int = Field(default=150, alias="HTTP_MAX_CONNECTIONS")
+    http_max_keepalive: int = Field(default=60, alias="HTTP_MAX_KEEPALIVE")
+    stream_max_connections: int = Field(default=200, alias="STREAM_MAX_CONNECTIONS")
+    stream_max_keepalive: int = Field(default=80, alias="STREAM_MAX_KEEPALIVE")
+    ytdlp_max_workers: int = Field(default=16, alias="YTDLP_MAX_WORKERS")
+    auth_user_cache_ttl_seconds: float = Field(default=45.0, alias="AUTH_USER_CACHE_TTL_SECONDS")
+    siug_enabled: bool = Field(default=True, alias="SIUG_ENABLED")
+    uvicorn_workers: int = Field(default=1, alias="UVICORN_WORKERS")
 
     @property
     def b2_configured(self) -> bool:
