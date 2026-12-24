@@ -51,6 +51,7 @@
         currentTrack: null,
         queue: [],
         queueIndex: -1,
+        repeatMode: 'off', // off, all, one
         isPlaying: false,
         volume: 80,
         lyrics: [],
@@ -702,9 +703,32 @@
     function handleEnded() {
         const finishedId = state.currentTrack?.video_id || '';
         stopSyncLoop();
+        if (state.repeatMode === 'one' && state.currentTrack) {
+            state.currentStartPos = 0;
+            if (state.useYT && state.ytPlayer && typeof state.ytPlayer.seekTo === 'function') {
+                state.ytPlayer.seekTo(0, true);
+                state.ytPlayer.playVideo();
+            } else if (state.audio && state.audio.getAttribute('src')) {
+                state.audio.currentTime = 0;
+                state.audio.play().catch(() => {
+                    playTrack(state.currentTrack, 0);
+                });
+            } else {
+                playTrack(state.currentTrack, 0);
+            }
+            state.isPlaying = true;
+            startSyncLoop();
+            updatePlayButtonUI();
+            sendStateUpdate({ event: 'track_repeated', position: 0 });
+            return;
+        }
         if (state.queueIndex + 1 < state.queue.length) {
             playQueueOffset(1);
             sendStateUpdate({ event: 'track_changed', queue_index: state.queueIndex, position: 0 });
+        } else if (state.repeatMode === 'all' && state.queue.length > 0) {
+            state.queueIndex = 0;
+            playTrack(state.queue[0], 0);
+            sendStateUpdate({ event: 'track_changed', queue_index: 0, position: 0 });
         } else {
             state.isPlaying = false;
             updatePlayButtonUI();
@@ -792,12 +816,19 @@
             if (Number.isFinite(Number(p.state_seq)) && Number(p.state_seq) > state.stateSeq) {
                 state.stateSeq = Number(p.state_seq);
             }
+            if (p.repeat_mode === 'off' || p.repeat_mode === 'all' || p.repeat_mode === 'one') {
+                state.repeatMode = p.repeat_mode;
+            }
             if (Array.isArray(p.queue)) {
                 state.queue = p.queue;
                 state.queueIndex = Number.isInteger(p.queue_index) ? p.queue_index : 0;
             }
             if (p.track) {
                 playTrack(p.track, p.position || 0);
+            }
+        } else if (cmd === 'set_repeat') {
+            if (p.repeat_mode === 'off' || p.repeat_mode === 'all' || p.repeat_mode === 'one') {
+                state.repeatMode = p.repeat_mode;
             }
         } else if (cmd === 'set_lyrics_font') {
             applyLyricsFont(p.lyrics_font_id, p.lyrics_font_family);

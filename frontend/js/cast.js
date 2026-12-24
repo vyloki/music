@@ -552,6 +552,22 @@ const CastManager = {
         gcastTrigger?.addEventListener('click', () => {
             this.promptGoogleCast();
         });
+
+        document.addEventListener('click', (e) => {
+            const drawer = document.getElementById('connect-drawer');
+            if (!drawer || drawer.classList.contains('hidden')) return;
+            if (drawer.contains(e.target)) return;
+            if (e.target.closest('#btn-device, #lyrics-sheet-connect, #device-indicator-bar')) return;
+            this.closeDrawer();
+        });
+
+        document.addEventListener('keydown', (e) => {
+            if (e.key !== 'Escape') return;
+            const drawer = document.getElementById('connect-drawer');
+            if (drawer && !drawer.classList.contains('hidden')) {
+                this.closeDrawer();
+            }
+        });
     },
 
     _handleDeviceListClick(e) {
@@ -1139,6 +1155,7 @@ const CastManager = {
             position: startPos,
             queue,
             queue_index: queueIndex,
+            repeat_mode: (typeof Player !== 'undefined' && ['off', 'all', 'one'].includes(Player.repeatMode)) ? Player.repeatMode : 'off',
             ...lyricsFont,
         };
         const hint = this._deviceHintPayload(this.activeTarget);
@@ -1203,6 +1220,12 @@ const CastManager = {
         const queueIndex = (typeof Player !== 'undefined') ? Player.queueIndex : 0;
         if (!queue.length) return;
         this._sendTargetCommand('sync_queue', { queue, queue_index: queueIndex }).catch(() => {});
+    },
+
+    syncRepeatMode(mode) {
+        if (!this.activeTarget || this.activeTarget.protocol !== 'wave_connect') return;
+        const repeatMode = (mode === 'one' || mode === 'all') ? mode : 'off';
+        this._sendTargetCommand('set_repeat', { repeat_mode: repeatMode }).catch(() => {});
     },
 
     async togglePlay() {

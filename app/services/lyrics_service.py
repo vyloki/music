@@ -55,7 +55,7 @@ CHANNEL_BUMPER_PROFILES = {
     "mythri movie makers": 4.0,
 }
 
-LYRICS_CACHE_VERSION = 3
+LYRICS_CACHE_VERSION = 4
 NEGATIVE_CACHE_TTL_HOURS = 1
 YTMUSIC_LYRICS_TIMEOUT_SEC = 9.0
 
@@ -882,7 +882,25 @@ async def get_lyrics(
                     elif diff > 45:
                         dur_score = -25
 
-                total_score = lang_score + artist_bonus + (25 if has_synced else 0) + dur_score
+                # Synced coverage score: penalize truncated / half-loaded upstream LRCLIB entries
+                # (e.g. a 4:18 song whose last lyric timestamp stops at 1:37)
+                coverage_score = 0
+                if has_synced:
+                    ref_dur = float(r_dur or duration or 0)
+                    if ref_dur >= 90:
+                        ts_matches = re.findall(r'\[(\d{1,3}):(\d{2})(?:\.(\d{1,3}))?\]', r.get("syncedLyrics") or "")
+                        if ts_matches:
+                            last_m = ts_matches[-1]
+                            last_ts = int(last_m[0]) * 60 + int(last_m[1]) + (int((last_m[2] or "0").ljust(3, "0")[:3]) / 1000.0)
+                            coverage = last_ts / ref_dur
+                            if coverage < 0.55:
+                                coverage_score = -120
+                            elif coverage < 0.72:
+                                coverage_score = -40
+                            elif coverage >= 0.80:
+                                coverage_score = 20
+
+                total_score = lang_score + artist_bonus + (25 if has_synced else 0) + dur_score + coverage_score
                 all_scored.append((total_score, has_synced, dur_score, r, q))
 
         if all_scored:

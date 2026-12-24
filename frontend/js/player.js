@@ -1862,6 +1862,12 @@ const Player = {
 
         overlay.classList.toggle('hidden');
         if (!overlay.classList.contains('hidden')) {
+            if (typeof CastManager !== 'undefined' && typeof CastManager.closeDrawer === 'function') {
+                CastManager.closeDrawer();
+            }
+            if (typeof PairManager !== 'undefined' && typeof PairManager.closeDrawer === 'function') {
+                PairManager.closeDrawer();
+            }
             if (typeof Lyrics !== 'undefined') {
                 Lyrics.init();
                 Lyrics.applySelectedFont();
@@ -4336,6 +4342,10 @@ const Player = {
 
         this.updateRepeatUI();
 
+        if (typeof CastManager !== 'undefined' && CastManager.isCasting() && typeof CastManager.syncRepeatMode === 'function') {
+            CastManager.syncRepeatMode(this.repeatMode);
+        }
+
         const labels = { off: 'Repeat off', all: 'Repeat all', one: 'Repeat one' };
         showToast(labels[this.repeatMode], 'info');
         this.savePlaybackState();
@@ -4687,7 +4697,10 @@ const Player = {
         }
 
         if (this.repeatMode === 'one') {
-            if (this.activeEngine === 'native' && this._hasNativePlayer()) {
+            if (this.activeEngine === 'cast' && typeof CastManager !== 'undefined' && CastManager.isCasting()) {
+                CastManager.seekToSeconds(0);
+                CastManager.resume();
+            } else if (this.activeEngine === 'native' && this._hasNativePlayer()) {
                 window.WaveNativePlayer.seek(0);
                 window.WaveNativePlayer.resume();
             } else if (this.activeEngine === 'yt') {

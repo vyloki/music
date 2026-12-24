@@ -277,6 +277,14 @@ function navigateTo(page, updateHash = true, extra = {}) {
     document.getElementById('profile-dropdown')?.classList.add('hidden');
     document.getElementById('top-user-avatar')?.setAttribute('aria-expanded', 'false');
 
+    // Always close Connect / Pair floating drawers on any page navigation (including hashchange/back/forward)
+    if (typeof PairManager !== 'undefined' && typeof PairManager.closeDrawer === 'function') {
+        PairManager.closeDrawer();
+    }
+    if (typeof CastManager !== 'undefined' && typeof CastManager.closeDrawer === 'function') {
+        CastManager.closeDrawer();
+    }
+
     if (updateHash || extra.closeOverlays) {
         if (typeof Player !== 'undefined' && typeof Player.toggleLyricsMoreSheet === 'function') {
             Player.toggleLyricsMoreSheet(false);
@@ -287,12 +295,6 @@ function navigateTo(page, updateHash = true, extra = {}) {
             if (typeof Lyrics !== 'undefined' && typeof Lyrics.closeFontDropdown === 'function') {
                 Lyrics.closeFontDropdown();
             }
-        }
-        if (typeof PairManager !== 'undefined' && typeof PairManager.closeDrawer === 'function') {
-            PairManager.closeDrawer();
-        }
-        if (typeof CastManager !== 'undefined' && typeof CastManager.closeDrawer === 'function') {
-            CastManager.closeDrawer();
         }
         if (typeof Library !== 'undefined' && typeof Library.closeImportPlaylistDrawer === 'function') {
             Library.closeImportPlaylistDrawer();
