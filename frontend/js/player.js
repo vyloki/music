@@ -2849,7 +2849,10 @@ const Player = {
         }
 
         if (!this._isMobile) {
-            const desktopMs = this._proxyFailureCount > 0 ? 2500 : 4500;
+            const isB2OrRedirect = typeof streamSrc === 'string' && (
+                streamSrc.includes('backblazeb2.com') || streamSrc.includes('/api/stream/')
+            );
+            const desktopMs = this._proxyFailureCount > 0 ? 2500 : (isB2OrRedirect ? 7000 : 4500);
             this._streamWatchdogTimer = setTimeout(() => {
                 this._streamWatchdogTimer = null;
                 if (

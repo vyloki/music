@@ -1213,22 +1213,33 @@ async def get_personalized_home_feed(user_id: Optional[str] = None, hour: Option
             b2_match = {"object_key": {"$exists": True, "$ne": ""}, **lang_q}
             b2_sample = await db.b2_track_cache.aggregate([
                 {"$match": b2_match},
-                {"$sample": {"size": 20}},
+                {"$sample": {"size": 45}},
                 {"$project": {"_id": 1, "title": 1, "artist": 1, "content_type": 1, "language": 1}},
-            ]).to_list(length=20)
+            ]).to_list(length=45)
             for doc in b2_sample:
                 vid = str(doc.get("_id") or "").strip()
                 if not vid or vid in seen_fy_ids or vid in trending_head_ids or vid in recent_played_ids:
                     continue
-                seen_fy_ids.add(vid)
-                distinct_for_you.append({
+                d_title = str(doc.get("title") or "Unknown").strip()
+                d_artist = str(doc.get("artist") or "").strip()
+                d_lang_raw = str(doc.get("language") or preferred_lang).strip()
+                # Reject cross-language tracks from pan-India YouTube Music playlists (e.g. Hindi "Ranjha" in Telugu)
+                candidate = {
                     "video_id": vid,
-                    "title": doc.get("title") or "Unknown",
-                    "artist": doc.get("artist") or "",
+                    "title": d_title,
+                    "artist": d_artist,
                     "movie": "",
-                    "language": (doc.get("language") or preferred_lang).title(),
+                    "language": d_lang_raw.title(),
                     "is_b2_cached": True,
-                })
+                }
+                if pref_cat:
+                    detected = detect_language(d_title, d_artist, query="").lower()
+                    if detected and detected != pref_cat:
+                        continue
+                    if not _matches_category_language(candidate, pref_cat):
+                        continue
+                seen_fy_ids.add(vid)
+                distinct_for_you.append(candidate)
                 if len(distinct_for_you) >= 10:
                     break
         except Exception as e:
