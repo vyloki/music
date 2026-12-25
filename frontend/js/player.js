@@ -91,6 +91,7 @@ const YTBridge = {
                     playsinline: 1,
                     rel: 0,
                     modestbranding: 1,
+                    origin: (typeof window !== 'undefined' && window.location && window.location.origin) ? window.location.origin : undefined,
                 },
                 events: {
                     onReady: () => {
@@ -2087,15 +2088,23 @@ const Player = {
         return '';
     },
 
+    _b2WarmInflight: new Set(),
+    _b2MissCache: new Map(),
+
     async warmB2Urls(videoIds) {
         if (!Array.isArray(videoIds) || videoIds.length === 0) return;
         const missing = [];
         const seen = new Set();
+        const nowCheck = Date.now();
         for (const raw of videoIds) {
             const vid = typeof raw === 'string' ? raw.trim() : String(raw?.video_id || raw?.id || '').trim();
             if (!vid || seen.has(vid) || /^(am_|ext_|sub_|jf_|plex_)/.test(vid)) continue;
             if (this._getCachedB2UrlSync(vid)) continue;
+            if (this._b2WarmInflight.has(vid)) continue;
+            const missedAt = this._b2MissCache.get(vid);
+            if (missedAt && (nowCheck - missedAt < 60000)) continue;
             seen.add(vid);
+            this._b2WarmInflight.add(vid);
             missing.push(vid);
             if (missing.length >= 50) break;
         }
@@ -2111,17 +2120,30 @@ const Player = {
             const data = await res.json();
             const urls = (data && data.urls) || {};
             const now = Date.now();
-            for (const [vid, entry] of Object.entries(urls)) {
+            for (const vid of missing) {
+                const entry = urls[vid];
                 if (entry && entry.stream_url) {
                     const ttlMs = Math.max(60, (Number(entry.expires_in) || 3600) - 60) * 1000;
                     this._b2CacheUrls.set(vid, { url: entry.stream_url, expiresAt: now + ttlMs });
+                    this._b2MissCache.delete(vid);
+                } else {
+                    this._b2MissCache.set(vid, now);
                 }
             }
             while (this._b2CacheUrls.size > 250) {
                 const first = this._b2CacheUrls.keys().next().value;
                 this._b2CacheUrls.delete(first);
             }
+            while (this._b2MissCache.size > 300) {
+                const first = this._b2MissCache.keys().next().value;
+                this._b2MissCache.delete(first);
+            }
         } catch (e) {}
+        finally {
+            for (const vid of missing) {
+                this._b2WarmInflight.delete(vid);
+            }
+        }
     },
 
     async uploadBlobToB2Cache(videoId, blob, { ext = 'm4a', title = '', artist = '' } = {}) {

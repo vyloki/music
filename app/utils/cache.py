@@ -79,6 +79,8 @@ provider_search_cache = TTLCache(maxsize=300, default_ttl=120.0)
 provider_stream_cache = TTLCache(maxsize=500, default_ttl=600.0)
 musickit_token_cache = TTLCache(maxsize=4, default_ttl=43200.0)
 stream_l1_cache = TTLCache(maxsize=500, default_ttl=1800.0)
+b2_meta_l1_cache = TTLCache(maxsize=10000, default_ttl=1800.0)
+b2_presign_l1_cache = TTLCache(maxsize=10000, default_ttl=2700.0)
 revoked_jti_cache = TTLCache(maxsize=5000, default_ttl=86400.0)
 user_l1_cache = TTLCache(maxsize=2000, default_ttl=45.0)
 

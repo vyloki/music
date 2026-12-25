@@ -258,3 +258,38 @@ Every time a developer or agent makes changes:
 - **Direct Backblaze B2 Stream Offload (`app/routes/stream.py`)**: On `GET /api/stream/{video_id}` for non-provider tracks, when `B2_REDIRECT_ENABLED` and `b2_configured` are true and a cached object exists in Backblaze B2, returns `HTTP 302` to the presigned B2 URL (with `CAST_CORS_HEADERS`) so clients stream directly from object storage instead of tying up FastAPI proxy connections.
 - **Versioned Static Asset Caching (`app/main.py`)**: Requests under `/static/*` carrying a `?v=` cache-busting query string now return `Cache-Control: public, max-age=3600, stale-while-revalidate=86400`; unversioned static files, SPA HTML (`/`, `/tv`, `/monitor`, `/sw.js`, `/manifest.json`), and private user/ops API routes retain `no-cache, no-store, must-revalidate, max-age=0`.
 - **yt-dlp Pool, Worker Config & Siug Toggle (`app/services/youtube_service.py`, `app/services/stream_service.py`, `app/routes/siug.py`, `run.py`)**: Made `_ytdlp_executor` configurable (default 16 workers, up from 10), bumped `PREWARM_CONCURRENCY` from 3 to 4, added `SIUG_ENABLED` guard returning `HTTP 503` on `/api/siug/prepare/*` and `/api/siug/separate-upload` when disabled on low-RAM hosts, and wired `UVICORN_WORKERS` / `WEB_CONCURRENCY` in `run.py` (used only when `DEBUG=false` and `workers > 1`).
+
+---
+
+## Live Home Page Audit Fixes (2026-12-25)
+- **Static Media Caching & WebP MIME (`app/main.py`)**: Registered `.webp` (`image/webp`) and `.avif` (`image/avif`) in `mimetypes` so hero scene assets never serve as `application/octet-stream`. Cached `/static/assets/*` and `/static/icons/*` with `Cache-Control: public, max-age=86400, stale-while-revalidate=604800` instead of `no-store`.
+
+---
+
+## High-Quality Popular Songs B2 Seeder (2026-12-25)
+- **`scripts/seed_popular_to_b2.py`**: CLI tool to populate Backblaze B2 (`cache/tracks/{video_id}.{ext}`, `b2_track_cache` with `source="popular_seed"`, `language`, `bitrate_kbps`) from a user's Mac (home IP) using **YouTube Music studio Art Tracks (`MUSIC_VIDEO_TYPE_ATV`)** covering ~2011–2025 across multiple languages (default weighted split: `telugu=35,hindi=25,tamil=15,english=15,kannada=5,malayalam=5`, interleaved round-robin so stopping early or hitting the cap keeps every language fairly represented).
+- **Quality & Storage Guarantees**: Requests progressive `.m4a` (AAC) first with `auto` fallback, strictly enforces `--min-bitrate` (default `96` kbps) so low-quality streams are never stored, skips jukeboxes/medleys/shorts (`<60s` or `>600s`) and derivative titles, deduplicates by both `video_id` (including existing `b2_track_cache`) and normalized `(title, primary_artist)`, and defaults `--max-gb` to `9.3` GiB (`~9.99 GB` decimal, matching Backblaze B2's 10 GB free-tier boundary). Supports `--build-list --dry-run` (writes `.cache/seed_manifest.json`), resumable `--upload`, and `--status`.
+
+---
+
+## Fast B2 L1 RAM Index & Presign Cache (2026-12-26)
+- **L1 Caches (`app/utils/cache.py`)**: Added `b2_meta_l1_cache` (`maxsize=10000`, 30 min positive / 2 min negative miss sentinel) and `b2_presign_l1_cache` (`maxsize=10000`, up to 45 min URL reuse inside the 60 min signature TTL) so all 2,435+ B2 track mappings fit in `< 0.5 MB` RAM.
+- **Zero-DB-Wait Resolution (`app/services/b2_cache_service.py`, `app/main.py`)**:
+  - `warm_b2_l1_index(db)` preloads `b2_track_cache` metadata in a non-blocking background task on server startup.
+  - `get_cached_track_url()` resolves B2 hits and negative-cached misses straight from RAM (`< 1 ms`, zero MongoDB round trips) and moves `last_accessed_at` updates to `run_background()` so DB writes never block playback start.
+  - `get_cached_track_urls_batch()` queries MongoDB **only** for IDs absent from `b2_meta_l1_cache` and reuses cached presigned URLs.
+  - `invalidate_b2_l1_cache()` + immediate L1 population run whenever a new track is written to `b2_track_cache`.
+
+---
+
+## Fresh B2-Prioritized Recommendations & Artwork Fix (2026-12-26)
+- **Artwork Soundtrack Matching Fix (`app/services/artwork_service.py`)**: Added `_strip_soundtrack_suffix()` and `_distinctive_movie_tokens()` to strip boilerplate soundtrack terms (`Original Motion Picture Soundtrack`, `OST`, etc.) from queries/cache keys, bumped cache key version to `art_v3:`, and penalized unrelated movie/webseries albums (`-35.0` when zero distinctive movie tokens match). Purged poisoned *90s Middle Class Biopic* `artwork_cache` entries for `Chiru Chiru` (`Awaara`).
+- **Made For You & Queue Rotation + B2 Priority (`app/services/recommendation_service.py`)**:
+  - `get_personalized_home_feed()` now inspects the user's last 60 plays, excludes recently played IDs from `Made For You` (with sparse-shelf fallback), rotates among top 5 artists per `(user_id, date-hour, slot)` bucket, and blends in up to 6 randomly sampled Backblaze B2 cached songs matching the user's preferred language.
+  - `get_song_radio()` / `_filter_radio_pool()` softly exclude the user's last 25 played tracks, boost B2-cached candidates (`+12.0`) via L1 `b2_meta_l1_cache` for instant playback, and apply hourly deterministic rotation jitter (`±9.0`) so queues stay unique instead of repeating the same songs.
+- **Head Payload, CDN Redirect & Accessibility (`frontend/index.html`, `frontend/js/lyrics.js` `v=15.6`)**: Pinned Lucide CDN to `1.96.0` (eliminating `@latest` `302` redirect), moved the 26 extra lyrics font families out of `<head>` to lazy-load via `Lyrics._ensureExtraFontsLoaded()` on opening the Lyrics Fonts dropdown (or selecting a non-default font), and added `aria-label="Volume"` to `#volume-slider`.
+- **Duplicate API Request Deduplication**:
+  - `frontend/js/app.js` (`v=16.2`): Deduplicated `loadFeaturedArtists()` with `_featuredArtistsInflight` and a 2.5s cooldown.
+  - `frontend/js/pair.js` (`v=15.3`): Deduplicated `refreshOverview()` and `refreshNotifications()` with in-flight promises and a 2.5s cooldown.
+  - `frontend/js/cast.js` (`v=16.6`): Deduplicated `fetchCastInfo()` with `_castInfoInflight` and a 5s cooldown; deferred `initGoogleCastSDK()` from `init()` to `openDrawer()` to eliminate `net::ERR_BLOCKED_BY_ORB` / CORB errors on home page load.
+  - `frontend/js/player.js` (`v=16.6`): Added `_b2WarmInflight` and a 60s `_b2MissCache` in `warmB2Urls()` to stop repeated `/api/storage/cache/resolve` calls for uncached IDs; added `origin: window.location.origin` to YouTube `YT.Player` `playerVars` to fix the `postMessage` origin warning.

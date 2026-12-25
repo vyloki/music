@@ -526,21 +526,30 @@ function scheduleFeaturedArtistsRefresh(immediate = false) {
     }
 }
 
+let _featuredArtistsInflight = null;
+let _lastFeaturedArtistsAt = 0;
+
 async function loadFeaturedArtists() {
     const container = document.getElementById('artists-scroll');
     if (!container) return;
+    if (_featuredArtistsInflight) return _featuredArtistsInflight;
+    if (!artistsNeedsRefresh && (Date.now() - _lastFeaturedArtistsAt < 2500) && container.children.length > 0) {
+        return;
+    }
     artistsNeedsRefresh = false;
 
-    try {
-        const recentTracks = _collectRecentArtistContext();
-        let artists = null;
+    _featuredArtistsInflight = (async () => {
         try {
-            artists = await API.post('/api/artists/featured', { recent_tracks: recentTracks, limit: 12 });
-        } catch (postErr) {
-            artists = await API.get('/api/artists/featured');
-        }
-        if (artists && artists.length > 0) {
-            container.innerHTML = artists.map(artist => `
+            const recentTracks = _collectRecentArtistContext();
+            let artists = null;
+            try {
+                artists = await API.post('/api/artists/featured', { recent_tracks: recentTracks, limit: 12 });
+            } catch (postErr) {
+                artists = await API.get('/api/artists/featured');
+            }
+            if (artists && artists.length > 0) {
+                _lastFeaturedArtistsAt = Date.now();
+                container.innerHTML = artists.map(artist => `
                 <div class="artist-card" onclick="openArtistPage('${escapeHtml(artist.name)}')">
                     <div class="artist-card-avatar">
                         <img src="${artist.image}" alt="${escapeHtml(artist.name)}" decoding="async" onerror="this.onerror=null;this.style.display='none';if(this.parentElement){this.parentElement.textContent=(this.alt||'A').slice(0,1).toUpperCase();}">
@@ -548,10 +557,14 @@ async function loadFeaturedArtists() {
                     <div class="artist-card-name">${escapeHtml(artist.name)}</div>
                 </div>
             `).join('');
+            }
+        } catch (e) {
+            console.debug('Failed to load featured artists:', e);
+        } finally {
+            _featuredArtistsInflight = null;
         }
-    } catch (e) {
-        console.debug('Failed to load featured artists:', e);
-    }
+    })();
+    return _featuredArtistsInflight;
 }
 
 async function openArtistPage(artistName, language = 'All', updateHash = true) {

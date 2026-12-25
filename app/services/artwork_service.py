@@ -65,6 +65,36 @@ def _norm_tokens(text: str) -> set[str]:
     return set(re.findall(r"[a-z0-9]+", (text or "").lower()))
 
 
+_SOUNDTRACK_SUFFIX_RE = re.compile(
+    r"\s*[\(\[-]\s*(?:original\s+motion\s+picture\s+soundtrack|original\s+soundtrack|motion\s+picture\s+soundtrack|ost|from\s+[\"'].*?[\"']|deluxe|special\s+edition|remastered|telugu|tamil|hindi|kannada|malayalam)\s*[\)\]]?\s*$",
+    re.IGNORECASE,
+)
+
+_SOUNDTRACK_BOILERPLATE_TOKENS = frozenset({
+    "original", "motion", "picture", "soundtrack", "ost", "album", "single",
+    "ep", "movie", "film", "from", "telugu", "tamil", "hindi", "kannada",
+    "malayalam", "english", "version", "audio", "song", "songs", "official",
+    "full", "new", "the", "a", "an", "of", "in", "to", "and",
+})
+
+_ARTWORK_CACHE_VERSION = "art_v3"
+
+
+def _strip_soundtrack_suffix(movie: str) -> str:
+    """Remove boilerplate soundtrack tags so cache keys & searches target the real movie name."""
+    cleaned = (movie or "").strip()
+    for _ in range(3):
+        next_cleaned = _SOUNDTRACK_SUFFIX_RE.sub("", cleaned).strip(" -–—|")
+        if next_cleaned == cleaned:
+            break
+        cleaned = next_cleaned
+    return cleaned
+
+
+def _distinctive_movie_tokens(text: str) -> set[str]:
+    return {t for t in _norm_tokens(_strip_soundtrack_suffix(text)) if t not in _SOUNDTRACK_BOILERPLATE_TOKENS}
+
+
 def _parse_subtitle_hint(subtitle: str) -> str:
     """Extract movie/artist context from a 'Movie • Language' or 'Artist • Language' subtitle."""
     if not subtitle:
@@ -103,10 +133,17 @@ def _score_catalog_candidate(
             score -= 20.0
 
     if target_movie:
-        m_tokens = _norm_tokens(target_movie)
-        alb_tokens = _norm_tokens(cand_album)
+        m_tokens = _distinctive_movie_tokens(target_movie)
+        alb_tokens = _distinctive_movie_tokens(cand_album)
         if m_tokens and alb_tokens:
-            score += (len(m_tokens & alb_tokens) / max(len(m_tokens), 1)) * 25.0
+            overlap = len(m_tokens & alb_tokens) / max(len(m_tokens), 1)
+            if overlap > 0:
+                score += overlap * 30.0
+            else:
+                # Strongly penalize unrelated movie/webseries covers (e.g. "90s" matching "Awaara")
+                score -= 35.0
+        elif m_tokens and not alb_tokens:
+            score -= 10.0
 
     if target_artist:
         a_tokens = _norm_tokens(target_artist)
@@ -322,13 +359,13 @@ async def get_official_artwork(
     clean_a = (artist or "").strip()
     if clean_a.lower() in ("unknown", "unknown artist", "wave music"):
         clean_a = ""
-    clean_m = (movie or "").strip()
-    hint = _parse_subtitle_hint(subtitle)
+    clean_m = _strip_soundtrack_suffix((movie or "").strip())
+    hint = _strip_soundtrack_suffix(_parse_subtitle_hint(subtitle))
     if not clean_m and hint and hint.lower() != clean_a.lower():
         clean_m = hint
 
     vid = (video_id or "").strip()
-    cache_key = f"{clean_t.lower()}|{clean_a.lower()}|{clean_m.lower()}"
+    cache_key = f"{_ARTWORK_CACHE_VERSION}:{clean_t.lower()}|{clean_a.lower()}|{clean_m.lower()}"
     cached = artwork_l1_cache.get(cache_key)
     if cached is not None:
         if cached:

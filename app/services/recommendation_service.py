@@ -9,6 +9,8 @@ Features:
 """
 
 from typing import List, Dict, Optional, Any, Iterable
+import hashlib
+import random
 from datetime import datetime, timezone, timedelta
 from app.database import database
 from app.services.youtube_service import (
@@ -33,7 +35,7 @@ from app.services.youtube_service import (
     MIN_SONG_DURATION,
     IDEAL_SONG_DURATION_MAX,
 )
-from app.utils.cache import home_feed_cache, trending_l1_cache
+from app.utils.cache import b2_meta_l1_cache, home_feed_cache, trending_l1_cache
 from app.utils.serializers import to_lean_feed, to_lean_tracks, to_lean_context
 from app.services.metadata_service import verify_candidates_language
 import logging
@@ -380,6 +382,21 @@ def _select_diverse_tracks(
     return selected[:limit]
 
 
+def _is_b2_cached_id(vid: str) -> bool:
+    """Fast O(1) L1 RAM check whether a track is already cached in Backblaze B2."""
+    if not vid:
+        return False
+    val = b2_meta_l1_cache.get(vid)
+    return bool(val and isinstance(val, dict))
+
+
+def _seeded_jitter(seed_key: str, item_id: str, amplitude: float = 8.0) -> float:
+    """Deterministic rotation jitter so queues/shelves rotate hourly/daily instead of repeating forever."""
+    digest = hashlib.blake2b(f"{seed_key}:{item_id}".encode("utf-8"), digest_size=4).digest()
+    raw = int.from_bytes(digest, "big") / 0xFFFFFFFF  # 0.0 .. 1.0
+    return (raw * 2.0 - 1.0) * amplitude
+
+
 def _filter_radio_pool(
     pool: List[dict],
     seed_video_id: str,
@@ -390,9 +407,10 @@ def _filter_radio_pool(
     excluded_titles: List[str],
     limit: int,
 ) -> List[dict]:
-    """Filter a cached or freshly scored pool against session exclusions, same-song rules, and language lock."""
+    """Filter a cached or freshly scored pool against session exclusions, same-song rules, B2 preference, and language lock."""
     allow_non_orig = _is_non_original_version(seed_title)
     target_low = (target_lang or "").strip().lower()
+    day_bucket = datetime.now(timezone.utc).strftime("%Y-%m-%d-%H")
     scored_pairs: List[tuple[float, dict]] = []
 
     for idx, raw_t in enumerate(pool):
@@ -417,6 +435,10 @@ def _filter_radio_pool(
             if c_lang and c_lang != target_low:
                 continue
         score = float(raw_t.get("_radio_score", max(100.0 - idx * 2.0, 10.0)))
+        # Prefer instant-playing Backblaze B2 cached tracks & rotate order across hours/days
+        if _is_b2_cached_id(vid):
+            score += 12.0
+        score += _seeded_jitter(f"{seed_video_id}:{day_bucket}", vid, amplitude=9.0)
         cleaned = {k: v for k, v in raw_t.items() if k != "_radio_score"}
         scored_pairs.append((score, cleaned))
 
@@ -450,6 +472,23 @@ async def get_song_radio(
 
     excl_id_set = {str(x).strip() for x in (exclude_ids or []) if x and str(x).strip()}
     excl_title_list = [str(x).strip() for x in (exclude_titles or []) if x and str(x).strip()]
+
+    # Softly exclude user's recently played tracks so the same songs stop repeating in every Queue
+    if user_id and db is not None:
+        try:
+            from bson import ObjectId
+            if ObjectId.is_valid(user_id):
+                recent_cursor = db.listening_history.find(
+                    {"user_id": ObjectId(user_id)},
+                    {"video_id": 1},
+                ).sort("played_at", -1).limit(25)
+                recent_docs = await recent_cursor.to_list(length=25)
+                for rdoc in recent_docs:
+                    rv = str(rdoc.get("video_id") or "").strip()
+                    if rv and rv != video_id:
+                        excl_id_set.add(rv)
+        except Exception:
+            pass
 
     # Check v5 cache (stores up to 30 scored candidates; filtered dynamically per session).
     # v5 adds authoritative JioSaavn regional-language verification so dubbed singles lacking
@@ -1012,7 +1051,8 @@ async def get_personalized_home_feed(user_id: Optional[str] = None, hour: Option
     """
     time_ctx = get_time_of_day_context(hour=hour)
     slot = time_ctx["slot"]
-    cache_key = f"home_feed:{user_id or 'anon'}:{slot}"
+    now_bucket = datetime.now(timezone.utc).strftime("%Y-%m-%d-%H")
+    cache_key = f"home_feed:{user_id or 'anon'}:{slot}:{now_bucket}"
     cached = home_feed_cache.get(cache_key)
     if cached is not None and _is_complete_home_feed(cached):
         refreshed = dict(cached)
@@ -1023,8 +1063,10 @@ async def get_personalized_home_feed(user_id: Optional[str] = None, hour: Option
 
     preferred_lang = "Telugu"
 
-    # Analyze user's history if authenticated
+    # Analyze user's history if authenticated (larger window to avoid repeating recent plays)
     top_artist = ""
+    top_artists: List[str] = []
+    recent_played_ids: set[str] = set()
     if user_id and db is not None:
         try:
             from bson import ObjectId
@@ -1038,13 +1080,17 @@ async def get_personalized_home_feed(user_id: Optional[str] = None, hour: Option
 
                 # Query listening_history collection with user ObjectId
                 cursor = db.listening_history.find(
-                    {"user_id": user_obj_id}
-                ).sort("played_at", -1).limit(20)
-                history = await cursor.to_list(length=20)
+                    {"user_id": user_obj_id},
+                    {"video_id": 1, "language": 1, "artist": 1, "played_at": 1},
+                ).sort("played_at", -1).limit(60)
+                history = await cursor.to_list(length=60)
                 if history:
                     lang_counts = {}
                     artist_counts = {}
                     for h in history:
+                        hv = str(h.get("video_id") or "").strip()
+                        if hv:
+                            recent_played_ids.add(hv)
                         l = h.get("language")
                         if l:
                             lang_counts[l] = lang_counts.get(l, 0) + 1
@@ -1055,7 +1101,15 @@ async def get_personalized_home_feed(user_id: Optional[str] = None, hour: Option
                     if lang_counts:
                         preferred_lang = max(lang_counts.keys(), key=lambda k: lang_counts[k])
                     if artist_counts:
-                        top_artist = max(artist_counts.keys(), key=lambda k: artist_counts[k])
+                        top_artists = [
+                            k for k, _ in sorted(artist_counts.items(), key=lambda kv: kv[1], reverse=True)[:5]
+                        ]
+                        # Rotate among top 5 artists per hour/day bucket so Made For You stays fresh
+                        seed_digest = hashlib.blake2b(
+                            f"{user_id}:{now_bucket}:{slot}".encode("utf-8"),
+                            digest_size=2,
+                        ).digest()
+                        top_artist = top_artists[int.from_bytes(seed_digest, "big") % len(top_artists)]
         except Exception as e:
             logger.debug(f"User profile inference error: {e}")
 
@@ -1120,21 +1174,68 @@ async def get_personalized_home_feed(user_id: Optional[str] = None, hour: Option
     english_tracks = [t for t in results[5] if _is_valid_feed_track(t)] if isinstance(results[5], list) else []
     lofi_tracks = [t for t in results[6] if _is_valid_feed_track(t)] if isinstance(results[6], list) else []
 
-    # Build a distinct, diverse Made For You mix (cap single-artist hits at 5 so one query never dominates).
+    # Build a distinct, fresh Made For You mix:
+    # - Exclude recently played tracks (so songs like Cheliya Cheliya / Chiru Chiru rotate out)
+    # - Prefer instant-playing Backblaze B2 cached tracks from our 2,435+ catalog
+    # - Shuffle/rotate deterministically per hour/day bucket for continuous freshness
     for_you_is_fallback = False
     trending_head_ids = {_track_id(t) for t in trending_tracks[:6] if _track_id(t)}
     seen_fy_ids = set()
     distinct_for_you = []
-    artist_cap = 5 if top_artist else 10
-    for t in for_you_tracks:
+    artist_cap = 4 if top_artist else 10
+    rng = random.Random(f"{user_id or 'anon'}:{now_bucket}:{slot}")
+
+    def _is_eligible_fy(t: dict, allow_recent: bool = False) -> bool:
         tid = _track_id(t)
-        if tid and tid not in seen_fy_ids and tid not in trending_head_ids:
-            seen_fy_ids.add(tid)
+        if not tid or tid in seen_fy_ids or tid in trending_head_ids:
+            return False
+        if not allow_recent and tid in recent_played_ids:
+            return False
+        return True
+
+    # 1. Fresh artist-matched tracks (preferring B2-cached first)
+    fy_sorted = sorted(
+        list(for_you_tracks),
+        key=lambda t: (1 if _is_b2_cached_id(_track_id(t)) else 0, rng.random()),
+        reverse=True,
+    )
+    for t in fy_sorted:
+        if _is_eligible_fy(t):
+            seen_fy_ids.add(_track_id(t))
             distinct_for_you.append(t)
             if len(distinct_for_you) >= artist_cap:
                 break
 
-    if len(distinct_for_you) < 10:
+    # 2. Sample up to 6 fresh instant-playing B2-cached songs matching user's language
+    if db is not None and len(distinct_for_you) < 10:
+        try:
+            lang_q = {"language": pref_cat} if pref_cat in ("telugu", "hindi", "tamil", "english", "kannada", "malayalam") else {}
+            b2_match = {"object_key": {"$exists": True, "$ne": ""}, **lang_q}
+            b2_sample = await db.b2_track_cache.aggregate([
+                {"$match": b2_match},
+                {"$sample": {"size": 20}},
+                {"$project": {"_id": 1, "title": 1, "artist": 1, "content_type": 1, "language": 1}},
+            ]).to_list(length=20)
+            for doc in b2_sample:
+                vid = str(doc.get("_id") or "").strip()
+                if not vid or vid in seen_fy_ids or vid in trending_head_ids or vid in recent_played_ids:
+                    continue
+                seen_fy_ids.add(vid)
+                distinct_for_you.append({
+                    "video_id": vid,
+                    "title": doc.get("title") or "Unknown",
+                    "artist": doc.get("artist") or "",
+                    "movie": "",
+                    "language": (doc.get("language") or preferred_lang).title(),
+                    "is_b2_cached": True,
+                })
+                if len(distinct_for_you) >= 10:
+                    break
+        except Exception as e:
+            logger.debug(f"B2 Made For You sample skipped: {e}")
+
+    # 3. Fill remaining slots from category pools (excluding recently played)
+    if len(distinct_for_you) < 12:
         for_you_is_fallback = len(distinct_for_you) == 0
         lang_pool_map = {
             "telugu": [telugu_tracks, mood_tracks, lofi_tracks, hindi_tracks, english_tracks],
@@ -1147,13 +1248,26 @@ async def get_personalized_home_feed(user_id: Optional[str] = None, hour: Option
             [mood_tracks, telugu_tracks, lofi_tracks, hindi_tracks, english_tracks],
         )
         for pool in pools:
-            for t in pool:
-                tid = _track_id(t)
-                if tid and tid not in seen_fy_ids and tid not in trending_head_ids:
-                    seen_fy_ids.add(tid)
+            shuffled_pool = sorted(
+                list(pool),
+                key=lambda t: (1 if _is_b2_cached_id(_track_id(t)) else 0, rng.random()),
+                reverse=True,
+            )
+            for t in shuffled_pool:
+                if _is_eligible_fy(t):
+                    seen_fy_ids.add(_track_id(t))
                     distinct_for_you.append(t)
                 if len(distinct_for_you) >= 12:
                     break
+            if len(distinct_for_you) >= 12:
+                break
+
+    # 4. Last-resort fallback: allow recently played only if shelf is still sparse
+    if len(distinct_for_you) < 6:
+        for t in for_you_tracks + telugu_tracks + trending_tracks:
+            if _is_eligible_fy(t, allow_recent=True):
+                seen_fy_ids.add(_track_id(t))
+                distinct_for_you.append(t)
             if len(distinct_for_you) >= 12:
                 break
 

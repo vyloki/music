@@ -18,8 +18,13 @@ from app.services.telemetry_service import classify_platform, telemetry
 from app.utils.cache import health_cache
 from app.utils.security import extract_telemetry_identity, get_client_ip
 import logging
+import mimetypes
 import os
 import time
+
+# Ensure modern image MIME types are registered across macOS/Linux containers
+mimetypes.add_type("image/webp", ".webp")
+mimetypes.add_type("image/avif", ".avif")
 
 # Configure logging
 log_level = logging.DEBUG if settings.debug else logging.INFO
@@ -68,8 +73,10 @@ async def lifespan(app: FastAPI):
     # Connect to MongoDB
     try:
         await database.connect()
-        # Pre-warm home feed in background (non-blocking)
+        # Pre-warm home feed and Backblaze B2 L1 index in background (non-blocking)
         await run_background(warm_home_feed_cache, database.db)
+        from app.services.b2_cache_service import warm_b2_l1_index
+        await run_background(warm_b2_l1_index, database.db)
     except Exception as e:
         logger.warning(
             f"⚠️ MongoDB connection failed on startup: {e}\n"
@@ -235,6 +242,7 @@ async def no_cache_static_middleware(request: Request, call_next):
         path.startswith("/api/providers/") and not path.startswith("/api/providers/cover/")
     )
     is_versioned_static = path.startswith("/static/") and bool(request.query_params.get("v"))
+    is_static_media = path.startswith(("/static/assets/", "/static/icons/"))
     is_static_or_spa = path.startswith("/static/") or path in (
         "/",
         "/tv",
@@ -246,6 +254,8 @@ async def no_cache_static_middleware(request: Request, call_next):
     )
     if is_versioned_static:
         response.headers["Cache-Control"] = "public, max-age=3600, stale-while-revalidate=86400"
+    elif is_static_media:
+        response.headers["Cache-Control"] = "public, max-age=86400, stale-while-revalidate=604800"
     elif is_static_or_spa:
         response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate, max-age=0"
         response.headers["Pragma"] = "no-cache"

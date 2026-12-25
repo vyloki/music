@@ -22,6 +22,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 
 from app.config import settings
 from app.services.http_client import get_stream_client
+from app.utils.cache import b2_meta_l1_cache, b2_presign_l1_cache
 from app.services.storage_service import (
     ALLOWED_AUDIO_MIME_BY_EXT,
     StorageNotConfiguredError,
@@ -43,11 +44,93 @@ _CACHE_SEMAPHORE = asyncio.Semaphore(2)
 _MAX_SINGLE_CACHE_BYTES = 25 * 1024 * 1024  # 25 MB safety limit per cached track
 _SKIP_ID_PREFIXES = ("am_", "ext_", "sub_", "jf_", "plex_")
 
+# Negative-cache sentinel so non-B2 tracks skip MongoDB immediately
+_B2_MISS_SENTINEL = False
+_B2_POS_META_TTL = 1800.0   # 30 min positive metadata TTL
+_B2_NEG_META_TTL = 120.0    # 2 min negative miss TTL (new uploads appear quickly)
+_B2_PRESIGN_MARGIN = 300    # Refresh presigned URL 5 min before signature expires
+
 _in_flight_ids: set[str] = set()
 _in_flight_lock = asyncio.Lock()
 _recent_failures = 0
 _last_failure_reason: Optional[str] = None
 _last_failure_video_id: Optional[str] = None
+
+
+def _presign_cache_ttl(expires_in: int) -> float:
+    return float(max(60, min(expires_in - _B2_PRESIGN_MARGIN, 2700)))
+
+
+def invalidate_b2_l1_cache(video_id: str) -> None:
+    """Evict a track from both B2 L1 metadata and presigned URL caches."""
+    vid = (video_id or "").strip()
+    if not vid:
+        return
+    b2_meta_l1_cache.delete(vid)
+    b2_presign_l1_cache.delete(vid)
+
+
+def _set_b2_meta_l1(video_id: str, doc: Dict[str, Any]) -> Dict[str, Any]:
+    meta = {
+        "object_key": doc["object_key"],
+        "content_type": doc.get("content_type", "audio/mp4"),
+        "size_bytes": int(doc.get("size_bytes", 0)),
+        "title": doc.get("title", ""),
+        "artist": doc.get("artist", ""),
+    }
+    b2_meta_l1_cache.set(video_id, meta, ttl=_B2_POS_META_TTL)
+    return meta
+
+
+async def _touch_last_accessed(db, video_id: str) -> None:
+    """Background LRU timestamp update (never blocks the playback hot path)."""
+    if db is None:
+        return
+    try:
+        await db.b2_track_cache.update_one(
+            {"_id": video_id},
+            {"$set": {"last_accessed_at": datetime.now(timezone.utc)}},
+        )
+    except Exception:
+        pass
+
+
+async def _get_or_sign_presigned_url(video_id: str, object_key: str, expires_in: int) -> str:
+    """Return a cached presigned B2 GET URL or sign a new one in a worker thread."""
+    cached = b2_presign_l1_cache.get(video_id)
+    if cached and cached[0] == object_key:
+        return cached[1]
+    url = await asyncio.to_thread(_generate_presigned_get_url, object_key, expires_in)
+    b2_presign_l1_cache.set(video_id, (object_key, url), ttl=_presign_cache_ttl(expires_in))
+    return url
+
+
+async def warm_b2_l1_index(db) -> int:
+    """
+    Preload all `b2_track_cache` metadata into `b2_meta_l1_cache` on server startup.
+    Makes every B2 hit/miss check <0.01 ms with zero MongoDB network round trips.
+    """
+    if not is_b2_configured() or db is None:
+        return 0
+    try:
+        cursor = db.b2_track_cache.find(
+            {"object_key": {"$exists": True, "$ne": ""}},
+            {"_id": 1, "object_key": 1, "content_type": 1, "size_bytes": 1, "title": 1, "artist": 1},
+        )
+        loaded = 0
+        async for doc in cursor:
+            vid = str(doc.get("_id") or "").strip()
+            if not vid or not doc.get("object_key"):
+                continue
+            _set_b2_meta_l1(vid, doc)
+            loaded += 1
+            if loaded >= b2_meta_l1_cache.maxsize:
+                break
+        logger.info(f"Pre-warmed B2 L1 index with {loaded} cached track(s).")
+        return loaded
+    except Exception as exc:
+        logger.debug(f"B2 L1 index warmup skipped: {exc}")
+        return 0
 
 
 def _record_cache_failure(video_id: str, reason: str) -> None:
@@ -151,42 +234,43 @@ async def get_cache_stats(db) -> Dict[str, Any]:
 
 async def get_cached_track_url(db, video_id: str) -> Optional[Dict[str, Any]]:
     """
-    Look up a cached track by `video_id` in MongoDB and return a short-lived
-    presigned HTTPS URL from Backblaze B2 if present.
+    Look up a cached track by `video_id` using L1 RAM index + presign cache first,
+    falling back to MongoDB only on L1 miss. Updates `last_accessed_at` in the
+    background so playback resolution adds 0 ms of DB write latency.
     """
-    if not is_b2_configured() or db is None or not is_cacheable_video_id(video_id):
+    if not is_b2_configured() or not is_cacheable_video_id(video_id):
         return None
 
-    doc = await db.b2_track_cache.find_one(
-        {"_id": video_id},
-        {"_id": 1, "object_key": 1, "bucket": 1, "content_type": 1, "size_bytes": 1, "title": 1, "artist": 1},
-    )
-    if not doc or not doc.get("object_key"):
+    meta = b2_meta_l1_cache.get(video_id)
+    if meta is _B2_MISS_SENTINEL:
         return None
+
+    if meta is None:
+        if db is None:
+            return None
+        doc = await db.b2_track_cache.find_one(
+            {"_id": video_id},
+            {"_id": 1, "object_key": 1, "bucket": 1, "content_type": 1, "size_bytes": 1, "title": 1, "artist": 1},
+        )
+        if not doc or not doc.get("object_key"):
+            b2_meta_l1_cache.set(video_id, _B2_MISS_SENTINEL, ttl=_B2_NEG_META_TTL)
+            return None
+        meta = _set_b2_meta_l1(video_id, doc)
 
     expires_in = max(60, min(int(settings.b2_presign_ttl_seconds), 86400))
-    stream_url = await asyncio.to_thread(
-        _generate_presigned_get_url,
-        doc["object_key"],
-        expires_in,
-    )
+    stream_url = await _get_or_sign_presigned_url(video_id, meta["object_key"], expires_in)
 
-    # Atomic LRU timestamp update (non-fatal)
-    try:
-        await db.b2_track_cache.update_one(
-            {"_id": video_id},
-            {"$set": {"last_accessed_at": datetime.now(timezone.utc)}},
-        )
-    except Exception:
-        pass
+    # Fire-and-forget LRU timestamp update (never blocks the response)
+    if db is not None:
+        await run_background(_touch_last_accessed, db, video_id)
 
     return {
         "hit": True,
         "video_id": video_id,
-        "title": doc.get("title", ""),
-        "artist": doc.get("artist", ""),
-        "content_type": doc.get("content_type", "audio/mp4"),
-        "size_bytes": int(doc.get("size_bytes", 0)),
+        "title": meta.get("title", ""),
+        "artist": meta.get("artist", ""),
+        "content_type": meta.get("content_type", "audio/mp4"),
+        "size_bytes": int(meta.get("size_bytes", 0)),
         "stream_url": stream_url,
         "expires_in": expires_in,
         "storage_provider": "backblaze_b2",
@@ -195,11 +279,10 @@ async def get_cached_track_url(db, video_id: str) -> Optional[Dict[str, Any]]:
 
 async def get_cached_track_urls_batch(db, video_ids: Iterable[str]) -> Dict[str, Dict[str, Any]]:
     """
-    Resolve presigned Backblaze B2 HTTPS URLs for up to 50 tracks in ONE MongoDB query.
-    Lets the frontend populate `_b2CacheUrls` in a single request so taps start
-    synchronously from B2 `<audio>` (zero YouTube proxy, 100% lock-screen safe).
+    Resolve presigned Backblaze B2 HTTPS URLs for up to 50 tracks using L1 RAM
+    metadata + presigned URL caches, querying MongoDB ONLY for unknown IDs.
     """
-    if not is_b2_configured() or db is None:
+    if not is_b2_configured():
         return {}
 
     clean_ids: List[str] = []
@@ -216,32 +299,75 @@ async def get_cached_track_urls_batch(db, video_ids: Iterable[str]) -> Dict[str,
     if not clean_ids:
         return {}
 
-    cursor = db.b2_track_cache.find(
-        {"_id": {"$in": clean_ids}},
-        {"_id": 1, "object_key": 1, "content_type": 1, "size_bytes": 1},
-    )
-    docs = await cursor.to_list(length=len(clean_ids))
-    if not docs:
-        return {}
-
     expires_in = max(60, min(int(settings.b2_presign_ttl_seconds), 86400))
+    presign_ttl = _presign_cache_ttl(expires_in)
 
-    def _sign_all() -> Dict[str, Dict[str, Any]]:
-        out: Dict[str, Dict[str, Any]] = {}
+    resolved_meta: Dict[str, Dict[str, Any]] = {}
+    unknown_ids: List[str] = []
+
+    for vid in clean_ids:
+        meta = b2_meta_l1_cache.get(vid)
+        if meta is _B2_MISS_SENTINEL:
+            continue
+        if meta is not None:
+            resolved_meta[vid] = meta
+        else:
+            unknown_ids.append(vid)
+
+    if unknown_ids and db is not None:
+        cursor = db.b2_track_cache.find(
+            {"_id": {"$in": unknown_ids}},
+            {"_id": 1, "object_key": 1, "content_type": 1, "size_bytes": 1, "title": 1, "artist": 1},
+        )
+        docs = await cursor.to_list(length=len(unknown_ids))
+        found_ids = set()
         for d in docs:
             key = d.get("object_key")
             if not key:
                 continue
             vid = str(d["_id"])
-            out[vid] = {
-                "stream_url": _generate_presigned_get_url(key, expires_in),
-                "expires_in": expires_in,
-                "content_type": d.get("content_type", "audio/mp4"),
-                "size_bytes": int(d.get("size_bytes", 0)),
-            }
-        return out
+            found_ids.add(vid)
+            resolved_meta[vid] = _set_b2_meta_l1(vid, d)
+        for vid in unknown_ids:
+            if vid not in found_ids:
+                b2_meta_l1_cache.set(vid, _B2_MISS_SENTINEL, ttl=_B2_NEG_META_TTL)
 
-    return await asyncio.to_thread(_sign_all)
+    if not resolved_meta:
+        return {}
+
+    out: Dict[str, Dict[str, Any]] = {}
+    to_sign: List[tuple[str, Dict[str, Any]]] = []
+
+    for vid, meta in resolved_meta.items():
+        cached_url = b2_presign_l1_cache.get(vid)
+        if cached_url and cached_url[0] == meta["object_key"]:
+            out[vid] = {
+                "stream_url": cached_url[1],
+                "expires_in": expires_in,
+                "content_type": meta.get("content_type", "audio/mp4"),
+                "size_bytes": int(meta.get("size_bytes", 0)),
+            }
+        else:
+            to_sign.append((vid, meta))
+
+    if to_sign:
+        def _sign_missing() -> Dict[str, Dict[str, Any]]:
+            signed: Dict[str, Dict[str, Any]] = {}
+            for vid, meta in to_sign:
+                key = meta["object_key"]
+                url = _generate_presigned_get_url(key, expires_in)
+                b2_presign_l1_cache.set(vid, (key, url), ttl=presign_ttl)
+                signed[vid] = {
+                    "stream_url": url,
+                    "expires_in": expires_in,
+                    "content_type": meta.get("content_type", "audio/mp4"),
+                    "size_bytes": int(meta.get("size_bytes", 0)),
+                }
+            return signed
+
+        out.update(await asyncio.to_thread(_sign_missing))
+
+    return out
 
 
 async def _download_audio_bytes(video_id: str, prefer_alternate: bool = False) -> Optional[tuple[bytes, str, str]]:
@@ -405,6 +531,14 @@ async def _cache_single_track_task(db, video_id: str, title: str = "", artist: s
                 },
                 upsert=True,
             )
+            invalidate_b2_l1_cache(video_id)
+            _set_b2_meta_l1(video_id, {
+                "object_key": object_key,
+                "content_type": mime,
+                "size_bytes": len(data),
+                "title": (title or "")[:200],
+                "artist": (artist or "")[:200],
+            })
             try:
                 await db.b2_cache_jobs.delete_one({"_id": video_id})
             except Exception:
@@ -695,13 +829,21 @@ async def complete_cache_upload(
         },
         upsert=True,
     )
+    invalidate_b2_l1_cache(vid)
+    _set_b2_meta_l1(vid, {
+        "object_key": key,
+        "content_type": mime,
+        "size_bytes": size_bytes,
+        "title": (title or "")[:200],
+        "artist": (artist or "")[:200],
+    })
     try:
         await db.b2_cache_jobs.delete_one({"_id": vid})
     except Exception:
         pass
 
     expires_in = max(60, min(int(settings.b2_presign_ttl_seconds), 86400))
-    stream_url = await asyncio.to_thread(_generate_presigned_get_url, key, expires_in)
+    stream_url = await _get_or_sign_presigned_url(vid, key, expires_in)
     logger.info(f"Registered client-uploaded B2 cache track {vid} ({size_bytes / (1024 * 1024):.2f} MB)")
 
     return {

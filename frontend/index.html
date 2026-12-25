@@ -24,10 +24,9 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
-    <link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Bricolage+Grotesque:wght@500;700&family=Caveat:wght@500;700&family=Cinzel:wght@500;700&family=Cormorant+Garamond:wght@500;600;700&family=DM+Sans:wght@400;600;700&family=Dancing+Script:wght@500;700&family=Fraunces:opsz,wght@9..144,500;9..144,700&family=Indie+Flower&family=Instrument+Serif&family=JetBrains+Mono:wght@400;600;700&family=Kaushan+Script&family=Lora:wght@500;600;700&family=Merriweather:wght@400;700&family=Montserrat:wght@500;600;700&family=Nunito:wght@500;700&family=Outfit:wght@500;700&family=Pacifico&family=Playfair+Display:wght@500;600;700&family=Poppins:wght@500;600;700&family=Quicksand:wght@500;700&family=Raleway:wght@500;600;700&family=Satisfy&family=Space+Grotesk:wght@500;700&family=Space+Mono:wght@400;700&family=Syne:wght@600;700&display=swap" rel="stylesheet">
 
-    <!-- Lucide Icons -->
-    <script src="https://unpkg.com/lucide@latest/dist/umd/lucide.min.js"></script>
+    <!-- Lucide Icons (pinned to avoid @latest 302 redirect) -->
+    <script src="https://unpkg.com/lucide@1.96.0/dist/umd/lucide.min.js"></script>
 
     <!-- PWA Manifest & Icons -->
     <link rel="manifest" href="/static/manifest.json">
@@ -1424,7 +1423,7 @@
                             <i data-lucide="volume-2" id="icon-volume"></i>
                         </button>
                         <div class="volume-slider-container">
-                            <input type="range" id="volume-slider" class="volume-slider" min="0" max="100" value="80">
+                            <input type="range" id="volume-slider" class="volume-slider" min="0" max="100" value="80" aria-label="Volume">
                         </div>
                     </div>
                     <button class="btn-icon" id="btn-fullscreen" title="Full screen">
@@ -1824,19 +1823,19 @@
         }
     </script>
     <script src="/static/js/hero_scenes.js?v=1.2"></script>
-    <script src="/static/js/app.js?v=16.1"></script>
+    <script src="/static/js/app.js?v=16.2"></script>
     <script src="/static/js/auth.js?v=15.8"></script>
     <script src="/static/js/audio_dsp.js?v=15.2"></script>
     <script src="/static/js/musickit_engine.js?v=15.0"></script>
     <script src="/static/js/providers.js?v=15.0"></script>
-    <script src="/static/js/player.js?v=16.5"></script>
+    <script src="/static/js/player.js?v=16.6"></script>
     <script src="/static/js/library.js?v=15.7"></script>
     <script src="/static/js/extract.js?v=15.2"></script>
-    <script src="/static/js/lyrics.js?v=15.5"></script>
+    <script src="/static/js/lyrics.js?v=15.6"></script>
     <script src="/static/js/local_import.js?v=15.0"></script>
     <script src="/static/js/visualizer.js?v=15.1"></script>
-    <script src="/static/js/cast.js?v=16.5"></script>
-    <script src="/static/js/pair.js?v=15.2"></script>
+    <script src="/static/js/cast.js?v=16.6"></script>
+    <script src="/static/js/pair.js?v=15.3"></script>
 
     <script>
         document.addEventListener('DOMContentLoaded', () => {

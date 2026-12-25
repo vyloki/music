@@ -69,7 +69,6 @@ const CastManager = {
             this.fetchCastInfo();
             this.connectWebSocket();
         }
-        this.initGoogleCastSDK();
         this.setupRemotePlaybackAPI();
         this.renderDevices();
         this.updateDeviceIndicator();
@@ -430,21 +429,34 @@ const CastManager = {
         this._saveActiveTarget(null);
     },
 
-    async fetchCastInfo() {
+    _castInfoInflight: null,
+    _lastCastInfoAt: 0,
+
+    async fetchCastInfo(force = false) {
         if (!this._hasAuthSession()) {
             this.streamOrigin = window.location.origin;
             return;
         }
-        try {
-            const apiBase = (typeof API !== 'undefined' && API.baseUrl) ? API.baseUrl : '';
-            const res = await fetch(`${apiBase}/api/cast/info`, this._fetchOptions());
-            if (!res.ok) return;
-            const data = await res.json();
-            this.lanBaseUrl = data.lan_base_url || '';
-            this.streamOrigin = data.stream_origin || window.location.origin;
-        } catch (e) {
-            this.streamOrigin = window.location.origin;
+        if (this._castInfoInflight) return this._castInfoInflight;
+        if (!force && this._lastCastInfoAt && (Date.now() - this._lastCastInfoAt < 5000)) {
+            return;
         }
+        this._castInfoInflight = (async () => {
+            try {
+                const apiBase = (typeof API !== 'undefined' && API.baseUrl) ? API.baseUrl : '';
+                const res = await fetch(`${apiBase}/api/cast/info`, this._fetchOptions());
+                if (!res.ok) return;
+                const data = await res.json();
+                this.lanBaseUrl = data.lan_base_url || '';
+                this.streamOrigin = data.stream_origin || window.location.origin;
+                this._lastCastInfoAt = Date.now();
+            } catch (e) {
+                this.streamOrigin = window.location.origin;
+            } finally {
+                this._castInfoInflight = null;
+            }
+        })();
+        return this._castInfoInflight;
     },
 
     getStreamUrl(track, protocolOverride = null) {
@@ -623,6 +635,7 @@ const CastManager = {
         }
         drawer.classList.remove('hidden');
         document.getElementById('btn-device')?.classList.add('active');
+        this.initGoogleCastSDK();
         this.renderDevices();
         this.refreshDevices(true);
         if (typeof window.safeCreateIcons === 'function') {

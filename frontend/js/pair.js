@@ -421,47 +421,68 @@ const PairManager = {
     // API Actions
     // =========================================================================
 
-    async refreshOverview() {
+    _overviewInflight: null,
+    _lastOverviewAt: 0,
+    _notificationsInflight: null,
+    _lastNotificationsAt: 0,
+
+    async refreshOverview(force = false) {
         if (typeof Auth === 'undefined' || !Auth.hasSession()) return;
-        try {
-            const data = await API.get('/api/pair/overview');
-            if (!data) return;
-            this.myPairCode = data.pair_code || '';
-            this.qrUrl = data.qr_url || '';
-            this.qrSvg = data.qr_svg || '';
-            this.pairs = Array.isArray(data.pairs) ? data.pairs : [];
-            if (AppState.user && this.myPairCode) {
-                AppState.user.pair_code = this.myPairCode;
+        if (this._overviewInflight) return this._overviewInflight;
+        if (!force && (Date.now() - this._lastOverviewAt < 2500)) return;
+        this._overviewInflight = (async () => {
+            try {
+                const data = await API.get('/api/pair/overview');
+                if (!data) return;
+                this._lastOverviewAt = Date.now();
+                this.myPairCode = data.pair_code || '';
+                this.qrUrl = data.qr_url || '';
+                this.qrSvg = data.qr_svg || '';
+                this.pairs = Array.isArray(data.pairs) ? data.pairs : [];
+                if (AppState.user && this.myPairCode) {
+                    AppState.user.pair_code = this.myPairCode;
+                }
+                if (data.active_session) {
+                    this._applySessionObject(data.active_session);
+                } else if (this.activeSession) {
+                    this.activeSession = null;
+                    this._renderSessionUI();
+                }
+                this._renderDrawerIdentity();
+                this._renderPairsList();
+                this._updateProfilePairCodeBadge();
+            } catch (e) {
+                console.debug('Pair overview error:', e);
+            } finally {
+                this._overviewInflight = null;
             }
-            if (data.active_session) {
-                this._applySessionObject(data.active_session);
-            } else if (this.activeSession) {
-                this.activeSession = null;
-                this._renderSessionUI();
-            }
-            this._renderDrawerIdentity();
-            this._renderPairsList();
-            this._updateProfilePairCodeBadge();
-        } catch (e) {
-            console.debug('Pair overview error:', e);
-        }
+        })();
+        return this._overviewInflight;
     },
 
-    async refreshNotifications() {
+    async refreshNotifications(force = false) {
         if (typeof Auth === 'undefined' || !Auth.hasSession()) return;
-        try {
-            const data = await API.get('/api/pair/notifications');
-            if (!data) return;
-            this.pairModeInvites = Array.isArray(data.pair_mode_invites) ? data.pair_mode_invites : [];
-            this.pairRequests = Array.isArray(data.pair_requests) ? data.pair_requests : [];
-            if (data.swap_request && this.isSender()) {
-                this._showSwapPrompt(data.swap_request.from_user);
+        if (this._notificationsInflight) return this._notificationsInflight;
+        if (!force && (Date.now() - this._lastNotificationsAt < 2500)) return;
+        this._notificationsInflight = (async () => {
+            try {
+                const data = await API.get('/api/pair/notifications');
+                if (!data) return;
+                this._lastNotificationsAt = Date.now();
+                this.pairModeInvites = Array.isArray(data.pair_mode_invites) ? data.pair_mode_invites : [];
+                this.pairRequests = Array.isArray(data.pair_requests) ? data.pair_requests : [];
+                if (data.swap_request && this.isSender()) {
+                    this._showSwapPrompt(data.swap_request.from_user);
+                }
+                this._updateNotificationBadges();
+                this._renderNotificationsModal();
+            } catch (e) {
+                console.debug('Pair notifications error:', e);
+            } finally {
+                this._notificationsInflight = null;
             }
-            this._updateNotificationBadges();
-            this._renderNotificationsModal();
-        } catch (e) {
-            console.debug('Pair notifications error:', e);
-        }
+        })();
+        return this._notificationsInflight;
     },
 
     async sendPairRequest(code) {

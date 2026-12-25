@@ -218,7 +218,21 @@ const Lyrics = {
         });
     },
 
+    _extraFontsLoaded: false,
+
+    _ensureExtraFontsLoaded() {
+        if (this._extraFontsLoaded || typeof document === 'undefined') return;
+        this._extraFontsLoaded = true;
+        if (document.getElementById('lyrics-extra-fonts-css')) return;
+        const link = document.createElement('link');
+        link.id = 'lyrics-extra-fonts-css';
+        link.rel = 'stylesheet';
+        link.href = 'https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Bricolage+Grotesque:wght@500;700&family=Caveat:wght@500;700&family=Cinzel:wght@500;700&family=Cormorant+Garamond:wght@500;600;700&family=DM+Sans:wght@400;600;700&family=Dancing+Script:wght@500;700&family=Fraunces:opsz,wght@9..144,500;9..144,700&family=Indie+Flower&family=Instrument+Serif&family=JetBrains+Mono:wght@400;600;700&family=Kaushan+Script&family=Lora:wght@500;600;700&family=Merriweather:wght@400;700&family=Montserrat:wght@500;600;700&family=Nunito:wght@500;700&family=Outfit:wght@500;700&family=Pacifico&family=Playfair+Display:wght@500;600;700&family=Poppins:wght@500;600;700&family=Quicksand:wght@500;700&family=Raleway:wght@500;600;700&family=Satisfy&family=Space+Grotesk:wght@500;700&family=Space+Mono:wght@400;700&family=Syne:wght@600;700&display=swap';
+        document.head.appendChild(link);
+    },
+
     openFontDropdown() {
+        this._ensureExtraFontsLoaded();
         const dropdown = document.getElementById('lyrics-fonts-dropdown');
         const btn = document.getElementById('btn-lyrics-fonts');
         const searchInput = document.getElementById('lyrics-fonts-search');
@@ -247,6 +261,9 @@ const Lyrics = {
 
     applySelectedFont() {
         const font = this._findFontById(this.selectedFontId) || this.fonts[0];
+        if (font && !['default', 'inter', 'newsreader', 'plus-jakarta', 'georgia'].includes(font.id)) {
+            this._ensureExtraFontsLoaded();
+        }
         const family = font ? font.family : 'var(--font-heading)';
 
         const overlay = document.getElementById('lyrics-overlay');
